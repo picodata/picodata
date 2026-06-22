@@ -838,18 +838,21 @@ test-patch-picodata:
       policy: pull
     - <<: *py_cache
       policy: pull
-    - <<: *base_cache
-      policy: pull
     - <<: *base_node
+      policy: pull
+    - <<: *rolling_binaries_cache
       policy: pull
   script:
     - *uv-sync
-    - ./tools/prepare_source_tree_for_stat_analysis.py apply
+    - export PATH="${ROLLING_BINARIES_DIR}:$PATH"
+    - *install-rolling-binaries
+    - ./tools/prepare_source_tree_for_stat_analysis.py apply --keep-test-paths
     - make build-$BUILD_PROFILE CARGO_FLAGS_EXTRA="--features webui,dynamic_build"
     - |
       make test \
         PYTEST_FLAGS="--junitxml=junit_pytest.xml --with-webui" \
-        CARGO_FLAGS_EXTRA="--profile=$BUILD_PROFILE --features dynamic_build"
+        CARGO_FEATURES="--features=error_injection,webui,dynamic_build" \
+        CARGO_FLAGS_EXTRA="--profile=$BUILD_PROFILE"
   after_script:
     - ./tools/upload-flake-tracker-report.sh
 
@@ -867,7 +870,7 @@ test-patch-tarantool:
     - <<: *cmake_downloads_cache
       policy: pull-push
   script:
-    - ./tools/prepare_source_tree_for_stat_analysis.py apply
+    - ./tools/prepare_source_tree_for_stat_analysis.py apply --keep-test-paths
     # test-run has its own requirements, keep them in a separate venv
     # (with pip seeded for install-test-deps) instead of the project one
     - uv venv --seed /tmp/test-run-venv

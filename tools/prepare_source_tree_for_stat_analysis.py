@@ -3,6 +3,7 @@
 import argparse
 import fnmatch
 import glob
+import itertools
 import os
 import shutil
 import subprocess  # nosec
@@ -98,18 +99,12 @@ DEAD_LIST = [
     "http/test/",
     "monitoring/README.md",
     "crates/picodata-plugin/README.md",
-    "uv.lock",
-    "crates/sql-executor/src/backend/sql/ir/tests/",
-    "crates/sql-executor/src/executor/tests/",
-    "crates/sql-frontend/src/frontend/sql/ir/tests/",
     "crates/sql-planner/doc/",
-    "crates/sql-planner/tests/",
     "tarantool-sys/.clusterfuzzlite/Dockerfile",
     "tarantool-sys/.github/",
     "tarantool-sys/.gitlab/merge_request_templates/",
     "tarantool-sys/changelogs/",
     "tarantool-sys/CONTRIBUTING.md",
-    "tarantool-sys/doc/",
     "tarantool-sys/docker/Dockerfile.ci",
     "tarantool-sys/docker/Dockerfile.release",
     "tarantool-sys/perf/gh-7089-vclock-copy/Readme.md",
@@ -117,15 +112,12 @@ DEAD_LIST = [
     "tarantool-sys/src/box/sql/in-operator.md",
     "tarantool-sys/src/lib/msgpuck/debian/docs",
     "tarantool-sys/src/lib/msgpuck/README.md",
-    "tarantool-sys/src/lib/msgpuck/test/",
     "tarantool-sys/src/lib/small/debian/docs",
     "tarantool-sys/src/lib/small/doc/",
     "tarantool-sys/src/lib/small/perf/README.md",
     "tarantool-sys/src/lib/small/README.md",
     "tarantool-sys/src/lib/small/third_party/README.md",
     "tarantool-sys/static-build/README.md",
-    "tarantool-sys/test-run",
-    "tarantool-sys/test/",
     "tarantool-sys/third_party/c-ares/CONTRIBUTING.md",
     "tarantool-sys/third_party/c-ares/INSTALL.md",
     "tarantool-sys/third_party/c-ares/RELEASE-PROCEDURE.md",
@@ -136,7 +128,6 @@ DEAD_LIST = [
     "tarantool-sys/third_party/checks/CHANGELOG.md",
     "tarantool-sys/third_party/checks/debian/docs",
     "tarantool-sys/third_party/checks/README.md",
-    "tarantool-sys/third_party/checks/test/",
     "tarantool-sys/third_party/curl/.github/",
     "tarantool-sys/third_party/curl/CHANGES.md",
     "tarantool-sys/third_party/curl/docs/",
@@ -194,7 +185,6 @@ DEAD_LIST = [
     "tarantool-sys/third_party/metrics/doc/",
     "tarantool-sys/third_party/metrics/example/",
     "tarantool-sys/third_party/metrics/README.md",
-    "tarantool-sys/third_party/metrics/test/",
     "tarantool-sys/third_party/nghttp2/.github/",
     "tarantool-sys/third_party/nghttp2/doc/_exts/rubydomain/rubydomain.py",
     "tarantool-sys/third_party/nghttp2/doc/bash_completion/make_bash_completion.py",
@@ -273,25 +263,8 @@ DEAD_LIST = [
     "tarantool/docker/vanilla.Dockerfile",
     "tarantool/examples/",
     "tarantool/README.md",
-    # tarantool/tests/ssl_certs/ stays: src/tarantool/test_util.rs embeds it.
-    "tarantool/tests/Cargo.toml",
     "tarantool/tests/README.md",
-    "tarantool/tests/run.rs",
-    "tarantool/tests/run_tests.lua",
-    "tarantool/tests/src/",
     "tarantool/tlua/README.md",
-    "test/conftest.py",
-    "test/framework/",
-    "test/https_certs/",
-    "test/inner.rs",
-    "test/int/",
-    "test/known_defects/",
-    "test/manual/",
-    "test/pgproto/",
-    "test/plugins/plug_wrong_version/",
-    "test/plugins/plug_26_1/",
-    "test/sqlite_tests_converter.py",
-    "test/ssl_certs/",
     "tools/build_rolling_binaries.py",
     "tools/check_rust.sh",
     "tools/check_tnt.sh",
@@ -311,6 +284,41 @@ DEAD_LIST = [
     "vshard/test/",
     "webui/dev/webui_mock_large_cluster/README.md",
     "webui/dev/webui_mock_large_cluster/test_webui_requirements.txt",
+]
+
+# We run both tarantool and picodata tests with applied patches to verify that resulting artifact still works
+# For the static analysis it is advised that we remove all code that doesnt belong to final artifact, so we remove test code as well.
+# This is the list of paths that we remove for the final artifact but keep for test runs.
+REQUIRED_TEST_PATHS = [
+    "crates/sql-executor/src/backend/sql/ir/tests/",
+    "crates/sql-executor/src/executor/tests/",
+    "crates/sql-frontend/src/frontend/sql/ir/tests/",
+    "crates/sql-planner/tests/",
+    "tarantool-sys/doc/",
+    "tarantool-sys/src/lib/msgpuck/test/",
+    "tarantool-sys/test-run",
+    "tarantool-sys/test/",
+    # Run by test/app-luatest/checks_test.lua and test/metrics-luatest.
+    "tarantool-sys/third_party/checks/test/",
+    "tarantool-sys/third_party/metrics/test/",
+    # tarantool/tests/ssl_certs/ stays: src/tarantool/test_util.rs embeds it.
+    "tarantool/tests/Cargo.toml",
+    "tarantool/tests/run.rs",
+    "tarantool/tests/run_tests.lua",
+    "tarantool/tests/src/",
+    "test/conftest.py",
+    "test/framework/",
+    "test/https_certs/",
+    "test/inner.rs",
+    "test/int/",
+    "test/known_defects/",
+    "test/manual/",
+    "test/pgproto/",
+    "test/plugins/plug_wrong_version/",
+    "test/plugins/plug_26_1/",
+    "test/sqlite_tests_converter.py",
+    "test/ssl_certs/",
+    "uv.lock",
 ]
 
 
@@ -377,9 +385,15 @@ def apply_from_dir(path: Path, reverse=False):
                 apply(patch, reverse)
 
 
-def remove_files():
+def remove_files(keep_test_paths: bool):
     print("Removing files:")
-    for glob_pattern in DEAD_LIST:
+
+    if keep_test_paths:
+        paths_to_remove = DEAD_LIST
+    else:
+        paths_to_remove = itertools.chain(DEAD_LIST, REQUIRED_TEST_PATHS)
+
+    for glob_pattern in paths_to_remove:
         for fname in glob.glob(glob_pattern, root_dir=REPO_DIR):
             p = Path(REPO_DIR / fname)
             if p.exists():
@@ -395,7 +409,7 @@ def restore_files(module):
     print(f"Restoring files in {module}")
     for deleted_file_path in get_deleted_files():
         root_deleted_file_path = module / deleted_file_path
-        for pattern in DEAD_LIST:
+        for pattern in itertools.chain(DEAD_LIST, REQUIRED_TEST_PATHS):
             if root_deleted_file_path.is_relative_to(pattern):
                 print(f"restoring file matched by prefix {pattern}: {root_deleted_file_path}")
                 subprocess.run(["git", "checkout", "--", deleted_file_path], check=True)  # nosec
@@ -414,15 +428,16 @@ def restore_files(module):
             subprocess.run(["git", "submodule", "update", "--init", "--recursive", "--", submodule], check=True)  # nosec
 
 
-def apply_patches_and_delete():
+def apply_patches_and_delete(args):
     print("Applying patches for svace:")
     apply_from_dir(SVACE_PATCHES)
     print("Applying patches for gamayun (sonarqube):")
     apply_from_dir(GAMAYUN_PATCHES)
-    remove_files()
+    remove_files(args.keep_test_paths)
 
 
-def restore():
+def restore(args):
+    del args  # unused
     restore_files(Path("."))
     print("Reversing patches for svace:")
     apply_from_dir(SVACE_PATCHES, True)
@@ -433,7 +448,12 @@ def restore():
 if __name__ == "__main__":
     parser = argparse.ArgumentParser("Apply various certification induced transformations to source tree")
     subparsers = parser.add_subparsers(dest="command")
-    subparsers.add_parser("apply", help="Prepare for analysis by applying patches and removing files")
+    apply_parser = subparsers.add_parser("apply", help="Prepare for analysis by applying patches and removing files")
+    apply_parser.add_argument(
+        "--keep-test-paths",
+        action="store_true",
+        help="Keep test related files, needed when we want to run tests with applied patches",
+    )
     subparsers.add_parser(
         "restore",
         help="Restore all changes applied by 'apply' commands",
@@ -450,4 +470,4 @@ if __name__ == "__main__":
         print(f"Unknown command: {command}", file=sys.stderr)
         sys.exit(1)
 
-    command()
+    command(args)
