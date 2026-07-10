@@ -3,8 +3,8 @@ use crate::frontend::sql::get_real_function_name;
 use crate::ir::node::expression::{Expression, MutExpression};
 use crate::ir::node::{
     Alias, ArithmeticExpr, ArrayLiteral, Between, BoolExpr, Bound, BoundType, Case, Cast, Concat,
-    Constant, Frame, FrameType, IndexExpr, LetVarRef, Like, NodeId, Over, Parameter, Reference,
-    Row, ScalarFunction, SubQueryReference, Trim, UnaryExpr, Window,
+    Constant, Frame, FrameType, IndexExpr, IndexKey, LetVarRef, Like, NodeId, Over, Parameter,
+    Reference, Row, ScalarFunction, SubQueryReference, Trim, UnaryExpr, Window,
 };
 use crate::ir::operator::{Bool, OrderByElement, OrderByEntity, Unary};
 use crate::ir::tree::traversal::{NodeIter, PostOrder};
@@ -15,8 +15,8 @@ use ahash::AHashMap;
 use smol_str::format_smolstr;
 use sql_type_system::error::ErrorKind as TypeSystemErrorKind;
 use sql_type_system::expr::{
-    ComparisonOperator, Expr as GenericExpr, ExprKind as GenericExprKind, FrameKind, Type,
-    UnaryOperator, WindowFrame as GenericWindowFrame,
+    ComparisonOperator, Expr as GenericExpr, ExprKind as GenericExprKind, FrameKind,
+    IndexKey as TypeIndexKey, Type, UnaryOperator, WindowFrame as GenericWindowFrame,
 };
 use sql_type_system::type_system::{Function, TypeAnalyzer as GenericTypeAnalyzer};
 use sql_type_system::{TypeReport as GenericTypeReport, TypeSystem};
@@ -291,18 +291,40 @@ fn unary_to_type_expr(
     Ok(TypeExpr::new(node_id, kind))
 }
 
+// Keeps the bounds out of the frame of `index_to_type_expr`.
+#[inline(never)]
+fn slice_to_type_key(
+    from: Option<NodeId>,
+    to: Option<NodeId>,
+    plan: &Plan,
+    subquery_map: &AHashMap<NodeId, NodeId>,
+) -> Result<TypeIndexKey<NodeId>, SbroadError> {
+    let convert = |id: NodeId| to_type_expr(id, plan, subquery_map).map(Box::new);
+    Ok(TypeIndexKey::Slice {
+        from: from.map(convert).transpose()?,
+        to: to.map(convert).transpose()?,
+    })
+}
+
 fn index_to_type_expr(
     node_id: NodeId,
     child: NodeId,
-    indexes: &[NodeId],
+    indexes: &[IndexKey],
     plan: &Plan,
     subquery_map: &AHashMap<NodeId, NodeId>,
 ) -> Result<TypeExpr, SbroadError> {
     let source = Box::new(to_type_expr(child, plan, subquery_map)?);
-    let keys = indexes
-        .iter()
-        .map(|idx| to_type_expr(*idx, plan, subquery_map))
-        .collect::<Result<Vec<_>, SbroadError>>()?;
+    // A loop rather than an iterator chain: this frame is on the stack at
+    // every nesting level of keys.
+    let mut keys = Vec::with_capacity(indexes.len());
+    for key in indexes {
+        keys.push(match *key {
+            IndexKey::Element(which) => {
+                TypeIndexKey::Element(to_type_expr(which, plan, subquery_map)?)
+            }
+            IndexKey::Slice { from, to } => slice_to_type_key(from, to, plan, subquery_map)?,
+        });
+    }
     let kind = TypeExprKind::IndexChain { source, keys };
     Ok(TypeExpr::new(node_id, kind))
 }

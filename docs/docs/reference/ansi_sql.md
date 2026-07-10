@@ -1134,8 +1134,8 @@ td.td3 ul {
         <tr class="tr-header">
             <td class="center"><span class="partly">**S091**</span></td>
             <td>**Базовая поддержка массивов**</td>
-            <td class="td3 center">[ARRAY](sql_types.md#array), [литералы массивов](sql/values.md#examples)</td>
-            <td>Поддерживаются одномерные массивы встроенных типов и `ARRAY[...]`. Массивы нельзя сравнивать и использовать как ключи шардирования; пользовательские типы элементов отсутствуют</td>
+            <td class="td3 center">[ARRAY](sql_types.md#array), [литералы массивов](sql/values.md#examples), [срез массива](sql/array_slice.md)</td>
+            <td>Поддерживаются одномерные массивы встроенных типов, `ARRAY[...]`, обращение к элементу `a[i]` и срез `a[i:j]` (расширение стандарта, как в PostgreSQL). Массивы нельзя сравнивать и использовать как ключи шардирования; пользовательские типы элементов отсутствуют</td>
         </tr>
 <!-- T031 BOOLEAN data type -->
         <tr class="tr-header">

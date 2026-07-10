@@ -5,9 +5,9 @@ use smol_str::ToSmolStr;
 use crate::errors::{Action, Entity, SbroadError};
 use crate::ir::columns::RelColumn;
 use crate::ir::node::{
-    Alias, ArrayLiteral, BoolExpr, Case, Concat, Constant, GroupBy, Having, IndexExpr, Join,
-    Motion, NodeId, OrderBy, Reference, Row, ScanCte, ScanFunction, ScanRelation, ScanSubQuery,
-    Selection, SubQueryReference, TimeParameters, Trim, UnaryExpr, Update, Values,
+    Alias, ArrayLiteral, BoolExpr, Case, Concat, Constant, GroupBy, Having, IndexExpr, IndexKey,
+    Join, Motion, NodeId, OrderBy, Reference, Row, ScanCte, ScanFunction, ScanRelation,
+    ScanSubQuery, Selection, SubQueryReference, TimeParameters, Trim, UnaryExpr, Update, Values,
 };
 use crate::ir::operator::{OrderByElement, OrderByEntity};
 use crate::ir::tree::traversal::PostOrder;
@@ -84,6 +84,25 @@ pub fn writeln_with_tabulation(
 
 /// Formatting helper debug functions
 impl Plan {
+    // Out of `write_expr`: it recurses for every expression.
+    #[inline(never)]
+    fn write_slice(
+        &self,
+        buf: &mut String,
+        tabulation_number: i32,
+        from: Option<NodeId>,
+        to: Option<NodeId>,
+    ) -> Result<(), std::fmt::Error> {
+        writeln_with_tabulation(buf, tabulation_number, "Slice:")?;
+        for (label, bound) in [("From:", from), ("To:", to)] {
+            if let Some(node) = bound {
+                writeln_with_tabulation(buf, tabulation_number + 1, label)?;
+                self.formatted_arena_node(buf, tabulation_number + 2, node)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Helper function for printing Expression node.
     #[allow(clippy::too_many_lines)]
     fn write_expr(
@@ -315,8 +334,15 @@ impl Plan {
                     writeln_with_tabulation(buf, tabulation_number + 1, "Child")?;
                     self.formatted_arena_node(buf, tabulation_number + 1, *child)?;
                     writeln_with_tabulation(buf, tabulation_number + 1, "Indexes:")?;
-                    for index in indexes {
-                        self.formatted_arena_node(buf, tabulation_number + 1, *index)?;
+                    for key in indexes {
+                        match key {
+                            IndexKey::Element(node) => {
+                                self.formatted_arena_node(buf, tabulation_number + 1, *node)?;
+                            }
+                            IndexKey::Slice { from, to } => {
+                                self.write_slice(buf, tabulation_number + 1, *from, *to)?;
+                            }
+                        }
                     }
                 }
                 Expression::Cast(Cast { child, to }) => {

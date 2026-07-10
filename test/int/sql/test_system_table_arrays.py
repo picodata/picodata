@@ -150,6 +150,54 @@ def test_out_of_bounds_and_missing_key(cluster: Cluster):
         assert value is None, f"{query!r} -> {value!r}, expected None"
 
 
+def test_array_slice(cluster: Cluster):
+    i1 = _setup(cluster)
+
+    services_from = f"FROM _pico_plugin WHERE name = '{_PLUGIN}'"
+    [[whole]] = i1.sql(f"SELECT services[:] {services_from}")
+    assert whole == _PLUGIN_SERVICES
+    [[both]] = i1.sql(f"SELECT services[1:2] {services_from}")
+    assert both == _PLUGIN_SERVICES
+    [[first]] = i1.sql(f"SELECT services[1:1] {services_from}")
+    assert first == ["testservice_1"]
+    [[from_second]] = i1.sql(f"SELECT services[2:] {services_from}")
+    assert from_second == ["testservice_2"]
+    [[upto_first]] = i1.sql(f"SELECT services[:1] {services_from}")
+    assert upto_first == ["testservice_1"]
+
+    [[clamped]] = i1.sql(f"SELECT services[1:100] {services_from}")
+    assert clamped == _PLUGIN_SERVICES
+    [[oob]] = i1.sql(f"SELECT services[5:9] {services_from}")
+    assert oob == []
+    [[empty_range]] = i1.sql(f"SELECT services[2:1] {services_from}")
+    assert empty_range == []
+
+    [[empty_src]] = i1.sql(f"SELECT migration_list[1:2] {services_from}")
+    assert empty_src == []
+
+    mig_from = f"FROM _pico_plugin WHERE name = '{_PLUGIN_WITH_MIGRATION}'"
+    [[mig]] = i1.sql(f"SELECT migration_list[1:2] {mig_from}")
+    assert mig == ["author.db", "book.db"]
+    [[mig_tail]] = i1.sql(f"SELECT migration_list[2:] {mig_from}")
+    assert mig_tail == ["book.db"]
+
+    [[cs]] = i1.sql("SELECT current_state[1:2] FROM _pico_instance")
+    assert len(cs) == 2 and cs[0] == "Online" and isinstance(cs[1], int)
+    [[cs_head]] = i1.sql("SELECT current_state[:1] FROM _pico_instance")
+    assert cs_head == ["Online"]
+
+    # A slice keeps elements of any type as they are, maps included.
+    rows = i1.sql("SELECT format[1:1], format[1], format[1:2][1]['name'], format[1]['name'] FROM _pico_table")
+    assert rows
+    for sliced, first, name_from_slice, name in rows:
+        assert sliced == [first]
+        assert name_from_slice == name
+
+    [[bucket_head]] = i1.sql("SELECT (_pico_bucket('default'))[1:1]")
+    [[bucket_first]] = i1.sql("SELECT (_pico_bucket('default'))[1]")
+    assert bucket_head == [bucket_first]
+
+
 def test_whole_array_cast(cluster: Cluster):
     i1 = _setup(cluster)
 

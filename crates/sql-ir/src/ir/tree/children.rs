@@ -1,6 +1,6 @@
 use std::{slice, vec};
 
-use crate::ir::node::NodeId;
+use crate::ir::node::{IndexKey, NodeId};
 use crate::ir::operator::{OrderByElement, OrderByEntity};
 
 /// The child ids of one node, in traversal order.
@@ -23,6 +23,14 @@ pub enum ChildIds<'n> {
     OrderBy {
         child: Option<NodeId>,
         elements: slice::Iter<'n, OrderByElement>,
+    },
+    /// The child of `Index`, then the expressions of its keys, a slice's
+    /// `from` before its `to`. A slice can omit a bound, so the ids are not
+    /// a slice. `to` holds the bound of the last slice not yet returned.
+    Index {
+        child: Option<NodeId>,
+        keys: slice::Iter<'n, IndexKey>,
+        to: Option<NodeId>,
     },
     /// `Window` keeps its ids in optional parts and in its ordering.
     Owned(vec::IntoIter<NodeId>),
@@ -76,6 +84,15 @@ impl<'n> ChildIds<'n> {
     }
 
     #[must_use]
+    pub fn index(child: NodeId, keys: &'n [IndexKey]) -> Self {
+        Self::Index {
+            child: Some(child),
+            keys: keys.iter(),
+            to: None,
+        }
+    }
+
+    #[must_use]
     pub fn owned(ids: Vec<NodeId>) -> Self {
         Self::Owned(ids.into_iter())
     }
@@ -104,6 +121,14 @@ impl Iterator for ChildIds<'_> {
                     OrderByEntity::Index { .. } => None,
                 })
             }),
+            Self::Index { child, keys, to } => child.take().or_else(|| to.take()).or_else(|| {
+                keys.find_map(|key| {
+                    let mut nodes = key.nodes();
+                    let first = nodes.next();
+                    *to = nodes.next();
+                    first
+                })
+            }),
             Self::Owned(ids) => ids.next(),
         }
     }
@@ -119,6 +144,10 @@ impl Iterator for ChildIds<'_> {
             Self::OrderBy { child, elements } => {
                 let child = usize::from(child.is_some());
                 (child, Some(child + elements.len()))
+            }
+            Self::Index { child, keys, to } => {
+                let known = usize::from(child.is_some()) + usize::from(to.is_some());
+                (known, Some(known + 2 * keys.len()))
             }
             Self::Owned(ids) => ids.size_hint(),
         }

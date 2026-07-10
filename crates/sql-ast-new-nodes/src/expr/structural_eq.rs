@@ -112,7 +112,7 @@ impl<'q, State: AstState<'q>> StructuralEq<State::EqScope> for Expr<'q, State> {
                 x.is_not == y.is_not && x.value == y.value && x.child.eq_with(&y.child, scope)
             }
             (ExprInner::Index(x), ExprInner::Index(y)) => {
-                x.child.eq_with(&y.child, scope) && x.which.eq_with(&y.which, scope)
+                x.child.eq_with(&y.child, scope) && x.key.eq_with(&y.key, scope)
             }
             (ExprInner::Trim(x), ExprInner::Trim(y)) => {
                 x.kind == y.kind
@@ -131,6 +131,25 @@ impl<'q, State: AstState<'q>> StructuralEq<State::EqScope> for Expr<'q, State> {
             (ExprInner::TimeFunction(x), ExprInner::TimeFunction(y)) => x == y,
             (ExprInner::CurrentUser, ExprInner::CurrentUser) => true,
             _mismatched_shapes => false,
+        }
+    }
+}
+
+impl<'q, State: AstState<'q>> StructuralEq<State::EqScope> for IndexKey<'q, State> {
+    fn eq_with(&self, other: &Self, scope: &mut State::EqScope) -> bool {
+        match (self, other) {
+            (Self::Element(left), Self::Element(right)) => left.eq_with(right, scope),
+            (
+                Self::Slice {
+                    from: left_from,
+                    to: left_to,
+                },
+                Self::Slice {
+                    from: right_from,
+                    to: right_to,
+                },
+            ) => left_from.eq_with(right_from, scope) && left_to.eq_with(right_to, scope),
+            _ => false,
         }
     }
 }

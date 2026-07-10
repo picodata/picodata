@@ -5,7 +5,7 @@ use crate::{
     errors::{Entity, SbroadError},
     ir::{
         aggregates::AggregateKind,
-        node::{Bound, BoundType, IndexExpr},
+        node::{Bound, BoundType, IndexExpr, IndexKey},
         operator::{Arithmetic, Bool, OrderByEntity, Unary},
     },
 };
@@ -163,12 +163,12 @@ impl ExprChildren for Concat {
 impl ExprChildren for IndexExpr {
     fn expr_children(&self) -> SmallVec<[NodeId; EXPECTED_CHILDREN_CNT]> {
         std::iter::once(self.child)
-            .chain(self.indexes.iter().copied())
+            .chain(self.indexes.iter().flat_map(IndexKey::nodes))
             .collect()
     }
     fn expr_children_mut(&mut self) -> SmallVec<[&mut NodeId; EXPECTED_CHILDREN_CNT]> {
         std::iter::once(&mut self.child)
-            .chain(self.indexes.iter_mut())
+            .chain(self.indexes.iter_mut().flat_map(IndexKey::nodes_mut))
             .collect()
     }
 }

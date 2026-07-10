@@ -7,7 +7,7 @@ use crate::ir::expression::{FunctionFeature, TrimKind, VolatilityType};
 use crate::ir::function::get_real_function_name;
 use crate::ir::metadata::Metadata;
 use crate::ir::node::expression::{Expression, MutExpression};
-use crate::ir::node::{BoolExpr, Node, NodeId, Trim};
+use crate::ir::node::{BoolExpr, IndexKey, Node, NodeId, Trim};
 use crate::ir::operator::{Arithmetic, Bool, Unary};
 use crate::ir::types::CastType;
 use crate::ir::Plan;
@@ -20,6 +20,16 @@ pub(in crate::frontend::sql) enum ParseExpressionInfixOperator {
     InfixArithmetic(Arithmetic),
     Concat,
     Escape,
+}
+
+/// A key of [`ParseExpression::Index`], see [`IndexKey`].
+#[derive(Clone, Debug)]
+pub(in crate::frontend::sql) enum ParseIndexKey {
+    Element(ParseExpression),
+    Slice {
+        from: Option<Box<ParseExpression>>,
+        to: Option<Box<ParseExpression>>,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -73,7 +83,7 @@ pub(in crate::frontend::sql) enum ParseExpression {
     },
     Index {
         child: Box<ParseExpression>,
-        indexes: Vec<ParseExpression>,
+        indexes: Vec<ParseIndexKey>,
     },
     Cast {
         cast_type: CastType,
@@ -232,16 +242,23 @@ impl ParseExpression {
 
     fn populate_index<M: Metadata>(
         child: &ParseExpression,
-        indexes: &[ParseExpression],
+        indexes: &[ParseIndexKey],
         plan: &mut Plan,
         worker: &mut ExpressionWalker<M>,
     ) -> Result<NodeId, SbroadError> {
         let child_plan_id = child.populate_plan(plan, worker)?;
-        let index_plan_ids = indexes
+        let mut populate = |expr: &ParseExpression| expr.populate_plan(plan, worker);
+        let keys = indexes
             .iter()
-            .map(|idx| idx.populate_plan(plan, worker))
+            .map(|key| match key {
+                ParseIndexKey::Element(which) => populate(which).map(IndexKey::Element),
+                ParseIndexKey::Slice { from, to } => Ok(IndexKey::Slice {
+                    from: from.as_deref().map(&mut populate).transpose()?,
+                    to: to.as_deref().map(&mut populate).transpose()?,
+                }),
+            })
             .collect::<Result<Vec<_>, _>>()?;
-        plan.add_index(child_plan_id, index_plan_ids)
+        plan.add_index(child_plan_id, keys)
     }
 
     fn populate_trim<M: Metadata>(

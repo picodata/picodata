@@ -605,6 +605,79 @@ SELECT data['d'][0], data['d'][-1] FROM t_path WHERE id = 1;
 -- EXPECTED:
 10, 30
 
+-- TEST: init-slice
+-- SQL:
+DROP TABLE IF EXISTS t_slice;
+CREATE TABLE t_slice (id INTEGER PRIMARY KEY, data JSON);
+INSERT INTO t_slice VALUES (1, '[10,20,30,40]'::json), (2, '{"a":[1,2,3]}'::json), (3, '42'::json), (4, NULL);
+
+-- TEST: json-slice-bounds
+-- SQL:
+SELECT data[1:2], data[-2:-1], data[2:100], data[-100:0], data[3:1] FROM t_slice WHERE id = 1;
+-- EXPECTED:
+[20, 30], [30, 40], [30, 40], [10], []
+
+-- TEST: json-slice-omitted-bounds
+-- SQL:
+SELECT data[:], data[:0], data[2:], data[-1:] FROM t_slice WHERE id = 1;
+-- EXPECTED:
+[10, 20, 30, 40], [10], [30, 40], [40]
+
+-- TEST: json-slice-chain
+-- SQL:
+SELECT data[1:3][1:], data[1:2][0], data[1:2][-1], data[1:2][2] FROM t_slice WHERE id = 1;
+-- EXPECTED:
+[30, 40], 20, 30, null
+
+-- TEST: json-slice-after-key
+-- SQL:
+SELECT data['a'][0:1], data['a'][-1:][0] FROM t_slice WHERE id = 2;
+-- EXPECTED:
+[1, 2], 3
+
+-- TEST: json-slice-not-array
+-- SQL:
+SELECT id, data[0:1] FROM t_slice ORDER BY id;
+-- EXPECTED:
+1, [10, 20],
+2, null,
+3, null,
+4, null
+
+-- TEST: json-slice-params
+-- SQL:
+SELECT data[$1:$2] FROM t_slice WHERE id = 1;
+-- PARAMS:
+1, 2
+-- EXPECTED:
+[20, 30]
+
+-- TEST: json-slice-over-motion
+-- SQL:
+SELECT d[1:] FROM (SELECT id, data AS d FROM t_slice WHERE id < 3 ORDER BY id LIMIT 1);
+-- EXPECTED:
+[20, 30, 40]
+
+-- TEST: json-slice-of-cte
+-- SQL:
+WITH c AS (SELECT id, data FROM t_slice WHERE id <= 2) SELECT id, data[:0] FROM c ORDER BY id;
+-- EXPECTED:
+1, [10],
+2, null
+
+-- TEST: json-slice-store-init
+-- SQL:
+INSERT INTO t_slice SELECT 5, data[1:2] FROM t_slice WHERE id = 1;
+UPDATE t_slice SET data = data[:0] WHERE id = 5;
+DO $$ BEGIN INSERT INTO t_slice VALUES (6, '[7,8,9]'::json[:1]); END $$;
+
+-- TEST: json-slice-store
+-- SQL:
+SELECT id, data FROM t_slice WHERE id >= 5 ORDER BY id;
+-- EXPECTED:
+5, [20],
+6, [7, 8]
+
 -- TEST: init-mixed
 -- SQL:
 DROP TABLE IF EXISTS t_mixed;

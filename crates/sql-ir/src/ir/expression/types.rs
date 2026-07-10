@@ -5,8 +5,8 @@ use crate::{
     ir::columns::RelColumn,
     ir::types::calculate_unified_types,
     ir::{
-        node::{IndexExpr, LetVarRef, Over, Parameter, SubQueryReference},
-        types::{DerivedType, UnrestrictedType},
+        node::{IndexExpr, IndexKey, LetVarRef, Over, Parameter, SubQueryReference},
+        types::{DerivedType, NestedType, UnrestrictedType},
         Plan,
     },
 };
@@ -60,6 +60,23 @@ impl Plan {
             )),
         }
     }
+}
+
+/// The type of a chain ending with a slice: slices keep an array of the
+/// source, a chain of JSON is JSON, other chains ending with a slice give
+/// an array of unknown elements.
+// Out of `calculate_type`: it recurses for every expression.
+#[inline(never)]
+fn slice_chain_type(plan: &Plan, index: &IndexExpr) -> Result<DerivedType, SbroadError> {
+    let all_slices = index
+        .indexes
+        .iter()
+        .all(|key| matches!(key, IndexKey::Slice { .. }));
+    Ok(match plan.get_node_type(index.child)?.get() {
+        Some(ty @ UnrestrictedType::Array(_)) if all_slices => DerivedType::new(*ty),
+        Some(UnrestrictedType::Json) => DerivedType::new(UnrestrictedType::Json),
+        _ => DerivedType::new(UnrestrictedType::Array(NestedType::Any)),
+    })
 }
 
 impl Expression<'_> {
@@ -133,12 +150,9 @@ impl Expression<'_> {
                 };
                 DerivedType::new(res)
             }
-            Expression::Index(IndexExpr {
-                child,
-                indexes: _,
-                cast_to,
-            }) => match cast_to.get() {
+            Expression::Index(index @ IndexExpr { child, cast_to, .. }) => match cast_to.get() {
                 Some(_) => *cast_to,
+                None if index.ends_with_slice() => slice_chain_type(plan, index)?,
                 None => match plan.get_node_type(*child)?.get() {
                     Some(UnrestrictedType::Array(nested)) => DerivedType::new((*nested).into()),
                     Some(UnrestrictedType::Json) => DerivedType::new(UnrestrictedType::Json),

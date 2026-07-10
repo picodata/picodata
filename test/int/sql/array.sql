@@ -990,3 +990,642 @@ WHERE table_id = (SELECT id FROM _pico_table WHERE name = 't_nested') AND id = 0
 SELECT distribution['ShardedImplicitly'] FROM _pico_table WHERE name = 't_nested';
 -- EXPECTED:
 [['b', 'a'], 'murmur3', 'default']
+
+-- TEST: slice-literal-basic-first
+-- SQL:
+SELECT (ARRAY[10, 20, 30, 40][2:3])[1];
+-- EXPECTED:
+20
+
+-- TEST: slice-literal-basic-second
+-- SQL:
+SELECT (ARRAY[10, 20, 30, 40][2:3])[2];
+-- EXPECTED:
+30
+
+-- TEST: slice-literal-omit-lower
+-- SQL:
+SELECT (ARRAY[10, 20, 30, 40][:2])[2];
+-- EXPECTED:
+20
+
+-- TEST: slice-literal-omit-upper
+-- SQL:
+SELECT (ARRAY[10, 20, 30, 40][3:])[1];
+-- EXPECTED:
+30
+
+-- TEST: slice-literal-omit-both
+-- SQL:
+SELECT (ARRAY[10, 20, 30, 40][:])[4];
+-- EXPECTED:
+40
+
+-- TEST: slice-literal-clamp-upper
+-- SQL:
+SELECT (ARRAY[10, 20, 30][2:100])[2];
+-- EXPECTED:
+30
+
+-- TEST: slice-literal-out-of-range-empty
+-- SQL:
+SELECT (ARRAY[10, 20, 30][5:9])[1];
+-- EXPECTED:
+None
+
+-- TEST: slice-literal-empty-range
+-- SQL:
+SELECT (ARRAY[10, 20, 30][3:1])[1];
+-- EXPECTED:
+None
+
+-- TEST: slice-reference-scalar
+-- SQL:
+SELECT (b[2:3])[1] FROM t1 WHERE a = 1;
+-- EXPECTED:
+2
+
+-- TEST: slice-null-array
+-- SQL:
+SELECT b[1:2] FROM t1 WHERE a = 3;
+-- EXPECTED:
+None
+
+-- TEST: slice-null-lower-bound
+-- SQL:
+SELECT ARRAY[10, 20, 30][NULL:2];
+-- EXPECTED:
+None
+
+-- TEST: slice-null-upper-bound
+-- SQL:
+SELECT ARRAY[10, 20, 30][1:NULL];
+-- EXPECTED:
+None
+
+-- TEST: slice-null-bound-beats-omitted
+-- SQL:
+SELECT ARRAY[10, 20, 30][NULL:];
+-- EXPECTED:
+None
+
+-- TEST: slice-omitted-bound-beats-null
+-- SQL:
+SELECT ARRAY[10, 20, 30][:NULL];
+-- EXPECTED:
+None
+
+-- TEST: slice-both-bounds-null
+-- SQL:
+SELECT ARRAY[10, 20, 30][NULL:NULL];
+-- EXPECTED:
+None
+
+-- TEST: slice-null-array-omit-both
+-- SQL:
+SELECT b[:] FROM t1 WHERE a = 3;
+-- EXPECTED:
+None
+
+-- TEST: slice-keeps-null-element
+-- SQL:
+SELECT (ARRAY[1, NULL, 3][1:2])[2];
+-- EXPECTED:
+None
+
+-- TEST: slice-clamp-lower
+-- SQL:
+SELECT (ARRAY[10, 20, 30][0:2])[1];
+-- EXPECTED:
+10
+
+-- TEST: slice-chain
+-- SQL:
+SELECT ARRAY[10, 20, 30, 40, 200, 300][0:4][1:5][2:3][2:2][1];
+-- EXPECTED:
+30
+
+-- TEST: slice-chain-with-null
+-- SQL:
+SELECT ARRAY[10, 20, 30, 40, 200, 300][0:4][1:][NULL:3][2:2][1];
+-- EXPECTED:
+None
+
+-- TEST: slice-non-array-source
+-- SQL:
+SELECT a[1:2] FROM t1;
+-- ERROR:
+could not resolve operator overload for \[:\]\(int, int, int\)
+
+-- TEST: slice-bare-null-source
+-- SQL:
+SELECT NULL[1:2];
+-- ERROR:
+could not resolve operator overload for \[:\]\(unknown, int, int\)
+
+-- TEST: slice-parameter-source
+-- SQL:
+SELECT $1[1:2];
+-- PARAMS:
+nil
+-- ERROR:
+could not resolve operator overload for \[:\]\(unknown, int, int\)
+
+-- TEST: slice-cast-null-source
+-- SQL:
+SELECT (NULL::int[])[1:2];
+-- EXPECTED:
+None
+
+-- TEST: slice-coalesce-with-null
+-- SQL:
+SELECT COALESCE(NULL[:], NULL)::INT[];
+-- EXPECTED:
+None
+
+-- TEST: slice-insert-adopts-column-type
+-- SQL:
+INSERT INTO t1 VALUES (200, ARRAY['1', '2'][1:2]);
+
+-- TEST: slice-insert-adopts-column-type-check
+-- SQL:
+SELECT b[1] FROM t1 WHERE a = 200;
+-- EXPECTED:
+1
+
+-- TEST: slice-explain-logical
+-- SQL:
+EXPLAIN (LOGICAL) SELECT b[2:3] FROM t1;
+-- EXPECTED:
+projection (t1.b::int[][2::int:3::int] -> col_1)
+  scan t1
+
+-- TEST: slice-bound-column-lower
+-- SQL:
+SELECT (b[a:a+1])[2] FROM t1 WHERE a = 1;
+-- EXPECTED:
+2
+
+-- TEST: slice-bound-column-upper
+-- SQL:
+SELECT (b[:a+1])[2] FROM t1 WHERE a = 1;
+-- EXPECTED:
+2
+
+-- TEST: slice-bound-column-lower-upper-omitted
+-- SQL:
+SELECT (b[a+1:])[1] FROM t1 WHERE a = 1;
+-- EXPECTED:
+2
+
+-- TEST: slice-bound-array-element
+-- SQL:
+SELECT (b[b[1]:b[3]])[3] FROM t1 WHERE a = 1;
+-- EXPECTED:
+3
+
+-- TEST: slice-bound-arithmetic
+-- SQL:
+SELECT (ARRAY[10, 20, 30, 40][1 + 1:2 * 2])[1];
+-- EXPECTED:
+20
+
+-- TEST: slice-bound-cast
+-- SQL:
+SELECT (ARRAY[10, 20, 30, 40]['2'::int:3])[1];
+-- EXPECTED:
+20
+
+-- TEST: slice-bound-case
+-- SQL:
+SELECT (ARRAY[10, 20, 30, 40][CASE WHEN true THEN 2 ELSE 1 END:3])[1];
+-- EXPECTED:
+20
+
+-- TEST: slice-bound-parameter
+-- SQL:
+SELECT (ARRAY[10, 20, 30, 40][$1:$2])[1];
+-- PARAMS:
+2, 3
+-- EXPECTED:
+20
+
+-- TEST: slice-bound-parameter-null
+-- SQL:
+SELECT ARRAY[10, 20, 30][$1:2];
+-- PARAMS:
+nil
+-- EXPECTED:
+None
+
+-- TEST: slice-bound-null-at-runtime-lower
+-- SQL:
+SELECT b[b[9]:2] FROM t1 WHERE a = 1;
+-- EXPECTED:
+None
+
+-- TEST: slice-bound-null-at-runtime-upper
+-- SQL:
+SELECT b[1:b[9]] FROM t1 WHERE a = 1;
+-- EXPECTED:
+None
+
+-- TEST: slice-bound-non-integer
+-- SQL:
+SELECT ARRAY[10, 20, 30][1.5:2];
+-- ERROR:
+could not resolve operator overload for \[:\]\(int\[\], numeric, int\)
+
+-- TEST: slice-bound-text
+-- SQL:
+SELECT ARRAY[10, 20, 30]['x':2];
+-- ERROR:
+failed to parse \'x\' as a value of type int, consider using explicit type casts
+
+-- TEST: slice-explain-column-bounds
+-- SQL:
+EXPLAIN (LOGICAL) SELECT b[a:a] FROM t1;
+-- EXPECTED:
+projection (t1.b::int[][t1.a::int:t1.a::int] -> col_1)
+  scan t1
+
+-- TEST: slice-init-ta
+-- SQL:
+CREATE TABLE ta (a INT PRIMARY KEY, b INT[]);
+INSERT INTO ta VALUES (1, ARRAY[10, 20, 30, 40]);
+
+-- TEST: slice-ta-both-bounds
+-- SQL:
+SELECT b[2:3] FROM ta;
+-- EXPECTED:
+[20, 30]
+
+-- TEST: slice-ta-omitted-lower
+-- SQL:
+SELECT b[:2] FROM ta;
+-- EXPECTED:
+[10, 20]
+
+-- TEST: slice-ta-omitted-upper
+-- SQL:
+SELECT b[3:] FROM ta;
+-- EXPECTED:
+[30, 40]
+
+-- TEST: slice-ta-omitted-both
+-- SQL:
+SELECT b[:] FROM ta;
+-- EXPECTED:
+[10, 20, 30, 40]
+
+-- TEST: slice-ta-lower-out-of-array
+-- SQL:
+SELECT b[0:2] FROM ta;
+-- EXPECTED:
+[10, 20]
+
+-- TEST: slice-ta-upper-out-of-array
+-- SQL:
+SELECT b[3:100] FROM ta;
+-- EXPECTED:
+[30, 40]
+
+-- TEST: slice-ta-negative-lower
+-- SQL:
+SELECT b[-5:2] FROM ta;
+-- EXPECTED:
+[10, 20]
+
+-- TEST: slice-ta-negative-both
+-- SQL:
+SELECT b[-5:-1] FROM ta;
+-- EXPECTED:
+[]
+
+-- TEST: slice-ta-extreme-lower
+-- SQL:
+SELECT b[$1:] FROM ta;
+-- PARAMS:
+-9223372036854775808
+-- EXPECTED:
+[10, 20, 30, 40]
+
+-- TEST: slice-ta-extreme-both
+-- SQL:
+SELECT b[$1:$2] FROM ta;
+-- PARAMS:
+-9223372036854775808, 9223372036854775807
+-- EXPECTED:
+[10, 20, 30, 40]
+
+-- TEST: slice-ta-empty-reversed
+-- SQL:
+SELECT b[3:1] FROM ta;
+-- EXPECTED:
+[]
+
+-- TEST: slice-ta-empty-past-end
+-- SQL:
+SELECT b[5:9] FROM ta;
+-- EXPECTED:
+[]
+
+-- TEST: slice-ta-explicit-null-lower
+-- SQL:
+SELECT b[NULL:2] FROM ta;
+-- EXPECTED:
+None
+
+-- TEST: slice-ta-explicit-null-upper
+-- SQL:
+SELECT b[1:NULL] FROM ta;
+-- EXPECTED:
+None
+
+-- TEST: slice-ta-bound-expressions
+-- SQL:
+SELECT b[a:a+1] FROM ta;
+-- EXPECTED:
+[10, 20]
+
+-- TEST: slice-ta-bound-parameters
+-- SQL:
+SELECT b[$1:$2] FROM ta;
+-- PARAMS:
+2, 3
+-- EXPECTED:
+[20, 30]
+
+-- TEST: slice-ta-element-out-of-slice
+-- SQL:
+SELECT b[1:2][3] FROM ta;
+-- EXPECTED:
+None
+
+-- TEST: slice-ta-element-counted-from-slice
+-- SQL:
+SELECT b[2:3][1] FROM ta;
+-- EXPECTED:
+20
+
+-- TEST: slice-ta-parentheses-keep-result
+-- SQL:
+SELECT (b[2:3])[1] FROM ta;
+-- EXPECTED:
+20
+
+-- TEST: slice-ta-slice-of-slice
+-- SQL:
+SELECT b[1:3][2:3][1] FROM ta;
+-- EXPECTED:
+20
+
+-- TEST: slice-ta-keeps-null-element
+-- SQL:
+SELECT ARRAY[1, NULL, 3][1:2];
+-- EXPECTED:
+[1, NULL]
+
+-- TEST: slice-ta-bound-not-integer
+-- SQL:
+SELECT b[true:2] FROM ta;
+-- ERROR:
+could not resolve operator overload for \[:\]
+
+-- TEST: slice-ta-of-element-of-typed-array
+-- SQL:
+SELECT b[1][1:2] FROM ta;
+-- ERROR:
+could not resolve operator overload for \[:\]\(int, int, int\)
+
+-- TEST: slice-ta-insert-adopts-column-type
+-- SQL:
+INSERT INTO ta VALUES (2, ARRAY['1', '2'][1:2]);
+
+-- TEST: slice-ta-insert-adopts-column-type-check
+-- SQL:
+SELECT b FROM ta WHERE a = 2;
+-- EXPECTED:
+[1, 2]
+
+-- TEST: slice-ta-explain-both-bounds
+-- SQL:
+EXPLAIN (LOGICAL) SELECT b[2:3] FROM ta;
+-- EXPECTED:
+projection (ta.b::int[][2::int:3::int] -> col_1)
+  scan ta
+
+-- TEST: slice-ta-explain-omitted-lower
+-- SQL:
+EXPLAIN (LOGICAL) SELECT b[:2] FROM ta;
+-- EXPECTED:
+projection (ta.b::int[][:2::int] -> col_1)
+  scan ta
+
+-- TEST: slice-ta-explain-omitted-upper
+-- SQL:
+EXPLAIN (LOGICAL) SELECT b[2:] FROM ta;
+-- EXPECTED:
+projection (ta.b::int[][2::int:] -> col_1)
+  scan ta
+
+-- TEST: slice-ta-explain-omitted-both
+-- SQL:
+EXPLAIN (LOGICAL) SELECT b[:] FROM ta;
+-- EXPECTED:
+projection (ta.b::int[][:] -> col_1)
+  scan ta
+
+-- TEST: slice-ta-explain-chain
+-- SQL:
+EXPLAIN (LOGICAL) SELECT b[1:2][3] FROM ta;
+-- EXPECTED:
+projection (ta.b::int[][1::int:2::int][3::int] -> col_1)
+  scan ta
+
+-- TEST: slice-ta-explain-raw
+-- SQL:
+EXPLAIN (RAW) SELECT b[2:3] FROM ta;
+-- EXPECTED:
+╭──────────────────────────╮
+│ 1. Query (WHOLE STORAGE) │
+╰──────────────────────────╯
+''
+SELECT "ta"."b" [ 2::int: 3::int ] as "col_1" FROM "ta"
+''
+plan:
+    [0] SCAN TABLE ta (~1048576 rows)
+
+-- TEST: slice-after-element-of-system-table
+-- SQL:
+SELECT distribution['ShardedImplicitly'][1:2]
+FROM _pico_table WHERE name = 't_nested';
+-- EXPECTED:
+[['b', 'a'], 'murmur3']
+
+-- TEST: slice-element-inside-slice-of-system-table
+-- SQL:
+SELECT distribution['ShardedImplicitly'][1:2][1][2]
+FROM _pico_table WHERE name = 't_nested';
+-- EXPECTED:
+'a'
+
+-- TEST: slice-of-any-array
+-- SQL:
+SELECT distribution['ShardedImplicitly'][2:3]
+FROM _pico_table WHERE name = 't_nested';
+-- EXPECTED:
+['murmur3', 'default']
+
+-- TEST: slice-of-any-not-array
+-- SQL:
+SELECT distribution['ShardedImplicitly'][2][1:2]
+FROM _pico_table WHERE name = 't_nested';
+-- EXPECTED:
+None
+
+-- TEST: slice-of-parenthesized-any-scalar
+-- SQL:
+SELECT (distribution['ShardedImplicitly'][2])[1:2]
+FROM _pico_table WHERE name = 't_nested';
+-- EXPECTED:
+None
+
+-- TEST: slice-of-any-scalar-from-subquery
+-- SQL:
+SELECT v[1:2]
+FROM (
+    SELECT distribution['ShardedImplicitly'][2] AS v
+    FROM _pico_table WHERE name = 't_nested'
+) AS s;
+-- ERROR:
+can not convert any\('murmur3'\) to map, array or json
+
+-- TEST: slice-of-any-scalar-from-cte
+-- SQL:
+WITH c AS (
+    SELECT distribution['ShardedImplicitly'][2] AS v
+    FROM _pico_table WHERE name = 't_nested'
+)
+SELECT v[1:2] FROM c;
+-- ERROR:
+can not convert any\('murmur3'\) to map, array or json
+
+-- TEST: slice-of-any-map
+-- SQL:
+SELECT format[1][1:2], format[1][1:2][1]
+FROM _pico_table WHERE name = 't_nested';
+-- EXPECTED:
+None, None
+
+-- TEST: slice-of-any-column-not-array
+-- SQL:
+SELECT value[1:2] FROM _pico_property WHERE key = 'global_schema_version';
+-- ERROR:
+can not convert any\(\d+\) to map, array or json
+
+-- TEST: slice-of-array-of-maps
+-- SQL:
+SELECT format[1:1][1]['name'], format[1]['name']
+FROM _pico_table WHERE name = 't_nested';
+-- EXPECTED:
+'a', 'a'
+
+-- TEST: slice-after-element-of-map-in-array
+-- SQL:
+SELECT ARRAY[distribution][1]['ShardedImplicitly'][1:1]
+FROM _pico_table WHERE name = 't_nested';
+-- EXPECTED:
+[['b', 'a']]
+
+-- TEST: slice-init-ts
+-- SQL:
+CREATE TABLE ts (a INT PRIMARY KEY, b INT[]);
+INSERT INTO ts VALUES
+    (1, ARRAY[10, 20, 30, 40]), (2, ARRAY[10, 50]), (3, ARRAY[60, 20, 70]), (4, NULL);
+
+-- TEST: slice-where
+-- SQL:
+SELECT a FROM ts WHERE b[2:][1] = 20 ORDER BY a;
+-- EXPECTED:
+1, 3
+
+-- TEST: slice-where-element-of-empty-slice
+-- SQL:
+SELECT a FROM ts WHERE b[3:][1] IS NULL ORDER BY a;
+-- EXPECTED:
+2, 4
+
+-- TEST: slice-group-by
+-- SQL:
+SELECT b[1:2][1], count(*) FROM ts WHERE a < 4 GROUP BY b[1:2][1] ORDER BY 1;
+-- EXPECTED:
+10, 2, 60, 1
+
+-- TEST: slice-group-by-other-bounds
+-- SQL:
+SELECT b[2:][1] FROM ts GROUP BY b[:2][1];
+-- ERROR:
+column "b" is not found in grouping expressions!
+
+-- TEST: slice-after-motion
+-- SQL:
+SELECT x.a, y.b[2:3] FROM ts x JOIN ts y ON x.a = y.a + 1 ORDER BY x.a;
+-- EXPECTED:
+2, [20, 30], 3, [50], 4, [20, 70]
+
+-- TEST: slice-before-motion
+-- SQL:
+SELECT x.a, y.s
+FROM ts x JOIN (SELECT a, b[2:3] AS s FROM ts) y ON x.a = y.a + 1
+ORDER BY x.a;
+-- EXPECTED:
+2, [20, 30], 3, [50], 4, [20, 70]
+
+-- TEST: slice-of-cte-slice
+-- SQL:
+WITH c AS (SELECT a, b[2:] AS s FROM ts) SELECT a, s[2:2] FROM c WHERE a < 4 ORDER BY a;
+-- EXPECTED:
+1, [30], 2, [], 3, [70]
+
+-- TEST: slice-update
+-- SQL:
+UPDATE ts SET b = b[2:] WHERE a = 1;
+
+-- TEST: slice-update-check
+-- SQL:
+SELECT b FROM ts WHERE a = 1;
+-- EXPECTED:
+[20, 30, 40]
+
+-- TEST: slice-update-all
+-- SQL:
+UPDATE ts SET b = b[:1];
+
+-- TEST: slice-update-all-check
+-- SQL:
+SELECT a, b FROM ts WHERE a < 4 ORDER BY a;
+-- EXPECTED:
+1, [20], 2, [10], 3, [60]
+
+-- TEST: slice-delete
+-- SQL:
+DELETE FROM ts WHERE b[1:1][1] = 10;
+
+-- TEST: slice-delete-check
+-- SQL:
+SELECT a FROM ts ORDER BY a;
+-- EXPECTED:
+1, 3, 4
+
+-- TEST: slice-insert-untyped-source
+-- SQL:
+INSERT INTO ts VALUES (5, $1[1:2]), (6, NULL[1:2]), (7, NULL);
+-- PARAMS:
+nil
+
+-- TEST: slice-insert-untyped-source-check
+-- SQL:
+SELECT a, b FROM ts WHERE a > 4 ORDER BY a;
+-- EXPECTED:
+5, None, 6, None, 7, None

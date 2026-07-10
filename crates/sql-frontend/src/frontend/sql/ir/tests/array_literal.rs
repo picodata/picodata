@@ -1,9 +1,13 @@
+use crate::frontend::sql::ast::{ParseTree, Rule};
 use crate::ir::node::expression::Expression;
-use crate::ir::node::{ArrayLiteral, Cast, IndexExpr, Node32, Node64};
+use crate::ir::node::{ArrayLiteral, Cast, IndexExpr, IndexKey, Node32, Node64, NodeId};
 use crate::ir::types::{CastType, NestedType, UnrestrictedType};
 use crate::ir::value::Value;
 use crate::ir::Plan;
-use sql_executor::test_helpers::{expect_sql_to_ir_error, sql_to_ir, sql_to_optimized_ir};
+use pest::Parser;
+use sql_executor::test_helpers::{
+    expect_sql_to_ir_error, sql_to_ir, sql_to_ir_without_bind, sql_to_optimized_ir,
+};
 use sql_explain::explain::explain_logical;
 
 /// Whether the plan still contains an explicit array cast.
@@ -426,4 +430,225 @@ fn json_arrays_are_rejected() {
 
     // Scalar json is unaffected.
     let _ = sql_to_ir(r#"SELECT '{}'::json FROM "test_space""#, vec![]);
+}
+
+/// The id of the only index-chain node in the plan.
+fn single_index_node_id(plan: &Plan) -> NodeId {
+    let ids: Vec<_> = plan
+        .nodes
+        .iter64()
+        .enumerate()
+        .filter(|(_, node)| matches!(node, Node64::Index(_)))
+        .map(|(offset, _)| NodeId::new64(offset as u32))
+        .collect();
+    assert_eq!(ids.len(), 1, "expected exactly one IndexExpr");
+    ids[0]
+}
+
+/// The type of the only index-chain node in the plan.
+fn single_index_node_type(plan: &Plan) -> Option<UnrestrictedType> {
+    let id = single_index_node_id(plan);
+    let ty = plan
+        .get_expression_node(id)
+        .unwrap()
+        .calculate_type(plan)
+        .unwrap();
+    *ty.get()
+}
+
+/// The keys of the only index-chain node in the plan: `true` for a slice,
+/// with the presence of its bounds.
+fn single_index_key_shapes(plan: &Plan) -> Vec<Option<(bool, bool)>> {
+    let indexes = index_nodes(plan);
+    assert_eq!(indexes.len(), 1, "expected exactly one IndexExpr");
+    indexes[0]
+        .indexes
+        .iter()
+        .map(|key| match key {
+            IndexKey::Element(_) => None,
+            IndexKey::Slice { from, to } => Some((from.is_some(), to.is_some())),
+        })
+        .collect()
+}
+
+#[test]
+fn array_slice_is_a_key_of_the_chain() {
+    let plan = sql_to_ir(r#"SELECT "b"[1:2] FROM "arr_t""#, vec![]);
+    assert_eq!(single_index_key_shapes(&plan), [Some((true, true))]);
+    // A slice keeps the source array type.
+    assert_eq!(
+        single_index_node_type(&plan),
+        Some(UnrestrictedType::Array(NestedType::Integer))
+    );
+}
+
+#[test]
+fn array_slice_omitted_bounds_parse() {
+    for (sql, shape) in [
+        (r#"SELECT "b"[:2] FROM "arr_t""#, (false, true)),
+        (r#"SELECT "b"[2:] FROM "arr_t""#, (true, false)),
+        (r#"SELECT "b"[:] FROM "arr_t""#, (false, false)),
+    ] {
+        let plan = sql_to_ir(sql, vec![]);
+        assert_eq!(single_index_key_shapes(&plan), [Some(shape)], "{sql}");
+    }
+}
+
+#[test]
+fn array_slice_and_index_fold_into_one_chain() {
+    // Parentheses around the start of a chain don't split it.
+    for sql in [
+        r#"SELECT "b"[1:3][2] FROM "arr_t""#,
+        r#"SELECT ("b"[1:3])[2] FROM "arr_t""#,
+    ] {
+        let plan = sql_to_ir(sql, vec![]);
+        assert_eq!(
+            single_index_key_shapes(&plan),
+            [Some((true, true)), None],
+            "{sql}"
+        );
+        assert_eq!(
+            single_index_node_type(&plan),
+            Some(UnrestrictedType::Integer),
+            "{sql}"
+        );
+    }
+
+    let plan = sql_to_ir(r#"SELECT "b"[1:3][:2][1] FROM "arr_t""#, vec![]);
+    assert_eq!(
+        single_index_key_shapes(&plan),
+        [Some((true, true)), Some((false, true)), None]
+    );
+}
+
+#[test]
+fn array_slice_of_element_of_untyped_value() {
+    // An element of a map is `any`, which can be sliced.
+    let plan = sql_to_ir(
+        r#"SELECT pico_instance_health_status('i1')['k'][1:2]"#,
+        vec![],
+    );
+    assert_eq!(
+        single_index_node_type(&plan),
+        Some(UnrestrictedType::Array(NestedType::Any))
+    );
+}
+
+#[test]
+fn array_slice_explain_keeps_omitted_bounds() {
+    for (query, projection) in [
+        (r#""b"[2:3]"#, r#"arr_t.b::int[][2::int:3::int]"#),
+        (r#""b"[:2]"#, r#"arr_t.b::int[][:2::int]"#),
+        (r#""b"[2:]"#, r#"arr_t.b::int[][2::int:]"#),
+        (r#""b"[:]"#, r#"arr_t.b::int[][:]"#),
+        (r#""b"[1:2][3]"#, r#"arr_t.b::int[][1::int:2::int][3::int]"#),
+    ] {
+        let sql = format!(r#"explain (logical) SELECT {query} FROM "arr_t""#);
+        let plan = sql_to_optimized_ir(&sql, vec![]);
+        let explain = explain_logical(&plan).unwrap();
+        assert!(
+            explain.contains(&format!("projection ({projection} -> col_1)")),
+            "{query} should render as {projection}, got:\n{explain}"
+        );
+    }
+}
+
+#[test]
+fn array_slice_type_errors() {
+    for (sql, error) in [
+        (r#"SELECT NULL[1:2]"#, "[:](unknown, int, int)"),
+        (r#"SELECT "a"[1:2] FROM "arr_t""#, "[:](int, int, int)"),
+        (r#"SELECT "b"[1][1:2] FROM "arr_t""#, "[:](int, int, int)"),
+        (
+            r#"SELECT "b"[true:2] FROM "arr_t""#,
+            "[:](int[], bool, int)",
+        ),
+    ] {
+        let msg = expect_sql_to_ir_error(sql, &[]).to_string();
+        assert!(
+            msg.contains(&format!("could not resolve operator overload for {error}")),
+            "unexpected error for {sql}: {msg}"
+        );
+    }
+
+    let plan = sql_to_ir(r#"SELECT (NULL::int[])[1:2]"#, vec![]);
+    assert_eq!(single_index_key_shapes(&plan), [Some((true, true))]);
+}
+
+#[test]
+fn array_slice_source_adopts_insert_column_type() {
+    let sql = r#"INSERT INTO "arr_t" ("a", "b") VALUES (1, ARRAY['1', '2'][1:2])"#;
+    let plan = sql_to_ir(sql, vec![]);
+    assert_eq!(
+        single_index_node_type(&plan),
+        Some(UnrestrictedType::Array(NestedType::Integer)),
+        "the int[] column type should drive the sliced literal's element type"
+    );
+}
+
+#[test]
+fn array_slice_untyped_source_adopts_insert_column_type() {
+    for source in ["NULL", "$1"] {
+        let sql = format!(r#"INSERT INTO "arr_t" ("a", "b") VALUES (1, {source}[1:2])"#);
+        let plan = sql_to_ir_without_bind(&sql, &[]);
+        assert_eq!(
+            single_index_node_type(&plan),
+            Some(UnrestrictedType::Array(NestedType::Integer)),
+            "{sql}"
+        );
+    }
+}
+
+#[test]
+fn array_subscript_nesting_is_not_exponential() {
+    const DEPTH: usize = 30;
+
+    for (prefix, suffix) in [
+        ("b[", "]"),
+        ("b[", ":]"),
+        ("b[:", "]"),
+        ("b[", ":1]"),
+        ("b[1:", "]"),
+    ] {
+        let mut expr = "1".to_string();
+        for _ in 0..DEPTH {
+            expr = format!("{prefix}{expr}{suffix}");
+        }
+        let sql = format!("SELECT {expr}");
+        assert!(
+            ParseTree::parse(Rule::Command, &sql).is_ok(),
+            "failed to parse {sql}"
+        );
+    }
+}
+
+#[test]
+fn array_subscript_forms_parse() {
+    for subscript in [
+        "[1]",
+        "[ 1 ]",
+        "[1:2]",
+        "[ 1 : 2 ]",
+        "[1:]",
+        "[ 1 : ]",
+        "[:2]",
+        "[ : 2 ]",
+        "[:]",
+        "[ : ]",
+        "[1::int:2::int]",
+    ] {
+        let sql = format!("SELECT b{subscript}");
+        assert!(
+            ParseTree::parse(Rule::Command, &sql).is_ok(),
+            "failed to parse {sql}"
+        );
+    }
+
+    for subscript in ["[]", "[ ]", "[1:2:3]", "[::]", "[1 2]"] {
+        let sql = format!("SELECT b{subscript}");
+        assert!(
+            ParseTree::parse(Rule::Command, &sql).is_err(),
+            "{sql} should not parse"
+        );
+    }
 }

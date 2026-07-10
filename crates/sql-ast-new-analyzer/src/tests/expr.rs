@@ -498,6 +498,22 @@ fn array_index_chain_type() {
 }
 
 #[test]
+fn array_slice_chain_type() {
+    insta::assert_snapshot!(
+        analyzed("SELECT ARRAY[1, 2][1:2][:], ARRAY[1, 2][:2][1]", &[]),
+        @"SELECT ARRAY[1::int, 2::int]::int[][1::int:2::int][:]::int[], ARRAY[1::int, 2::int]::int[][:2::int][1::int]::int"
+    );
+}
+
+#[test]
+fn array_slice_bad_bound() {
+    insta::assert_snapshot!(
+        analyze_error("SELECT ARRAY[1][true:2]", &[]),
+        @"could not resolve operator overload for [:](int[], bool, int)"
+    );
+}
+
+#[test]
 fn index_non_indexable_error() {
     insta::assert_snapshot!(
         analyze_error("SELECT b[1] FROM t1", &[]),

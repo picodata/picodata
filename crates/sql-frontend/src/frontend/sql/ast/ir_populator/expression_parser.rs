@@ -26,7 +26,7 @@ use sql_type_system::expr::Type;
 
 use super::{
     connect_escape_to_like_node, find_interim_between, parse_param, ExpressionWalker, LetVarLookup,
-    LetVarScope, OrderNulls, ParseExpression, ParseExpressionInfixOperator,
+    LetVarScope, OrderNulls, ParseExpression, ParseExpressionInfixOperator, ParseIndexKey,
 };
 
 fn parse_trim<M: Metadata>(
@@ -1120,6 +1120,139 @@ fn parse_timestamp(primary: Pair<Rule>, plan: &mut Plan) -> Result<ParseExpressi
     Ok(ParseExpression::PlanId { plan_id })
 }
 
+// Keep storage for slice bounds out of the recursive Pratt postfix handler.
+#[inline(never)]
+fn parse_slice_key<M: Metadata>(
+    from: Option<Pair<'_, Rule>>,
+    tail: Pair<'_, Rule>,
+    param_types: &[Option<Type>],
+    referred_relation_ids: &[NodeId],
+    worker: &mut ExpressionWalker<M>,
+    plan: &mut Plan,
+) -> Result<ParseIndexKey, SbroadError> {
+    let mut parse_bound = |expr: Pair<'_, Rule>| {
+        parse_expr_pratt(
+            expr.into_inner(),
+            param_types,
+            referred_relation_ids,
+            worker,
+            plan,
+            true,
+        )
+        .map(Box::new)
+    };
+    Ok(ParseIndexKey::Slice {
+        from: from.map(&mut parse_bound).transpose()?,
+        to: tail.into_inner().next().map(parse_bound).transpose()?,
+    })
+}
+
+/// Parse the key of `[key]` or `[from:to]`.
+// Out of the recursive Pratt postfix handler, which is on the stack at every
+// nesting level of keys: only what the recursion needs stays in that path.
+#[inline(never)]
+fn parse_index_key<M: Metadata>(
+    op: Pair<'_, Rule>,
+    param_types: &[Option<Type>],
+    referred_relation_ids: &[NodeId],
+    worker: &mut ExpressionWalker<M>,
+    plan: &mut Plan,
+) -> Result<ParseIndexKey, SbroadError> {
+    let mut parts = op.into_inner();
+    let first = parts
+        .next()
+        .expect("Expected Expr or SliceTail under IndexPostfix.");
+    if first.as_rule() == Rule::SliceTail {
+        return parse_slice_key(
+            None,
+            first,
+            param_types,
+            referred_relation_ids,
+            worker,
+            plan,
+        );
+    }
+    if let Some(tail) = parts.next() {
+        return parse_slice_key(
+            Some(first),
+            tail,
+            param_types,
+            referred_relation_ids,
+            worker,
+            plan,
+        );
+    }
+    parse_expr_pratt(
+        first.into_inner(),
+        param_types,
+        referred_relation_ids,
+        worker,
+        plan,
+        true,
+    )
+    .map(ParseIndexKey::Element)
+}
+
+/// Fold consecutive subscripts and slices into a single index-chain node.
+#[inline(never)]
+fn push_index_key(child: ParseExpression, key: ParseIndexKey) -> ParseExpression {
+    match child {
+        ParseExpression::Index { child, mut indexes } => {
+            indexes.push(key);
+            ParseExpression::Index { child, indexes }
+        }
+        other => ParseExpression::Index {
+            child: Box::new(other),
+            indexes: vec![key],
+        },
+    }
+}
+
+/// Parse `child::type`.
+// Out of the Pratt postfix handler for the same reason as `parse_index_key`.
+#[inline(never)]
+fn parse_cast_postfix(
+    child: ParseExpression,
+    op: Pair<'_, Rule>,
+) -> Result<ParseExpression, SbroadError> {
+    let ty_pair = op
+        .into_inner()
+        .next()
+        .expect("Expected CastTarget under CastPostfix.");
+    let cast_type = cast_type_from_pair(ty_pair)?;
+    Ok(ParseExpression::Cast {
+        child: Box::new(child),
+        cast_type,
+    })
+}
+
+/// Parse `child IS [NOT] value`.
+// Out of the Pratt postfix handler for the same reason as `parse_index_key`.
+#[inline(never)]
+fn parse_is_postfix(child: ParseExpression, op: Pair<'_, Rule>) -> ParseExpression {
+    let mut inner = op.into_inner();
+    let (is_not, value_index) = match inner.len() {
+        2 => (true, 1),
+        1 => (false, 0),
+        _ => unreachable!("Is must have 1 or 2 children"),
+    };
+    let value_rule = inner
+        .nth(value_index)
+        .expect("Value must be present under Is")
+        .as_rule();
+    let value = match value_rule {
+        Rule::True => Some(true),
+        Rule::False => Some(false),
+        Rule::Unknown | Rule::Null => None,
+        _ => unreachable!("Is value must be TRUE, FALSE, NULL or UNKNOWN"),
+    };
+    ParseExpression::Is {
+        is_not,
+        child: Box::new(child),
+        value,
+    }
+}
+
 /// Function responsible for parsing expressions using Pratt parser.
 ///
 /// Parameters:
@@ -1403,64 +1536,12 @@ where
             let child = child?;
             match op.as_rule() {
                 Rule::IndexPostfix => {
-                    let expr_pair = op
-                        .into_inner()
-                        .next()
-                        .expect("Expected Expr under IndexPostfix.");
-                    let which = parse_expr_pratt(
-                        expr_pair.into_inner(),
-                        param_types,
-                        referred_relation_ids,
-                        worker,
-                        plan,
-                        true,
-                    )?;
-                    // Fold consecutive subscripts into a single index-chain node.
-                    match child {
-                        ParseExpression::Index { child, mut indexes } => {
-                            indexes.push(which);
-                            Ok(ParseExpression::Index { child, indexes })
-                        }
-                        other => Ok(ParseExpression::Index {
-                            child: Box::new(other),
-                            indexes: vec![which],
-                        }),
-                    }
+                    let key =
+                        parse_index_key(op, param_types, referred_relation_ids, worker, plan)?;
+                    Ok(push_index_key(child, key))
                 }
-                Rule::CastPostfix => {
-                    let ty_pair = op
-                        .into_inner()
-                        .next()
-                        .expect("Expected CastTarget under CastPostfix.");
-                    let cast_type = cast_type_from_pair(ty_pair)?;
-                    Ok(ParseExpression::Cast {
-                        child: Box::new(child),
-                        cast_type,
-                    })
-                }
-                Rule::IsPostfix => {
-                    let mut inner = op.into_inner();
-                    let (is_not, value_index) = match inner.len() {
-                        2 => (true, 1),
-                        1 => (false, 0),
-                        _ => unreachable!("Is must have 1 or 2 children"),
-                    };
-                    let value_rule = inner
-                        .nth(value_index)
-                        .expect("Value must be present under Is")
-                        .as_rule();
-                    let value = match value_rule {
-                        Rule::True => Some(true),
-                        Rule::False => Some(false),
-                        Rule::Unknown | Rule::Null => None,
-                        _ => unreachable!("Is value must be TRUE, FALSE, NULL or UNKNOWN"),
-                    };
-                    Ok(ParseExpression::Is {
-                        is_not,
-                        child: Box::new(child),
-                        value,
-                    })
-                }
+                Rule::CastPostfix => parse_cast_postfix(child, op),
+                Rule::IsPostfix => Ok(parse_is_postfix(child, op)),
                 rule => unreachable!("Expr::parse expected postfix operator, found {:?}", rule),
             }
         })

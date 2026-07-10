@@ -506,7 +506,10 @@ Expr = ${ ExprAtomValue ~ ((ExprInfixOpo ~ ExprAtomValue) | (W ~ In ~ W ~ (Row |
             NotEq = { "<>" | "!=" }
     ExprAtomValue = _{ (UnaryNot ~ W)* ~ AtomicExpr ~ (IndexPostfix | CastPostfix)* ~ (W ~ IsPostfix)* }
         UnaryNot   = { NotFlag }
-        IndexPostfix = { WO ~ "[" ~ WO ~ Expr ~ WO ~ "]" }
+        // Index and slice share one rule on purpose: as separate alternatives both would
+        // parse the bracket contents, doubling the work per nesting level.
+        IndexPostfix = { WO ~ "[" ~ WO ~ ((Expr ~ WO ~ SliceTail?) | SliceTail) ~ "]" }
+            SliceTail = { ":" ~ WO ~ (Expr ~ WO)? }
         CastPostfix = { WO ~ "::" ~ WO ~ CastTarget }
         IsPostfix = ${ ^"is" ~ W ~ (NotFlag ~ W)? ~ (True | False | Unknown | Null) }
             Unknown = { ^"unknown" }

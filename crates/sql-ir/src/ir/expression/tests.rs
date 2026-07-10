@@ -5,7 +5,11 @@ use crate::ir::test_fixtures::{column_integer_user_non_null, sharding_column};
 use pretty_assertions::assert_eq;
 use rand::random;
 use smol_str::SmolStr;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 
+use crate::ir::expression::{Comparator, PlanExpr};
+use crate::ir::node::{IndexKey, NodeId};
 use crate::ir::relation::{Column, SpaceEngine, Table};
 use crate::ir::types::{DerivedType, UnrestrictedType};
 use crate::ir::value::Value;
@@ -209,4 +213,90 @@ fn set_target_in_subtree_rejects_leaf_reference() {
         err.to_string(),
         "invalid expression: cannot retarget a leaf reference"
     );
+}
+
+#[test]
+fn index_chain_equality_and_hash_follow_key_shapes() {
+    fn expr_hash(plan: &Plan, id: NodeId) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        PlanExpr::new(id, plan).hash(&mut hasher);
+        hasher.finish()
+    }
+
+    let mut plan = Plan::default();
+    let arr = plan
+        .nodes
+        .add_const(Value::Tuple(vec![Value::from(1_i64), Value::from(2_i64)]));
+    let one = plan.nodes.add_const(Value::from(1_i64));
+    let two = plan.nodes.add_const(Value::from(2_i64));
+
+    let slice = |from, to| IndexKey::Slice { from, to };
+    let mut chain = |keys| plan.add_index(arr, keys).unwrap();
+    // `arr[1:]` and `arr[:1]` share the bound value but not the side it's on.
+    let lower = chain(vec![slice(Some(one), None)]);
+    let upper = chain(vec![slice(None, Some(one))]);
+    let lower_again = chain(vec![slice(Some(one), None)]);
+    // `arr[1:2]` and `arr[1][2]` share the expressions but not the keys.
+    let slice_both = chain(vec![slice(Some(one), Some(two))]);
+    let elements = chain(vec![IndexKey::Element(one), IndexKey::Element(two)]);
+
+    let comp = Comparator::new(&plan);
+    assert!(!comp.are_subtrees_equal(lower, upper).unwrap());
+    assert!(comp.are_subtrees_equal(lower, lower_again).unwrap());
+    assert!(!comp.are_subtrees_equal(slice_both, elements).unwrap());
+
+    assert_ne!(
+        expr_hash(&plan, lower),
+        expr_hash(&plan, upper),
+        "`arr[1:]` and `arr[:1]` must not share a hash"
+    );
+    assert_eq!(
+        expr_hash(&plan, lower),
+        expr_hash(&plan, lower_again),
+        "structurally equal slices must share a hash"
+    );
+
+    // `PlanExpr` is used as a `HashMap` key, so Hash and Eq must agree.
+    assert!(PlanExpr::new(lower, &plan) != PlanExpr::new(upper, &plan));
+    assert!(PlanExpr::new(lower, &plan) == PlanExpr::new(lower_again, &plan));
+    assert!(PlanExpr::new(slice_both, &plan) != PlanExpr::new(elements, &plan));
+}
+
+#[test]
+fn index_chain_children_follow_keys() {
+    let mut plan = Plan::default();
+    let arr = plan.nodes.add_const(Value::Tuple(vec![Value::from(1_i64)]));
+    let one = plan.nodes.add_const(Value::from(1_i64));
+    let two = plan.nodes.add_const(Value::from(2_i64));
+    let three = plan.nodes.add_const(Value::from(3_i64));
+
+    // `arr[:1][:][2:3][1][:]`: a walk skips omitted bounds.
+    let whole = IndexKey::Slice {
+        from: None,
+        to: None,
+    };
+    let keys = vec![
+        IndexKey::Slice {
+            from: None,
+            to: Some(one),
+        },
+        whole,
+        IndexKey::Slice {
+            from: Some(two),
+            to: Some(three),
+        },
+        IndexKey::Element(one),
+        whole,
+    ];
+    let chain = plan.add_index(arr, keys).unwrap();
+    let whole = plan.add_index(arr, vec![whole]).unwrap();
+
+    for (chain, expected) in [(chain, vec![arr, one, two, three, one]), (whole, vec![arr])] {
+        let expr = plan.get_expression_node(chain).unwrap();
+        assert_eq!(expr.expr_children().to_vec(), expected);
+        let iterated: Vec<_> = plan.nodes.expr_iter(chain, false).collect();
+        assert_eq!(iterated, expected);
+        let iterated: Vec<_> = plan.subtree_iter(chain).collect();
+        assert_eq!(iterated, expected);
+    }
 }

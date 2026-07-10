@@ -61,9 +61,7 @@ pub(crate) fn expr_children(expr: Expression<'_>) -> ChildIds<'_> {
         Expression::Bool(BoolExpr { left, right, .. })
         | Expression::Arithmetic(ArithmeticExpr { left, right, .. })
         | Expression::Concat(Concat { left, right, .. }) => ChildIds::two(left, right),
-        Expression::Index(IndexExpr { child, indexes, .. }) => {
-            ChildIds::slices(slice::from_ref(child), indexes, &[])
-        }
+        Expression::Index(IndexExpr { child, indexes, .. }) => ChildIds::index(*child, indexes),
         Expression::Row(Row { list, .. }) | Expression::ArrayLiteral(ArrayLiteral { list, .. }) => {
             ChildIds::slices(list, &[], &[])
         }

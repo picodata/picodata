@@ -73,6 +73,7 @@ expression  ::= (('NOT'* (
                     | upper
                     | version
                     | array_literal
+                    | array_slice
                     | 'NOT'? 'EXISTS' '(' dql ')'
                     | '(' dql ')'
                     | '(' expression (',' expression)* ')'
@@ -166,6 +167,7 @@ lower       ::= 'LOWER' '(' string ')'
 upper       ::= 'UPPER' '(' string ')'
 abs         ::= 'ABS' '(' ( decimal | double | integer ) ')'
 array_literal ::= 'ARRAY' '[' (expression (',' expression)*)? ']'
+array_slice ::= expression '[' expression? ':' expression? ']'
 values      ::= 'VALUES'
                 ('(' (expression(',' expression)*) ')')
                 (',' ('(' (expression(',' expression)*) ')'))*

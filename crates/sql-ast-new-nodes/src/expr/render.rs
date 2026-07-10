@@ -161,7 +161,7 @@ pub enum Precedence {
     Multiplicative,
     /// Prefix `-` and `+`: tighter than every infix operator, looser than the postfixes.
     UnarySign,
-    /// Postfix `::type` and `[index]`: one tier, since the grammar accepts
+    /// Postfix `::type`, `[index]`, and `[from:to]`: one tier, since the grammar accepts
     /// them interleaved (`ExprAtomValue = ... ~ (IndexPostfix | CastPostfix)*`)
     /// and grouping among postfixes is their left-to-right stream order, so
     /// `x::int[1]` and `x[1]::int` both render and re-parse bare.
@@ -643,7 +643,18 @@ impl<'q, State: AstState<'q>> Render<'q, State> for IndexExpr<'q, State> {
     {
         write_operand(f, scope, &self.child, Precedence::Postfix, OperandPos::Left)?;
         f.write_str("[")?;
-        self.which.render(f, scope)?;
+        match &self.key {
+            IndexKey::Element(which) => which.render(f, scope)?,
+            IndexKey::Slice { from, to } => {
+                if let Some(from) = from {
+                    from.render(f, scope)?;
+                }
+                f.write_str(":")?;
+                if let Some(to) = to {
+                    to.render(f, scope)?;
+                }
+            }
+        }
         f.write_str("]")
     }
 }

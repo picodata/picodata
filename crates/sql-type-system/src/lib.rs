@@ -86,7 +86,8 @@ mod tests {
     use crate::{
         error::{Error, ErrorKind},
         expr::{
-            ComparisonOperator, Expr as GenericExpr, ExprKind as GenericExprKind, NestedType, Type,
+            ComparisonOperator, Expr as GenericExpr, ExprKind as GenericExprKind,
+            IndexKey as GenericIndexKey, NestedType, Type,
         },
         type_system::{Function, FunctionKind, TypeAnalyzer as GenericTypeAnalyzer, TypeSystem},
     };
@@ -95,6 +96,7 @@ mod tests {
 
     type Expr = GenericExpr<usize>;
     type ExprKind = GenericExprKind<usize>;
+    type IndexKey = GenericIndexKey<usize>;
     type TypeAnalyzer<'a> = GenericTypeAnalyzer<'a, usize>;
 
     fn expr(kind: ExprKind) -> Expr {
@@ -154,10 +156,30 @@ mod tests {
     }
 
     fn index_chain(source: Expr, keys: Vec<Expr>) -> Expr {
+        chain(source, keys.into_iter().map(IndexKey::Element).collect())
+    }
+
+    fn chain(source: Expr, keys: Vec<IndexKey>) -> Expr {
         expr(ExprKind::IndexChain {
             source: source.into(),
             keys,
         })
+    }
+
+    fn element(key: Expr) -> IndexKey {
+        IndexKey::Element(key)
+    }
+
+    fn slice(from: Option<Expr>, to: Option<Expr>) -> IndexKey {
+        IndexKey::Slice {
+            from: from.map(Box::new),
+            to: to.map(Box::new),
+        }
+    }
+
+    /// `[1:2]` with integer literals.
+    fn int_slice() -> IndexKey {
+        slice(Some(lit(Integer)), Some(lit(Integer)))
     }
 
     fn unnest(array: Expr) -> Expr {
@@ -1423,5 +1445,350 @@ mod tests {
         let report = analyzer.get_report();
         assert_eq!(report.get_type(&e.id), Text);
         assert_eq!(report.get_type(&arr_id), arr(NestedType::Text));
+    }
+
+    #[test]
+    fn index_chain_of_untyped_source_defaults_to_array() {
+        let type_system = default_type_system();
+
+        for source in [null(), param("$1")] {
+            let e = index_chain(source, vec![lit(Integer)]);
+
+            let mut analyzer = TypeAnalyzer::new(&type_system);
+            analyzer.analyze(&e, None).unwrap();
+            assert_eq!(analyzer.get_report().get_type(&e.id), Text);
+        }
+    }
+
+    /// Analyze `e` with the desired type and return its type.
+    fn type_of(type_system: &TypeSystem, e: &Expr, desired: Option<Type>) -> Type {
+        let mut analyzer = TypeAnalyzer::new(type_system);
+        analyzer.analyze(e, desired).unwrap();
+        analyzer.get_report().get_type(&e.id)
+    }
+
+    /// Analyze `e` and return the error message.
+    fn error_of(type_system: &TypeSystem, e: &Expr) -> String {
+        let mut analyzer = TypeAnalyzer::new(type_system);
+        analyzer.analyze(e, None).unwrap_err().to_string()
+    }
+
+    #[test]
+    fn slice_returns_array_type() {
+        let type_system = default_type_system();
+
+        let e = chain(array(vec![lit(Integer), lit(Integer)]), vec![int_slice()]);
+        assert_eq!(type_of(&type_system, &e, None), arr(NestedType::Integer));
+    }
+
+    #[test]
+    fn slice_with_omitted_bounds_returns_array_type() {
+        let type_system = default_type_system();
+
+        let bounds = [
+            (Some(lit(Integer)), None),
+            (None, Some(lit(Integer))),
+            (None, None),
+        ];
+        for (from, to) in bounds {
+            let e = chain(array(vec![lit(Text)]), vec![slice(from, to)]);
+            assert_eq!(type_of(&type_system, &e, None), arr(NestedType::Text));
+        }
+    }
+
+    #[test]
+    fn slice_bound_is_coerced_to_integer() {
+        let type_system = default_type_system();
+
+        let from = lit(Text);
+        let from_id = from.id;
+        let e = chain(
+            reference(arr(NestedType::Integer)),
+            vec![slice(Some(from), None)],
+        );
+
+        let mut analyzer = TypeAnalyzer::new(&type_system);
+        analyzer.analyze(&e, None).unwrap();
+        assert_eq!(analyzer.get_report().get_type(&from_id), Integer);
+    }
+
+    #[test]
+    fn slice_non_integer_bound_is_an_error() {
+        let type_system = default_type_system();
+
+        let e = chain(
+            reference(arr(NestedType::Integer)),
+            vec![slice(Some(lit(Boolean)), Some(lit(Integer)))],
+        );
+        assert_eq!(
+            error_of(&type_system, &e),
+            "could not resolve operator overload for [:](int[], bool, int)"
+        );
+    }
+
+    #[test]
+    fn slice_of_non_array_is_an_error() {
+        let type_system = default_type_system();
+
+        let e = chain(lit(Integer), vec![int_slice()]);
+        assert_eq!(
+            error_of(&type_system, &e),
+            "could not resolve operator overload for [:](int, int, int)"
+        );
+
+        // The error lists only the given bounds.
+        let e = chain(reference(Map), vec![slice(None, Some(lit(Integer)))]);
+        assert_eq!(
+            error_of(&type_system, &e),
+            "could not resolve operator overload for [:](map, int)"
+        );
+    }
+
+    #[test]
+    fn slice_of_untyped_array_keeps_its_type() {
+        let type_system = default_type_system();
+
+        let e = chain(reference(arr(NestedType::Any)), vec![int_slice()]);
+        assert_eq!(type_of(&type_system, &e, None), arr(NestedType::Any));
+    }
+
+    #[test]
+    fn slice_of_any_is_untyped_array() {
+        let type_system = default_type_system();
+
+        let e = chain(reference(Any), vec![int_slice()]);
+        assert_eq!(type_of(&type_system, &e, None), arr(NestedType::Any));
+    }
+
+    #[test]
+    fn slice_of_untyped_source_is_an_error() {
+        let type_system = default_type_system();
+
+        for source in [param("$1"), null()] {
+            let e = chain(source, vec![int_slice()]);
+            assert_eq!(
+                error_of(&type_system, &e),
+                "could not resolve operator overload for [:](unknown, int, int)"
+            );
+        }
+    }
+
+    #[test]
+    fn slice_of_cast_null_keeps_cast_type() {
+        let type_system = default_type_system();
+
+        let e = chain(cast(null(), arr(NestedType::Text)), vec![int_slice()]);
+        assert_eq!(type_of(&type_system, &e, None), arr(NestedType::Text));
+    }
+
+    #[test]
+    fn slice_source_adopts_array_context() {
+        let type_system = default_type_system();
+
+        let source = array(vec![lit(Text), lit(Text)]);
+        let source_id = source.id;
+        let e = chain(source, vec![int_slice(), int_slice()]);
+
+        let mut analyzer = TypeAnalyzer::new(&type_system);
+        analyzer
+            .analyze(&e, Some(arr(NestedType::Integer)))
+            .unwrap();
+        let report = analyzer.get_report();
+        assert_eq!(report.get_type(&e.id), arr(NestedType::Integer));
+        assert_eq!(report.get_type(&source_id), arr(NestedType::Integer));
+    }
+
+    #[test]
+    fn slice_untyped_source_resolves_in_array_context() {
+        let type_system = default_type_system();
+
+        for source in [param("$1"), null()] {
+            let e = chain(source, vec![int_slice()]);
+            assert_eq!(
+                type_of(&type_system, &e, Some(arr(NestedType::Integer))),
+                arr(NestedType::Integer)
+            );
+        }
+    }
+
+    // In `INSERT INTO t (b) VALUES ($1[1:2]), (NULL)`, the column
+    // supplies the array type and the second row adds text as a candidate.
+    #[test]
+    fn slice_untyped_source_resolves_in_values() {
+        let type_system = default_type_system();
+
+        for source in [param("$1"), null()] {
+            let column = [chain(source, vec![int_slice()]), null()];
+            let mut analyzer = TypeAnalyzer::new(&type_system);
+            let ty = analyzer
+                .analyze_homogeneous_exprs("VALUES", &column, Some(arr(NestedType::Integer)))
+                .unwrap();
+            assert_eq!(ty, arr(NestedType::Integer));
+        }
+    }
+
+    #[test]
+    fn element_after_slice_takes_element_type() {
+        let type_system = default_type_system();
+
+        let e = chain(
+            reference(arr(NestedType::Integer)),
+            vec![int_slice(), element(lit(Integer))],
+        );
+        assert_eq!(type_of(&type_system, &e, None), Integer);
+    }
+
+    #[test]
+    fn element_after_slice_types_untyped_source_as_array() {
+        let type_system = default_type_system();
+
+        let e = chain(param("$1"), vec![int_slice(), element(lit(Integer))]);
+        let mut analyzer = TypeAnalyzer::new(&type_system);
+        analyzer.analyze(&e, Some(Integer)).unwrap();
+        assert_eq!(analyzer.get_report().get_type(&e.id), Integer);
+        assert_eq!(
+            analyzer.get_parameter_types(),
+            &[Some(arr(NestedType::Integer))]
+        );
+    }
+
+    #[test]
+    fn several_slices_keep_array_type() {
+        let type_system = default_type_system();
+
+        let source = || reference(arr(NestedType::Integer));
+        let e = chain(source(), vec![int_slice(), int_slice()]);
+        assert_eq!(type_of(&type_system, &e, None), arr(NestedType::Integer));
+
+        let e = chain(
+            source(),
+            vec![int_slice(), int_slice(), element(lit(Integer))],
+        );
+        assert_eq!(type_of(&type_system, &e, None), Integer);
+    }
+
+    #[test]
+    fn slice_after_element_of_typed_array_is_an_error() {
+        let type_system = default_type_system();
+
+        let e = chain(
+            reference(arr(NestedType::Integer)),
+            vec![element(lit(Integer)), int_slice()],
+        );
+        assert_eq!(
+            error_of(&type_system, &e),
+            "could not resolve operator overload for [:](int, int, int)"
+        );
+
+        // An element of an array of maps is a map.
+        let e = chain(
+            reference(arr(NestedType::Map)),
+            vec![element(lit(Integer)), int_slice()],
+        );
+        assert_eq!(
+            error_of(&type_system, &e),
+            "could not resolve operator overload for [:](map, int, int)"
+        );
+    }
+
+    #[test]
+    fn slice_after_element_of_any_or_map() {
+        let type_system = default_type_system();
+
+        for source in [
+            reference(Any),
+            reference(Map),
+            reference(arr(NestedType::Any)),
+        ] {
+            let e = chain(source, vec![element(lit(Integer)), int_slice()]);
+            assert_eq!(type_of(&type_system, &e, None), arr(NestedType::Any));
+        }
+
+        // `m['a']['b'][1:2][1]`: an element of an untyped array.
+        let e = chain(
+            reference(Map),
+            vec![
+                element(lit(Text)),
+                element(lit(Text)),
+                int_slice(),
+                element(lit(Integer)),
+            ],
+        );
+        assert_eq!(type_of(&type_system, &e, None), Any);
+    }
+
+    #[test]
+    fn element_of_map_in_chain_is_any() {
+        let type_system = default_type_system();
+
+        // `_pico_bucket(...)[1]['state']`: an element of a map is `any`.
+        let e = index_chain(
+            reference(arr(NestedType::Map)),
+            vec![lit(Integer), lit(Text)],
+        );
+        assert_eq!(type_of(&type_system, &e, None), Any);
+
+        // The same after a slice.
+        let e = chain(
+            reference(arr(NestedType::Map)),
+            vec![int_slice(), element(lit(Integer)), element(lit(Text))],
+        );
+        assert_eq!(type_of(&type_system, &e, None), Any);
+
+        // So it can be sliced.
+        let e = chain(
+            reference(arr(NestedType::Map)),
+            vec![element(lit(Integer)), element(lit(Text)), int_slice()],
+        );
+        assert_eq!(type_of(&type_system, &e, None), arr(NestedType::Any));
+
+        // A key of a scalar keeps its type: the value is NULL.
+        let e = index_chain(
+            reference(arr(NestedType::Integer)),
+            vec![lit(Integer), lit(Integer)],
+        );
+        assert_eq!(type_of(&type_system, &e, None), Integer);
+    }
+
+    #[test]
+    fn every_key_of_json_gives_json() {
+        let type_system = default_type_system();
+
+        for keys in [
+            vec![int_slice()],
+            vec![slice(None, None)],
+            vec![int_slice(), int_slice()],
+            vec![int_slice(), element(lit(Integer))],
+            vec![element(lit(Text)), int_slice()],
+            vec![element(lit(Text)), int_slice(), element(lit(Integer))],
+        ] {
+            let e = chain(reference(Json), keys);
+            assert_eq!(type_of(&type_system, &e, None), Json);
+        }
+    }
+
+    #[test]
+    fn slice_untyped_source_resolves_in_json_context() {
+        let type_system = default_type_system();
+
+        let e = chain(param("$1"), vec![int_slice()]);
+        let mut analyzer = TypeAnalyzer::new(&type_system);
+        analyzer.analyze(&e, Some(Json)).unwrap();
+        assert_eq!(analyzer.get_report().get_type(&e.id), Json);
+        assert_eq!(analyzer.get_parameter_types(), &[Some(Json)]);
+    }
+
+    #[test]
+    fn element_key_error_lists_element_keys() {
+        let type_system = default_type_system();
+
+        let e = chain(
+            reference(arr(NestedType::Integer)),
+            vec![int_slice(), element(lit(Boolean))],
+        );
+        assert_eq!(
+            error_of(&type_system, &e),
+            "could not resolve operator overload for [](int[], bool)"
+        );
     }
 }

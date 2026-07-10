@@ -15,7 +15,7 @@ mod values;
 
 pub(in crate::frontend::sql) use expression_ir::{
     connect_escape_to_like_node, find_interim_between, ParseExpression,
-    ParseExpressionInfixOperator,
+    ParseExpressionInfixOperator, ParseIndexKey,
 };
 pub(in crate::frontend::sql) use expression_parser::{
     parse_bool_expr, parse_expr_no_type_check, parse_scalar_expr,

@@ -23,8 +23,8 @@ use smol_str::{format_smolstr, SmolStr};
 use sql_ast_new_nodes::error::{ast_err, ast_invariant_err, AstErr, AstResult};
 use sql_ast_new_nodes::expr::{
     Between, BinaryOp, BinaryOperation, BooleanOp, Case, Cast, CastSyntax, CmpOp, Exists, Expr,
-    ExprInner, FunctionCall, FunctionCallArgs, InExpr, IsExpr, IsValue, Like, Literal, ResolvedFn,
-    Substring, TimeFunction, Trim, TrimKind, UnaryOp, UnaryOperation, ValuesRow,
+    ExprInner, FunctionCall, FunctionCallArgs, InExpr, IndexKey, IsExpr, IsValue, Like, Literal,
+    ResolvedFn, Substring, TimeFunction, Trim, TrimKind, UnaryOp, UnaryOperation, ValuesRow,
 };
 use sql_ast_new_nodes::multiset::{
     Cte, Limit, MultisetInner, MultisetStmt, OpDupElimination, Operation, OperationKind, OrderBy,
@@ -53,9 +53,9 @@ use sql_ir::ir::node::expression::{Expression, MutExpression};
 use sql_ir::ir::node::relational::{MutRelational, Relational};
 use sql_ir::ir::node::{
     Alias, ArrayLiteral, BoolExpr, Bound, BoundType, CountAsterisk, CurrentUser, Frame as IrFrame,
-    FrameType as IrFrameType, IndexExpr, Node64, NodeId, Over, Projection, Reference,
-    ReferenceAsteriskSource, ReferenceTarget, ScalarFunction, ScanSubQuery, SelectWithoutScan,
-    SubQueryReference, TimeParameters, Timestamp, Trim as IrTrim, Window,
+    FrameType as IrFrameType, IndexExpr, IndexKey as IrIndexKey, Node64, NodeId, Over, Projection,
+    Reference, ReferenceAsteriskSource, ReferenceTarget, ScalarFunction, ScanSubQuery,
+    SelectWithoutScan, SubQueryReference, TimeParameters, Timestamp, Trim as IrTrim, Window,
 };
 use sql_ir::ir::operator::{
     Bool, JoinKind as IrJoinKind, OrderByElement as IrOrderByElement, OrderByEntity, OrderByType,
@@ -1794,6 +1794,21 @@ fn translate_array<'q>(
     Ok(array_id)
 }
 
+// Keeps the bounds out of the frame of `translate_index`.
+#[inline(never)]
+fn translate_slice_key<'q>(
+    from: Option<Box<Expr<'q, Analyzed>>>,
+    to: Option<Box<Expr<'q, Analyzed>>>,
+    ir: &mut Plan,
+    ctx: &mut Ctx<'q>,
+) -> AstResult<IrIndexKey> {
+    let mut translate = |expr: Box<Expr<'q, Analyzed>>| expr.translate(ir, ctx);
+    Ok(IrIndexKey::Slice {
+        from: from.map(&mut translate).transpose()?,
+        to: to.map(translate).transpose()?,
+    })
+}
+
 #[inline(never)]
 fn translate_index<'q>(
     index: sql_ast_new_nodes::expr::IndexExpr<'q, Analyzed>,
@@ -1802,23 +1817,27 @@ fn translate_index<'q>(
     ctx: &mut Ctx<'q>,
 ) -> AstResult<NodeId> {
     // The parser nests a node per bracket, IR keeps the whole chain in one.
-    let (mut source, which) = index.into_parts();
-    let mut keys = vec![which];
+    let (mut source, key) = index.into_parts();
+    let mut keys = vec![key];
     while matches!(source.inner_ref(), ExprInner::Index(_)) {
         let ExprInner::Index(index) = source.into_inner() else {
             return Err(internal_err(format_smolstr!("expected index chain")));
         };
-        let (child, which) = index.into_parts();
-        keys.push(which);
+        let (child, key) = index.into_parts();
+        keys.push(key);
         source = child;
     }
     let source = source.translate(ir, ctx)?;
-    let keys = keys
-        .into_iter()
-        .rev()
-        .map(|key| key.translate(ir, ctx))
-        .collect::<AstResult<_>>()?;
-    let index_id = ir.add_index(source, keys)?;
+    // A loop rather than an iterator chain: this frame is on the stack at
+    // every nesting level of keys.
+    let mut ir_keys = Vec::with_capacity(keys.len());
+    for key in keys.into_iter().rev() {
+        ir_keys.push(match key {
+            IndexKey::Element(which) => IrIndexKey::Element(which.translate(ir, ctx)?),
+            IndexKey::Slice { from, to } => translate_slice_key(from, to, ir, ctx)?,
+        });
+    }
+    let index_id = ir.add_index(source, ir_keys)?;
     if let MutExpression::Index(IndexExpr { cast_to: ty, .. }) =
         ir.get_mut_expression_node(index_id)?
     {

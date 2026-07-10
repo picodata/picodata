@@ -200,6 +200,7 @@ nav:
               - reference/sql/generate_series.md
               - reference/sql/unnest.md
           - Выражения и операторы:
+              - reference/sql/array_slice.md
               - reference/sql/case.md
               - reference/sql/cast.md
               - reference/sql/coalesce.md

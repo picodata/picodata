@@ -244,10 +244,10 @@ pub enum ExprKind<Id> {
     /// Type checking would then fail because the inner index returns any type,
     /// which cannot be indexed.
     ///
-    /// Examples: `a[1]`, `a[4][8]`, `m['some']['json']['path']`
+    /// Examples: `a[1]`, `a[4][8]`, `m['some']['json']['path']`, `a[1:2][1]`
     IndexChain {
         source: Box<Expr<Id>>,
-        keys: Vec<Expr<Id>>,
+        keys: Vec<IndexKey<Id>>,
     },
     /// The `unnest` table function with its arguments: one or more arrays.
     /// Like the index operator, it gives the element type of an array, so it
@@ -308,6 +308,19 @@ pub enum ExprKind<Id> {
     /// Array literal with `NestedType` expressions.
     /// Examples: `array[1, 2., 67, NULL]`, `array[]`, `array[1, 'hello']`.
     Array(Vec<Expr<Id>>),
+}
+
+/// A key of [`ExprKind::IndexChain`].
+#[derive(Debug, Clone)]
+pub enum IndexKey<Id> {
+    /// `[key]`: an element of an array or a value of a map.
+    Element(Expr<Id>),
+    /// `[from:to]`: a part of an array. An omitted bound is `None`.
+    /// Boxed, so that a key is no larger than an element key.
+    Slice {
+        from: Option<Box<Expr<Id>>>,
+        to: Option<Box<Expr<Id>>>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

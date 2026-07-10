@@ -14,7 +14,7 @@
 //! The analyzer declares a local trait and implements it for the node instead.
 
 use sql_ir::ir::aggregates::AggregateKind;
-use sql_type_system::expr::{ComparisonOperator, Type, UnaryOperator};
+use sql_type_system::expr::{ComparisonOperator, IndexKey as TypeIndexKey, Type, UnaryOperator};
 
 use smol_str::format_smolstr;
 
@@ -27,9 +27,9 @@ use crate::{
 use sql_ast_new_nodes::error::{AstErr, AstResult};
 use sql_ast_new_nodes::expr::{
     ArrayLiteral, Between, BinaryOp, BinaryOperation, BooleanOp, Case, Cast, CastSyntax, CmpOp,
-    Exists, Expr, ExprInner, FunctionCall, FunctionCallArgs, InExpr, IndexExpr, IsExpr, IsValue,
-    Like, Literal, LiteralKind, Parameter, RawVar, ResolvedFn, Similar, Substring, TimeFunction,
-    Trim, UnaryOp, UnaryOperation, ValuesRow,
+    Exists, Expr, ExprInner, FunctionCall, FunctionCallArgs, InExpr, IndexExpr, IndexKey, IsExpr,
+    IsValue, Like, Literal, LiteralKind, Parameter, RawVar, ResolvedFn, Similar, Substring,
+    TimeFunction, Trim, UnaryOp, UnaryOperation, ValuesRow,
 };
 use sql_ast_new_nodes::multiset::MultisetStmt;
 use sql_ast_new_nodes::scope::{Depth, Scope};
@@ -358,21 +358,24 @@ fn bind_arg<'q, M: Metadata>(
 /// for every key, then hand the innermost non-index source to the normal
 /// per-node derivation.
 fn derive_index_chain_types(
-    expr: &mut Expr<'_, Analyzed>,
+    mut index: &mut IndexExpr<'_, Analyzed>,
     type_report: &AstTypeReport,
 ) -> AstResult<()> {
-    if matches!(expr.inner_ref(), ExprInner::Index(_)) {
-        let (inner, _) = expr.parts_mut();
-        let ExprInner::Index(index) = inner else {
+    loop {
+        let (child, key) = index.parts_mut();
+        for expr in key.expressions_mut() {
+            expr.derive_types(type_report)?;
+        }
+        if !matches!(child.inner_ref(), ExprInner::Index(_)) {
+            return child.derive_types(type_report);
+        }
+        let (inner, _) = child.parts_mut();
+        let ExprInner::Index(next) = inner else {
             return Err(analyze_err(format_smolstr!(
                 "index chain node changed kind mid-walk"
             )));
         };
-        let (child, which) = index.parts_mut();
-        which.derive_types(type_report)?;
-        derive_index_chain_types(child, type_report)
-    } else {
-        expr.derive_types(type_report)
+        index = next;
     }
 }
 
@@ -882,27 +885,50 @@ fn bind_is<'q, M: Metadata>(
     ))
 }
 
+/// Bind the bounds of a slice key.
+// Out of `bind_index`, which is on the stack at every nesting level of keys,
+// so that an element key does not pay for the frame of a slice.
+#[inline(never)]
+fn bind_slice_key<'q, M: Metadata>(
+    from: Option<Box<Expr<'q, Raw>>>,
+    to: Option<Box<Expr<'q, Raw>>>,
+    meta: &mut AnalyzerCtx<'q, M>,
+    keys: &mut Vec<IndexKey<'q, Analyzed>>,
+    key_t_exprs: &mut Vec<TypeIndexKey<AstNodeId>>,
+) -> AstResult<()> {
+    let mut bind_operand = |expr: Box<Expr<'q, Raw>>| {
+        let (expr, t_expr) = (*expr).bind(meta)?;
+        AstResult::Ok((Box::new(expr), Box::new(t_expr)))
+    };
+    let (from, from_type) = from.map(&mut bind_operand).transpose()?.unzip();
+    let (to, to_type) = to.map(bind_operand).transpose()?.unzip();
+    keys.push(IndexKey::Slice { from, to });
+    key_t_exprs.push(TypeIndexKey::Slice {
+        from: from_type,
+        to: to_type,
+    });
+    Ok(())
+}
+
 #[inline(never)]
 fn bind_index<'q, M: Metadata>(
     index: IndexExpr<'q, Raw>,
     meta: &mut AnalyzerCtx<'q, M>,
     curr_id: AstNodeId,
 ) -> AstResult<(ExprInner<'q, Analyzed>, AstTypeExpr)> {
-    // The parser nests one `IndexExpr` per bracket; the type
-    // system wants the whole bracket run as a single
-    // `IndexChain { source, keys }` (an intermediate `a[1]` over
-    // a mixed-type container would type as `any`, which cannot
-    // be indexed again). Flatten outermost-in.
-    let (mut source, which) = index.into_parts();
-    let mut keys_raw = vec![which];
+    // The parser nests one `IndexExpr` per bracket. The type system
+    // analyzes the whole chain together. Collect the keys from the
+    // outermost bracket in, then bind them in source order.
+    let (mut source, key) = index.into_parts();
+    let mut keys_raw = vec![key];
     while matches!(source.inner_ref(), ExprInner::Index(_)) {
         let ExprInner::Index(inner_index) = (*source).into() else {
             return Err(analyze_err(format_smolstr!(
                 "index chain node changed kind mid-walk"
             )));
         };
-        let (child, which) = inner_index.into_parts();
-        keys_raw.push(which);
+        let (child, key) = inner_index.into_parts();
+        keys_raw.push(key);
         source = child;
     }
     // Source order: innermost bracket first.
@@ -912,9 +938,16 @@ fn bind_index<'q, M: Metadata>(
     let mut analyzed_keys = Vec::with_capacity(keys_raw.len());
     let mut key_t_exprs = Vec::with_capacity(keys_raw.len());
     for key in keys_raw {
-        let (key, key_t_expr) = (*key).bind(meta)?;
-        analyzed_keys.push(key);
-        key_t_exprs.push(key_t_expr);
+        match key {
+            IndexKey::Element(which) => {
+                let (which, t_expr) = (*which).bind(meta)?;
+                analyzed_keys.push(IndexKey::Element(Box::new(which)));
+                key_t_exprs.push(TypeIndexKey::Element(t_expr));
+            }
+            IndexKey::Slice { from, to } => {
+                bind_slice_key(from, to, meta, &mut analyzed_keys, &mut key_t_exprs)?;
+            }
+        }
     }
 
     // Rebuild the nested chain; only the outermost node gets the
@@ -923,7 +956,7 @@ fn bind_index<'q, M: Metadata>(
     let mut chain = source;
     for key in analyzed_keys {
         chain = Expr::from_parts(
-            ExprInner::Index(IndexExpr::from_parts(Box::new(chain), Box::new(key))),
+            ExprInner::Index(IndexExpr::from_parts(Box::new(chain), key)),
             AnalyzedExprMeta::default(),
         );
     }
@@ -1232,9 +1265,7 @@ impl ExprTypeDeriver for Expr<'_, Analyzed> {
             ExprInner::Index(index) => {
                 // Only the outermost chain node carries an id; intermediate
                 // wrappers are walked manually down to the real source.
-                let (child, which) = index.parts_mut();
-                which.derive_types(type_report)?;
-                derive_index_chain_types(child, type_report)?;
+                derive_index_chain_types(index, type_report)?;
             }
             ExprInner::Trim(trim) => {
                 let (pattern, target) = trim.parts_mut();

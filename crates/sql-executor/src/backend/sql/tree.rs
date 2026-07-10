@@ -9,8 +9,8 @@ use crate::ir::node::relational::Relational;
 use crate::ir::node::Delete;
 use crate::ir::node::{
     Alias, ArithmeticExpr, ArrayLiteral, Between, BoolExpr, Bound, BoundType, Case, Cast, Concat,
-    Except, FrameType, GroupBy, Having, IndexExpr, Intersect, Join, Like, Limit, Motion, Node,
-    NodeId, OrderBy, Over, Parameter, Projection, Reference, ReferenceAsteriskSource, Row,
+    Except, FrameType, GroupBy, Having, IndexExpr, IndexKey, Intersect, Join, Like, Limit, Motion,
+    Node, NodeId, OrderBy, Over, Parameter, Projection, Reference, ReferenceAsteriskSource, Row,
     ScalarFunction, ScanCte, ScanRelation, ScanSubQuery, SelectWithoutScan, Selection,
     SubQueryReference, Trim, UnaryExpr, Union, UnionAll, Values, Window,
 };
@@ -1826,43 +1826,69 @@ impl<'p> SyntaxPlan<'p> {
 
     fn add_index(&mut self, id: NodeId) {
         let (_, expr) = self.prologue_expr(id);
-        let Expression::Index(IndexExpr {
-            child,
-            indexes,
-            cast_to,
-        }) = expr
+        let Expression::Index(
+            index @ IndexExpr {
+                child,
+                indexes,
+                cast_to,
+            },
+        ) = expr
         else {
             panic!("Expected INDEX node");
         };
         let child = *child;
         let indexes = indexes.clone();
-        // We must cast an index expression explicitly, since Tarantool arrays store any.
-        let cast_type = (*cast_to.get())
-            .as_ref()
-            .and_then(|ty| CastType::try_from(ty).ok());
+        // We must cast an element explicitly, since Tarantool arrays store any.
+        // A slice is an array for Tarantool, and an array has no cast in local SQL.
+        let cast_type = if index.ends_with_slice() {
+            None
+        } else {
+            (*cast_to.get())
+                .as_ref()
+                .and_then(|ty| CastType::try_from(ty).ok())
+        };
 
-        let mut index_sn_ids = Vec::with_capacity(indexes.len());
-        for which in indexes.iter().rev() {
-            index_sn_ids.push(self.pop_expr_from_stack(*which, id));
-        }
-        index_sn_ids.reverse();
-        let child_sn_id = self.pop_expr_from_stack(child, id);
-
-        let arena = &mut self.nodes;
-        // Render the whole chain `child[idx0][idx1]...` followed once by the cast.
-        let mut index_children = Vec::with_capacity(index_sn_ids.len() * 3 + 2);
-        index_children.push(child_sn_id);
-        for idx_sn_id in index_sn_ids {
-            index_children.push(arena.push_sn_non_plan(SyntaxNode::new_lbracket()));
-            index_children.push(idx_sn_id);
-            index_children.push(arena.push_sn_non_plan(SyntaxNode::new_rbracket()));
-        }
+        // Render the whole chain `child[idx0][lo:hi]...` followed once by the cast.
+        // Tarantool also takes it as one chain, so a step that doesn't apply,
+        // such as a slice of a string element, gives NULL rather than an error.
+        // The keys come off the stack last first, so the chain is built backwards.
+        let mut index_children = Vec::with_capacity(indexes.len() * 5 + 2);
         if let Some(to) = cast_type {
             let to = to.to_smolstr();
-            index_children.push(arena.push_sn_non_plan(SyntaxNode::new_cast_type(to)));
+            index_children.push(self.nodes.push_sn_non_plan(SyntaxNode::new_cast_type(to)));
         }
+        for key in indexes.iter().rev() {
+            index_children.push(self.nodes.push_sn_non_plan(SyntaxNode::new_rbracket()));
+            match *key {
+                IndexKey::Element(which) => {
+                    index_children.push(self.pop_expr_from_stack(which, id));
+                }
+                IndexKey::Slice { from, to } => {
+                    index_children.push(self.pop_slice_bound(to, "9223372036854775807", id));
+                    // A node of its own, so a space separates the colon from
+                    // a parameter `:1::int` next to it: two adjacent colons
+                    // are a cast in Tarantool.
+                    index_children.push(self.nodes.push_sn_non_plan(SyntaxNode::new_inline(":")));
+                    index_children.push(self.pop_slice_bound(from, "0", id));
+                }
+            }
+            index_children.push(self.nodes.push_sn_non_plan(SyntaxNode::new_lbracket()));
+        }
+        index_children.push(self.pop_expr_from_stack(child, id));
+        index_children.reverse();
         let sn = SyntaxNode::new_pointer(id, None, index_children);
-        arena.push_sn_plan(sn);
+        self.nodes.push_sn_plan(sn);
+    }
+
+    /// A bound of a slice. Tarantool needs both bounds: after `[`, a colon
+    /// starts a named parameter. The bounds are clamped to the array, so an
+    /// omitted upper bound is the largest one. An omitted lower bound is 0:
+    /// the first element of JSON, and clamped to the first one, 1, of an array.
+    fn pop_slice_bound(&mut self, bound: Option<NodeId>, omitted: &str, parent: NodeId) -> usize {
+        match bound {
+            Some(bound) => self.pop_expr_from_stack(bound, parent),
+            None => self.nodes.push_sn_non_plan(SyntaxNode::new_inline(omitted)),
+        }
     }
 
     fn add_cast(&mut self, id: NodeId) {

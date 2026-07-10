@@ -192,6 +192,7 @@ article.md-typeset.md-typeset ul {
 * [scan](reference/sql/explain_facets/logical.md#query-with-scan)
 * [SELECT](reference/sql/select.md)
 * [sharding key](overview/glossary.md#sharding_key)
+* [slice](reference/sql/array_slice.md)
 * [stored procedure](overview/glossary.md#stored_procedure)
 * [STRING_AGG](reference/sql/string_agg.md)
 * [SUBSTR](reference/sql/substr.md)

@@ -219,7 +219,8 @@ Expr = ${ ExprAtomValue ~ ((ExprInfixOpo ~ ExprAtomValue) | (WO ~ In ~ WO ~ ((&P
             // keep `--`/`++` a syntax error.
             UnaryMinus = @{ "-" ~ !("-" | ASCII_DIGIT) }
             UnaryPlus  = @{ "+" ~ !("+" | ASCII_DIGIT) }
-        IndexPostfix = { WO ~ "[" ~ WO ~ Expr ~ WO ~ "]" }
+        IndexPostfix = { WO ~ "[" ~ WO ~ ((Expr ~ WO ~ SliceTail?) | SliceTail) ~ "]" }
+            SliceTail = { ":" ~ WO ~ (Expr ~ WO)? }
         CastPostfix = { WO ~ "::" ~ WO ~ CastTarget }
         IsPostfix = ${ ^"is" ~ KwEnd ~ WO ~ (NotFlag ~ WO)? ~ (True | False | Unknown | Null) }
             Unknown = { ^"unknown" ~ KwEnd }

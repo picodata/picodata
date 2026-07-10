@@ -1,7 +1,7 @@
 use crate::errors::{Entity, SbroadError};
 use crate::ir::aggregates::AggregateKind;
 use crate::ir::node::expression::{ExprChildren, Expression, EXPECTED_CHILDREN_CNT};
-use crate::ir::node::{Cast, IndexExpr, NodeId, ScalarFunction};
+use crate::ir::node::{Cast, IndexExpr, IndexKey, NodeId, ScalarFunction};
 use crate::ir::node::{Node32, Node64};
 use crate::ir::types::CastType;
 use crate::ir::Plan;
@@ -221,7 +221,7 @@ impl Plan {
             let child = indexes.remove(0);
             *node = Node64::Index(IndexExpr {
                 child,
-                indexes,
+                indexes: indexes.into_iter().map(IndexKey::Element).collect(),
                 cast_to: func.func_type,
             });
         }

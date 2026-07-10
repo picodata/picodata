@@ -3711,3 +3711,49 @@ END $$;
 SELECT v FROM sbb1 WHERE pk = 1;
 -- EXPECTED:
 100
+
+-- TEST: slice-init
+-- SQL:
+CREATE TABLE t_slice (a INT PRIMARY KEY, b INT[]);
+INSERT INTO t_slice VALUES (1, ARRAY[10, 20, 30, 40]);
+
+-- TEST: slice-bounds-from-literals
+-- SQL:
+DO $$
+BEGIN
+  RETURN QUERY SELECT b[2:3] FROM t_slice WHERE a = 1;
+END $$;
+-- EXPECTED:
+[20, 30]
+
+-- TEST: slice-bounds-from-parameters
+-- SQL:
+DO $$
+BEGIN
+  RETURN QUERY SELECT b[$1:$2] FROM t_slice WHERE a = 1;
+END $$;
+-- PARAMS:
+2, 3
+-- EXPECTED:
+[20, 30]
+
+-- TEST: slice-bounds-from-let
+-- SQL:
+DO $$
+BEGIN
+  LET lo = (SELECT 2);
+  LET hi = (SELECT 3);
+  RETURN QUERY SELECT b[lo:hi] FROM t_slice WHERE a = 1;
+END $$;
+-- EXPECTED:
+[20, 30]
+
+-- TEST: slice-omitted-lower-bound-and-let
+-- SQL:
+DO $$
+BEGIN
+  LET hi = (SELECT 2);
+  RETURN QUERY SELECT b[:hi][2] FROM t_slice WHERE a = 1;
+END $$;
+-- EXPECTED:
+20

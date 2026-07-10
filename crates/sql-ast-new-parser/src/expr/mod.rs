@@ -34,9 +34,9 @@ use crate::ParseCtx;
 use crate::{parser_err, syntax_err, AstResult};
 use sql_ast_new_grammar::Rule;
 use sql_ast_new_nodes::expr::{
-    BinaryOp, BooleanOp, Case, CastSyntax, CmpOp, Expr, ExprInner, FunctionCallArgs, IsValue, Like,
-    LiteralKind, Parameter, QuotesType, RawExpr, Similar, Substring, TimeFunction, TrimKind,
-    UnaryOp, ValuesRow,
+    BinaryOp, BooleanOp, Case, CastSyntax, CmpOp, Expr, ExprInner, FunctionCallArgs, IndexKey,
+    IsValue, Like, LiteralKind, Parameter, QuotesType, RawExpr, Similar, Substring, TimeFunction,
+    TrimKind, UnaryOp, ValuesRow,
 };
 use sql_ast_new_nodes::{Ident, Raw};
 use sql_ir::ir::aggregates::AggregateKind;
@@ -274,20 +274,8 @@ pub(super) fn parse_expr<'q>(pair: Pair<'q, Rule>, ctx: &ParseCtx) -> AstResult<
             let operand = operand?.expr;
             let expr = match op.as_rule() {
                 Rule::IsPostfix => parse_is_postfix(operand, op),
-                Rule::CastPostfix => {
-                    let target_pair = op.into_inner().next().ok_or_else(|| {
-                        parser_err(format_smolstr!("`CastPostfix` must contain `CastTarget`"))
-                    })?;
-                    let ty = parse_cast_target(target_pair)?;
-                    Ok(Expr::cast(operand, ty, CastSyntax::Postfix))
-                }
-                Rule::IndexPostfix => {
-                    let which_pair = op.into_inner().next().ok_or_else(|| {
-                        parser_err(format_smolstr!("`IndexPostfix` must contain `Expr`"))
-                    })?;
-                    let which = parse_expr(which_pair, ctx)?;
-                    Ok(Expr::index(operand, which))
-                }
+                Rule::CastPostfix => parse_cast_postfix(operand, op),
+                Rule::IndexPostfix => parse_index_key(op, ctx).map(|key| Expr::index(operand, key)),
                 rule => Err(parser_err(format_smolstr!(
                     "expected `Rule` for expression postfix, got {rule:?}"
                 ))),
@@ -732,6 +720,51 @@ fn parse_typed_literal<'q>(pair: Pair<'q, Rule>) -> AstResult<RawExpr<'q>> {
     let child = parse_literal(literal_pair)?;
 
     Ok(Expr::cast(child, ty, CastSyntax::TypedLiteral))
+}
+
+/// Parse the key of `[key]` or `[from:to]`.
+// Out of the recursive Pratt postfix handler, which is on the stack at every
+// nesting level of keys: only what the recursion needs stays in that path.
+#[inline(never)]
+fn parse_index_key<'q>(op: Pair<'q, Rule>, ctx: &ParseCtx) -> AstResult<IndexKey<'q, Raw>> {
+    let mut parts = op.into_inner();
+    let first = parts.next().ok_or_else(|| {
+        parser_err(format_smolstr!(
+            "`IndexPostfix` must contain `Expr` or `SliceTail`"
+        ))
+    })?;
+    if first.as_rule() == Rule::SliceTail {
+        return parse_slice_key(None, first, ctx);
+    }
+    match parts.next() {
+        Some(tail) => parse_slice_key(Some(first), tail, ctx),
+        None => parse_expr(first, ctx).map(|which| IndexKey::Element(Box::new(which))),
+    }
+}
+
+// Keeps the bounds out of the frame of `parse_index_key`.
+#[inline(never)]
+fn parse_slice_key<'q>(
+    from: Option<Pair<'q, Rule>>,
+    tail: Pair<'q, Rule>,
+    ctx: &ParseCtx,
+) -> AstResult<IndexKey<'q, Raw>> {
+    let parse_bound = |pair| parse_expr(pair, ctx).map(Box::new);
+    Ok(IndexKey::Slice {
+        from: from.map(parse_bound).transpose()?,
+        to: tail.into_inner().next().map(parse_bound).transpose()?,
+    })
+}
+
+// Out of the Pratt postfix handler for the same reason as `parse_index_key`.
+#[inline(never)]
+fn parse_cast_postfix<'q>(operand: RawExpr<'q>, op: Pair<'q, Rule>) -> AstResult<RawExpr<'q>> {
+    let target_pair = op
+        .into_inner()
+        .next()
+        .ok_or_else(|| parser_err(format_smolstr!("`CastPostfix` must contain `CastTarget`")))?;
+    let ty = parse_cast_target(target_pair)?;
+    Ok(Expr::cast(operand, ty, CastSyntax::Postfix))
 }
 
 fn parse_is_postfix<'q>(operand: RawExpr<'q>, op: Pair<'q, Rule>) -> AstResult<RawExpr<'q>> {

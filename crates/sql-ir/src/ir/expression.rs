@@ -31,7 +31,7 @@ use crate::errors::{Entity, SbroadError};
 use crate::ir::columns::{ColumnMeta, RelColumn};
 use crate::ir::node::relational::Relational;
 use crate::ir::node::{
-    IndexExpr, LetVarRef, Parameter, ReferenceAsteriskSource, SubQueryReference,
+    IndexExpr, IndexKey, LetVarRef, Parameter, ReferenceAsteriskSource, SubQueryReference,
 };
 use crate::ir::tree::traversal::{NodeIter, PostOrder};
 use crate::ir::{Nodes, Plan};
@@ -463,8 +463,9 @@ impl<'plan> Comparator<'plan> {
                             ..
                         }) = right
                         {
-                            return Ok(self.are_subtrees_equal(*child_left, *child_right)?
-                                && self.are_lists_equal(indexes_left, indexes_right)?);
+                            return Ok(IndexKey::same_shapes(indexes_left, indexes_right)
+                                && self.are_subtrees_equal(*child_left, *child_right)?
+                                && self.are_index_key_exprs_equal(indexes_left, indexes_right)?);
                         }
                     }
                     Expression::Cast(Cast {
@@ -657,6 +658,23 @@ impl<'plan> Comparator<'plan> {
         }
         for (l, r) in l.iter().zip(r.iter()) {
             if !self.are_subtrees_equal(*l, *r)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Compare the expressions of two index chains whose keys have the same shapes.
+    // Keep the iterators out of the stack frame of `are_subtrees_equal`.
+    #[inline(never)]
+    fn are_index_key_exprs_equal(
+        &self,
+        l: &[IndexKey],
+        r: &[IndexKey],
+    ) -> Result<bool, SbroadError> {
+        let r = r.iter().flat_map(IndexKey::nodes);
+        for (l, r) in l.iter().flat_map(IndexKey::nodes).zip(r) {
+            if !self.are_subtrees_equal(l, r)? {
                 return Ok(false);
             }
         }
@@ -1214,6 +1232,25 @@ impl<'plan> Comparator<'plan> {
         self.hash_for_expr(child, depth - 1);
     }
 
+    // Out of `hash_for_expr`: it recurses for every expression and would
+    // carry the slots of these iterators at each level.
+    #[inline(never)]
+    fn hash_index_chain(&mut self, child: NodeId, indexes: &[IndexKey], depth: usize) {
+        let Some(ref mut state) = self.state else {
+            panic!("Hasher should have been set previously");
+        };
+        // The given bounds, so that `b[1:]` and `b[:1]` differ.
+        for key in indexes {
+            if let IndexKey::Slice { from, to } = key {
+                (from.is_some(), to.is_some()).hash(state);
+            }
+        }
+        self.hash_for_child_expr(child, depth);
+        for which in indexes.iter().flat_map(IndexKey::nodes) {
+            self.hash_for_child_expr(which, depth);
+        }
+    }
+
     /// TODO: See strange [behaviour](https://users.rust-lang.org/t/unintuitive-behaviour-with-passing-a-reference-to-trait-object-to-function/35937)
     ///       about `&mut dyn Hasher` and why we use `ref mut state`.
     ///
@@ -1350,10 +1387,7 @@ impl<'plan> Comparator<'plan> {
                 self.hash_for_child_expr(*right, depth);
             }
             Expression::Index(IndexExpr { child, indexes, .. }) => {
-                self.hash_for_child_expr(*child, depth);
-                for which in indexes {
-                    self.hash_for_child_expr(*which, depth);
-                }
+                self.hash_index_chain(*child, indexes, depth);
             }
             Expression::Cast(Cast { child, to }) => {
                 to.hash(state);

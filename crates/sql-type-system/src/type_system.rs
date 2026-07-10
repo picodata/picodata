@@ -1,6 +1,7 @@
 use crate::error::{Error, ErrorKind};
 use crate::expr::{
-    ComparisonOperator, Expr, ExprKind, FrameKind, NestedType, Type, UnaryOperator, WindowFrame,
+    ComparisonOperator, Expr, ExprKind, FrameKind, IndexKey, NestedType, Type, UnaryOperator,
+    WindowFrame,
 };
 use rustc_hash::FxBuildHasher;
 use std::borrow::Borrow;
@@ -573,11 +574,17 @@ impl<'a, Id: Hash + Eq + Clone> TypeAnalyzerCore<'a, Id> {
                 ref source,
                 ref keys,
             } => {
-                // We choose array by default because the desired type
-                // can affect its element type; whereas `map[key]`
-                // is always of type `any`.
-                let desired_type =
-                    NestedType::try_from(desired_type).map_or(Type::Map, Type::Array);
+                // A chain of slices has the type of its source, so the source
+                // takes the type the context wants: `ARRAY['1'][1:1]` in an
+                // `int[]` column. Otherwise we choose array by default because
+                // the desired type can affect its element type; whereas
+                // `map[key]` is always of type `any`.
+                let all_slices = keys.iter().all(|key| matches!(key, IndexKey::Slice { .. }));
+                let desired_type = if all_slices {
+                    desired_type
+                } else {
+                    NestedType::try_from(desired_type).map_or(Type::Map, Type::Array)
+                };
 
                 self.analyze_index_op(source, keys, desired_type)
                     .map(|(ty, report)| report_type(report, &expr.id, ty))
@@ -930,52 +937,134 @@ impl<'a, Id: Hash + Eq + Clone> TypeAnalyzerCore<'a, Id> {
         }
     }
 
-    /// Analyze index operator, e.g. `x[10]` or `x['10']['foo']`.
+    /// Analyze index operator, e.g. `x[10]`, `x['10']['foo']` or `x[1:2][1]`.
     /// The whole chain of square brackets (`[_][_]...`) is considered
     /// to be a single operation with multiple arguments (keys),
     /// unless separated by parentheses and such.
+    ///
+    /// Of consecutive element keys, only the first one takes the element type,
+    /// the others are only checked. A slice keeps an array, so an element key
+    /// after it takes the element type again. Every key of JSON gives JSON.
     fn analyze_index_op(
         &mut self,
         source: &Expr<Id>,
-        key_exprs: &[Expr<Id>],
+        keys: &[IndexKey<Id>],
         desired_type: Type,
     ) -> Result<(Type, TypeReport<Id>), Error> {
         let mut report = self.analyze(source, desired_type)?;
-        let source_type = report.get_type(&source.id);
+        let mut ty = report.get_type(&source.id);
+        let mut peeled = false;
 
-        // Ensure that the index operator is applicable to `source`.
-        let result_type = match source_type {
-            Type::Any | Type::Map => Type::Any,
-            Type::Array(nested) => Type::from(nested),
-            Type::Json => Type::Json,
-            other => return Err(ErrorKind::CannotIndexExpressionOfType(other).into()),
-        };
+        for (pos, key) in keys.iter().enumerate() {
+            match key {
+                IndexKey::Element(key) => {
+                    // Ensure that the index operator is applicable to `ty`.
+                    if !peeled {
+                        ty = match ty {
+                            Type::Any | Type::Map => Type::Any,
+                            Type::Array(nested) => Type::from(nested),
+                            Type::Json => Type::Json,
+                            other => {
+                                return Err(ErrorKind::CannotIndexExpressionOfType(other).into())
+                            }
+                        };
+                        peeled = true;
+                    } else if ty == Type::Map {
+                        // An element of a map is `any`, as for the first key.
+                        ty = Type::Any;
+                    }
 
-        // We've made patches to Tarantool for arrays to support TEXT indexes.
-        // Thus, both `Array` and `Map` support both key types.
-        let allowed_key_types = iter::repeat([Type::Text, Type::Integer]);
-        for (key, expected) in iter::zip(key_exprs, allowed_key_types) {
-            // However, we always prefer `Text` to `Integer` even for arrays.
-            // Otherwise, we'd have ambiguities due to type coercions affecting
-            // literals, e.g. '10' (TEXT or INTEGER depending on desired type).
-            //
-            // Furthermore, consider `x['10']['20']`. If type of '10' depended
-            // on the type of `x`, it would be very frustrating to say the least.
-            // Even worse, we could have `'10'::integer` and `'20'::text`.
-            let rep = self.analyze(key, Type::Text)?;
-            report.extend(rep);
+                    // We've made patches to Tarantool for arrays to support TEXT indexes.
+                    // Thus, both `Array` and `Map` support both key types.
+                    //
+                    // However, we always prefer `Text` to `Integer` even for arrays.
+                    // Otherwise, we'd have ambiguities due to type coercions affecting
+                    // literals, e.g. '10' (TEXT or INTEGER depending on desired type).
+                    //
+                    // Furthermore, consider `x['10']['20']`. If type of '10' depended
+                    // on the type of `x`, it would be very frustrating to say the least.
+                    // Even worse, we could have `'10'::integer` and `'20'::text`.
+                    let rep = self.analyze(key, Type::Text)?;
+                    report.extend(rep);
 
-            if !expected.contains(&report.get_type(&key.id)) {
-                let args: Vec<_> = iter::chain([source], key_exprs).collect();
-                return Err(self.could_not_resolve_function_overload_error(
-                    FunctionKind::Operator,
-                    "[]",
-                    &args,
-                ));
+                    if ![Type::Text, Type::Integer].contains(&report.get_type(&key.id)) {
+                        return Err(self.element_overload_error(source, keys));
+                    }
+                }
+                IndexKey::Slice { from, to } => {
+                    // The source of the first key is described anew: `NULL`
+                    // or `$1` has a type by now, but the error should say `unknown`.
+                    let error_source = (pos == 0).then_some(source);
+                    let (from, to) = (from.as_deref(), to.as_deref());
+                    ty = self.analyze_slice_key(error_source, ty, from, to, &mut report)?;
+                    peeled = false;
+                }
             }
         }
 
-        Ok((result_type, report))
+        Ok((ty, report))
+    }
+
+    /// Check that `ty` can be sliced and coerce the bounds to integers.
+    /// Returns the type of the slice.
+    // Out of `analyze_index_op`, which is on the stack at every nesting level
+    // of keys, so that an element key does not pay for the frame of a slice.
+    #[inline(never)]
+    fn analyze_slice_key(
+        &mut self,
+        error_source: Option<&Expr<Id>>,
+        ty: Type,
+        from: Option<&Expr<Id>>,
+        to: Option<&Expr<Id>>,
+        report: &mut TypeReport<Id>,
+    ) -> Result<Type, Error> {
+        let bounds: Vec<_> = from.into_iter().chain(to).collect();
+        let ty = match ty {
+            Type::Array(_) | Type::Json => ty,
+            Type::Any => Type::Array(NestedType::Any),
+            _ => return Err(self.slice_overload_error(error_source, ty, &bounds)),
+        };
+        for bound in &bounds {
+            let rep = self.analyze(bound, Type::Integer)?;
+            report.extend(rep);
+            let bound_type = report.get_type(&bound.id);
+            if !self.can_coerce(bound_type, Type::Integer) {
+                return Err(self.slice_overload_error(error_source, ty, &bounds));
+            }
+            if bound_type != Type::Integer {
+                report.cast(&bound.id, Type::Integer);
+            }
+        }
+        Ok(ty)
+    }
+
+    /// The error of an element key as the operator `[]` of the source and
+    /// the element keys of the chain.
+    #[inline(never)]
+    fn element_overload_error(&mut self, source: &Expr<Id>, keys: &[IndexKey<Id>]) -> Error {
+        let elements = keys.iter().filter_map(|key| match key {
+            IndexKey::Element(key) => Some(key),
+            IndexKey::Slice { .. } => None,
+        });
+        let args: Vec<_> = iter::once(source).chain(elements).collect();
+        self.could_not_resolve_function_overload_error(FunctionKind::Operator, "[]", &args)
+    }
+
+    /// The error of a slice as the operator `[:]` with the given bounds.
+    /// The sliced value is described by `source` when given, or by `ty`.
+    fn slice_overload_error(
+        &mut self,
+        source: Option<&Expr<Id>>,
+        ty: Type,
+        bounds: &[&Expr<Id>],
+    ) -> Error {
+        let source_type = match source {
+            Some(source) => self.analyze_exprs_types_no_error(&[source])[0],
+            None => Some(ty),
+        };
+        let bound_types = self.analyze_exprs_types_no_error(bounds);
+        let argtypes: Vec<_> = iter::once(source_type).chain(bound_types).collect();
+        Error::could_not_resolve_overload(FunctionKind::Operator, "[:]", argtypes)
     }
 
     /// Infer the type of an array literal using `analyze_homogeneous_exprs`.
@@ -1346,8 +1435,8 @@ impl<'a, Id: Hash + Eq + Clone> TypeAnalyzerCore<'a, Id> {
     ///
     /// # Returns
     /// - `Ok(Some(_))` on successful coercion to a shared type
-    /// - `Err(_)` if argument analysis encounters an error
-    /// - `Ok(None)` if arguments are valid but there is no a common type, enabling
+    /// - `Err(_)` if argument analysis fails and no common type is selected
+    /// - `Ok(None)` if arguments are valid but there is no common type, enabling
     ///   the caller to generate context-specific error messaging
     fn analyze_homogeneous_exprs_impl(
         &mut self,
@@ -1362,18 +1451,28 @@ impl<'a, Id: Hash + Eq + Clone> TypeAnalyzerCore<'a, Id> {
             let report = self.analyze(arg.borrow(), desired_type)?;
             types.insert(report.get_type(&arg.borrow().id));
 
+            // Text is only a candidate: `$1[1:2]` has a type in the desired
+            // array context and none in a text one.
             if desired_type != Type::Text {
-                let report = self.analyze(arg.borrow(), Type::Text)?;
-                types.insert(report.get_type(&arg.borrow().id));
+                if let Ok(report) = self.analyze(arg.borrow(), Type::Text) {
+                    types.insert(report.get_type(&arg.borrow().id));
+                }
             }
         }
 
         // Then, analyze expressions with candidate types as desired.
         // Filter reports that can be resolved to a common type.
         let mut candidates = Vec::new();
+        let mut candidate_error = None;
         for ty in types {
             let desired_types = vec![ty; args.len()];
-            let mut report = self.analyze_many(args, &desired_types)?;
+            let mut report = match self.analyze_many(args, &desired_types) {
+                Ok(report) => report,
+                Err(error) => {
+                    candidate_error.get_or_insert(error);
+                    continue;
+                }
+            };
             let mut args_types = args.iter().map(|e| report.get_type(&e.borrow().id));
             let can_coerce_all = args_types.all(|arg_type| self.can_coerce(arg_type, ty));
             if can_coerce_all {
@@ -1387,7 +1486,11 @@ impl<'a, Id: Hash + Eq + Clone> TypeAnalyzerCore<'a, Id> {
             }
         }
 
-        Ok(self.select_common_type(candidates, desired_type))
+        let common_type = self.select_common_type(candidates, desired_type);
+        match (common_type, candidate_error) {
+            (None, Some(error)) => Err(error),
+            (common_type, _) => Ok(common_type),
+        }
     }
 
     /// Picks the common type of the candidates that all expressions can be coerced to.

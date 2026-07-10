@@ -282,20 +282,87 @@ impl From<Cast> for NodeAligned {
 
 /// Index expression.
 ///
-/// Example: `x[10]`.
+/// Examples: `x[10]`, `x[1:2][3]`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct IndexExpr {
     /// Target expression we're going to take an element of.
     pub child: NodeId,
     /// Chain of selectors applied to `child`, left-to-right.
-    pub indexes: Vec<NodeId>,
+    pub indexes: Vec<IndexKey>,
     /// Type to cast the indexed element to in generated SQL.
     pub cast_to: DerivedType,
+}
+
+impl IndexExpr {
+    /// Whether the chain ends with a slice, so its result is an array.
+    #[must_use]
+    pub fn ends_with_slice(&self) -> bool {
+        matches!(self.indexes.last(), Some(IndexKey::Slice { .. }))
+    }
 }
 
 impl From<IndexExpr> for NodeAligned {
     fn from(value: IndexExpr) -> Self {
         Self::Node64(Node64::Index(value))
+    }
+}
+
+/// A selector of [`IndexExpr`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum IndexKey {
+    /// `[key]`: an element of an array or a value of a map.
+    Element(NodeId),
+    /// `[from:to]`: a part of an array, counted from 1, or in JSON from 0 and
+    /// from the end when negative, with both bounds included. An omitted
+    /// bound is `None`: the start or the end of the array.
+    Slice {
+        from: Option<NodeId>,
+        to: Option<NodeId>,
+    },
+}
+
+impl IndexKey {
+    /// The expressions of the key, `from` before `to`.
+    pub fn nodes(&self) -> impl Iterator<Item = NodeId> {
+        let (first, second) = match *self {
+            Self::Element(key) => (Some(key), None),
+            Self::Slice { from, to } => (from, to),
+        };
+        first.into_iter().chain(second)
+    }
+
+    /// The expressions of the key, `from` before `to`.
+    pub fn nodes_mut(&mut self) -> impl Iterator<Item = &mut NodeId> {
+        let (first, second) = match self {
+            Self::Element(key) => (Some(key), None),
+            Self::Slice { from, to } => (from.as_mut(), to.as_mut()),
+        };
+        first.into_iter().chain(second)
+    }
+
+    /// Whether the keys of both chains are of the same kinds with the same
+    /// bounds given, so that `b[1:]` differs from `b[:1]`. The expressions
+    /// of such chains pair up in the order of [`Self::nodes`].
+    #[must_use]
+    pub fn same_shapes(left: &[Self], right: &[Self]) -> bool {
+        left.len() == right.len()
+            && left.iter().zip(right).all(|pair| match pair {
+                (Self::Element(_), Self::Element(_)) => true,
+                (
+                    Self::Slice {
+                        from: left_from,
+                        to: left_to,
+                    },
+                    Self::Slice {
+                        from: right_from,
+                        to: right_to,
+                    },
+                ) => {
+                    left_from.is_some() == right_from.is_some()
+                        && left_to.is_some() == right_to.is_some()
+                }
+                _ => false,
+            })
     }
 }
 

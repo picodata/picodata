@@ -35,11 +35,11 @@ use crate::ir::node::plugin::{MutPlugin, Plugin};
 use crate::ir::node::tcl::Tcl;
 use crate::ir::node::{
     Alias, ArenaType, ArithmeticExpr, ArrayLiteral, BoolExpr, Case, Cast, Concat, Constant, Delete,
-    Except, GroupBy, Having, IndexExpr, Insert, Intersect, Join, Limit, Motion, MutNode, Node,
-    Node136, Node232, Node32, Node64, Node96, NodeId, NodeOwned, OrderBy, Projection, Reference,
-    ReferenceAsteriskSource, ReferenceTarget, Row, ScalarFunction, ScanCte, ScanRelation,
-    ScanSubQuery, SelectWithoutScan, Selection, SubQueryReference, Trim, UnaryExpr, Union,
-    UnionAll, Update,
+    Except, GroupBy, Having, IndexExpr, IndexKey, Insert, Intersect, Join, Limit, Motion, MutNode,
+    Node, Node136, Node232, Node32, Node64, Node96, NodeId, NodeOwned, OrderBy, Projection,
+    Reference, ReferenceAsteriskSource, ReferenceTarget, Row, ScalarFunction, ScanCte,
+    ScanRelation, ScanSubQuery, SelectWithoutScan, Selection, SubQueryReference, Trim, UnaryExpr,
+    Union, UnionAll, Update,
 };
 use crate::ir::operator::{Bool, OrderByElement, OrderByEntity};
 use crate::ir::subtree_cloner::SubtreeCloner;
@@ -1577,7 +1577,7 @@ impl Plan {
     pub fn add_index(
         &mut self,
         child: NodeId,
-        indexes: Vec<NodeId>,
+        indexes: Vec<IndexKey>,
     ) -> Result<NodeId, SbroadError> {
         self.nodes.get(child).ok_or_else(|| {
             SbroadError::NotFound(
@@ -1585,8 +1585,8 @@ impl Plan {
                 format_smolstr!("(child of Index node) from arena with index {child:?}"),
             )
         })?;
-        for which in indexes.iter() {
-            self.nodes.get(*which).ok_or_else(|| {
+        for which in indexes.iter().flat_map(IndexKey::nodes) {
+            self.nodes.get(which).ok_or_else(|| {
                 SbroadError::NotFound(
                     Entity::Node,
                     format_smolstr!("(selector of Index node) from arena with index {which:?}"),
@@ -2453,6 +2453,24 @@ impl Plan {
         Ok(self.get_order_by_output_position(position_mapping, output_idx, "ORDER BY index")? + 1)
     }
 
+    /// Compare the expressions of two index chains whose keys have the same shapes.
+    // Keep the iterators out of the stack frame of `are_order_by_exprs_equal`.
+    #[inline(never)]
+    fn are_order_by_index_key_exprs_equal(
+        &self,
+        lhs: &[IndexKey],
+        rhs: &[IndexKey],
+        position_mapping: &[usize],
+    ) -> Result<bool, SbroadError> {
+        let rhs = rhs.iter().flat_map(IndexKey::nodes);
+        for (lhs, rhs) in lhs.iter().flat_map(IndexKey::nodes).zip(rhs) {
+            if !self.are_order_by_exprs_equal(lhs, rhs, position_mapping)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     /// Compare two `ORDER BY` expressions after accounting for final-to-local
     /// output position remapping.
     ///
@@ -2537,10 +2555,13 @@ impl Plan {
                     indexes: rhs_indexes,
                     ..
                 }),
-            ) => Ok(
-                self.are_order_by_exprs_equal(*lhs_child, *rhs_child, position_mapping)?
-                    && cmp_expr_vec(lhs_indexes, rhs_indexes)?,
-            ),
+            ) => Ok(IndexKey::same_shapes(lhs_indexes, rhs_indexes)
+                && self.are_order_by_exprs_equal(*lhs_child, *rhs_child, position_mapping)?
+                && self.are_order_by_index_key_exprs_equal(
+                    lhs_indexes,
+                    rhs_indexes,
+                    position_mapping,
+                )?),
             (
                 Expression::Cast(Cast {
                     child: lhs_child,

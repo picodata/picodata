@@ -250,6 +250,22 @@ fn array_literal_is_not_an_index() {
 }
 
 #[test]
+fn array_slice_round_trip() {
+    for expr in [
+        "a[1:2]",
+        "a[1:]",
+        "a[:2]",
+        "a[:]",
+        "a[1::int:2::int][1][:]",
+        "a[1 + 2:$1]",
+    ] {
+        assert_eq!(render_expr(expr), expr);
+    }
+    assert!(parse_expr("a[1:]").unwrap() != parse_expr("a[:1]").unwrap());
+    assert!(parse_expr("a[1:2]").unwrap() != parse_expr("a[1][2]").unwrap());
+}
+
+#[test]
 fn array_keyword_quoted_is_an_identifier() {
     // Reservation itself is swept in `crate::keywords`. What is specific to
     // this form: a quoted identifier is not covered by the keyword, and renders

@@ -495,7 +495,26 @@ pub struct IsExpr<'q, State: AstState<'q>> {
 
 pub struct IndexExpr<'q, State: AstState<'q>> {
     child: Box<Expr<'q, State>>,
-    which: Box<Expr<'q, State>>,
+    key: IndexKey<'q, State>,
+}
+
+pub enum IndexKey<'q, State: AstState<'q>> {
+    Element(Box<Expr<'q, State>>),
+    Slice {
+        from: Option<Box<Expr<'q, State>>>,
+        to: Option<Box<Expr<'q, State>>>,
+    },
+}
+
+impl<'q, State: AstState<'q>> IndexKey<'q, State> {
+    /// The expressions of the key in source order.
+    pub fn expressions_mut(&mut self) -> impl Iterator<Item = &mut Expr<'q, State>> {
+        let (first, second) = match self {
+            Self::Element(which) => (Some(which.as_mut()), None),
+            Self::Slice { from, to } => (from.as_deref_mut(), to.as_deref_mut()),
+        };
+        first.into_iter().chain(second)
+    }
 }
 
 #[derive(PartialEq)]
@@ -682,11 +701,11 @@ impl<'q> RawExpr<'q> {
         }))
     }
 
-    pub fn index(child: Self, which: Self) -> Self {
-        Self::new(ExprInner::Index(IndexExpr {
-            child: Box::new(child),
-            which: Box::new(which),
-        }))
+    pub fn index(child: Self, key: IndexKey<'q, Raw>) -> Self {
+        Self::new(ExprInner::Index(IndexExpr::from_parts(
+            Box::new(child),
+            key,
+        )))
     }
 
     pub fn trim(kind: Option<TrimKind>, pattern: Option<Box<Self>>, target: Self) -> Self {
@@ -1074,18 +1093,16 @@ impl<'q> IsExpr<'q, Analyzed> {
 }
 
 impl<'q, State: AstState<'q>> IndexExpr<'q, State> {
-    pub fn into_parts(self) -> (Box<Expr<'q, State>>, Box<Expr<'q, State>>) {
-        (self.child, self.which)
+    pub fn from_parts(child: Box<Expr<'q, State>>, key: IndexKey<'q, State>) -> Self {
+        Self { child, key }
     }
 
-    pub fn parts_mut(&mut self) -> (&mut Box<Expr<'q, State>>, &mut Box<Expr<'q, State>>) {
-        (&mut self.child, &mut self.which)
+    pub fn into_parts(self) -> (Box<Expr<'q, State>>, IndexKey<'q, State>) {
+        (self.child, self.key)
     }
-}
 
-impl<'q> IndexExpr<'q, Analyzed> {
-    pub fn from_parts(child: Box<Expr<'q, Analyzed>>, which: Box<Expr<'q, Analyzed>>) -> Self {
-        Self { child, which }
+    pub fn parts_mut(&mut self) -> (&mut Expr<'q, State>, &mut IndexKey<'q, State>) {
+        (&mut self.child, &mut self.key)
     }
 }
 

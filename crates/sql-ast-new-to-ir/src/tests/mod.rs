@@ -2051,6 +2051,20 @@ fn index_chain() {
     }
 }
 
+#[test]
+fn index_chain_with_slices() {
+    for query in [
+        "SELECT ARRAY[1, 2][1:2] AS x",
+        "SELECT ARRAY[1, 2][a:] AS x FROM t1",
+        "SELECT ARRAY[1, 2][:2][1] AS x",
+        "SELECT ARRAY[1, 2][:] AS x",
+        "SELECT ARRAY[1, 2][:][:2][1:][1] AS x",
+        "SELECT m['k'][1:2] AS x FROM t7",
+    ] {
+        assert_typed_same_as_old(query);
+    }
+}
+
 /// One IR node holds the whole bracket chain.
 #[test]
 fn index_chain_is_one_node() {

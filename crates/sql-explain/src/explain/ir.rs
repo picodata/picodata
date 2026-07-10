@@ -15,7 +15,7 @@ use sql_ir::ir::node::{
     ScanFunction, ScanRelation, ScanSubQuery, Selection, SubQueryReference, Timestamp, Trim,
     UnaryExpr, Update as UpdateRel, Values,
 };
-use sql_ir::ir::node::{Bound, BoundType, Frame, FrameType, Limit, Over, Window};
+use sql_ir::ir::node::{Bound, BoundType, Frame, FrameType, IndexKey, Limit, Over, Window};
 use sql_ir::ir::operator::{
     Bool, ConflictStrategy, JoinKind, OrderByElement, OrderByEntity, OrderByType, Unary,
 };
@@ -213,6 +213,33 @@ impl<T: Display> fmt::Display for FmtSmartParens<T> {
     }
 }
 
+/// A key of [`ColExpr::Index`], see [`IndexKey`].
+#[derive(Debug, PartialEq, Clone)]
+enum ColIndexKey {
+    Element(ColExpr),
+    Slice(Option<ColExpr>, Option<ColExpr>),
+}
+
+impl Display for ColIndexKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Element(key) => write!(f, "[{key}]"),
+            // An omitted bound stays omitted.
+            Self::Slice(from, to) => {
+                write!(f, "[")?;
+                if let Some(from) = from {
+                    write!(f, "{from}")?;
+                }
+                write!(f, ":")?;
+                if let Some(to) = to {
+                    write!(f, "{to}")?;
+                }
+                write!(f, "]")
+            }
+        }
+    }
+}
+
 #[derive(Debug, PartialEq, Clone)]
 enum ColExpr {
     // Print expressions wrt precedence.
@@ -238,7 +265,7 @@ enum ColExpr {
 
     // Unusual or complex operators & functions.
     Cast(Box<ColExpr>, CastType),
-    Index(Box<ColExpr>, Vec<ColExpr>),
+    Index(Box<ColExpr>, Vec<ColIndexKey>),
     Trim(Option<TrimKind>, Option<Box<ColExpr>>, Box<ColExpr>),
     Like(Box<ColExpr>, Box<ColExpr>, Option<Box<ColExpr>>),
     Case(
@@ -326,7 +353,7 @@ impl Display for ColExpr {
             ColExpr::Index(v, indexes) => {
                 write!(f, "{v}")?;
                 for i in indexes {
-                    write!(f, "[{i}]")?;
+                    write!(f, "{i}")?;
                 }
             }
             ColExpr::Cast(v, t) => match t {
@@ -518,9 +545,19 @@ impl ColExpr {
                     stack.push((expr, id));
                 }
                 Expression::Index(IndexExpr { indexes, .. }) => {
-                    let count = indexes.len();
-                    let mut index_exprs: Vec<_> =
-                        (0..count).map(|_| stack.pop_expr(Some(id))).collect();
+                    // The keys were pushed left to right, a slice's `from` before its `to`.
+                    let mut index_exprs: Vec<_> = indexes
+                        .iter()
+                        .rev()
+                        .map(|key| match *key {
+                            IndexKey::Element(_) => ColIndexKey::Element(stack.pop_expr(Some(id))),
+                            IndexKey::Slice { from, to } => {
+                                let to = to.map(|_| stack.pop_expr(Some(id)));
+                                let from = from.map(|_| stack.pop_expr(Some(id)));
+                                ColIndexKey::Slice(from, to)
+                            }
+                        })
+                        .collect();
                     index_exprs.reverse();
                     let child_expr = stack.pop_expr(Some(id)).into();
                     let expr = ColExpr::Index(child_expr, index_exprs);
