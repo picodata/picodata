@@ -2039,7 +2039,8 @@ pub(in crate::frontend::sql) fn parse_anonymous_block<M: Metadata>(
         block_tier = block_tier.or(table.tier.as_ref());
     }
 
-    // Ensure we don't write to global tables.
+    // Ensure we don't write to system tables.
+    let mut writes_global = false;
     for entry in BlockEntries::new(&statements) {
         let relation: &str = match plan.get_relation_node(*entry.query)? {
             Relational::Delete(d) => &d.relation,
@@ -2049,16 +2050,26 @@ pub(in crate::frontend::sql) fn parse_anonymous_block<M: Metadata>(
         };
 
         let relation = plan.relations.get(relation).expect("can't be missed");
-        let cannot_modify_error = |kind, name| {
-            SbroadError::Other(format_smolstr!(
-                "cannot modify {kind} table {name} within transaction",
-            ))
-        };
         match relation.kind {
-            TableKind::GlobalSpace => return Err(cannot_modify_error("global", &relation.name)),
-            TableKind::SystemSpace => return Err(cannot_modify_error("system", &relation.name)),
+            TableKind::SystemSpace => {
+                return Err(SbroadError::Other(format_smolstr!(
+                    "cannot modify system table {} within transaction",
+                    &relation.name,
+                )))
+            }
+            TableKind::GlobalSpace => writes_global = true,
             TableKind::ShardedSpace { .. } => (),
         }
+    }
+
+    // A block that writes global tables commits through CAS on the router,
+    // which cannot apply sharded-table statements on a replicaset.
+    if writes_global && plan.relations.tables.values().any(|t| !t.is_global()) {
+        return Err(SbroadError::Other(
+            "a transactional block that writes to global tables \
+             cannot access sharded tables"
+                .into(),
+        ));
     }
 
     Ok(AnonymousBlock {

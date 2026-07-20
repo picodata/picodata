@@ -515,6 +515,11 @@ pub trait Vshard: Sharding {
     /// sets the bucket. It is not possible to execute a block on more than one
     /// bucket. `write_metadata` tells whether `metadata` goes into the port
     /// before the rows.
+    ///
+    /// `is_global_txn` marks a block containing DML on global tables; such
+    /// blocks are committed through the router's CAS-based path instead of
+    /// being executed on a storage.
+    #[allow(clippy::too_many_arguments)]
     fn exec_block_on_buckets<'p>(
         &self,
         metadata: Vec<MetadataColumn>,
@@ -522,6 +527,7 @@ pub trait Vshard: Sharding {
         block: BlockExecData,
         buckets: &Buckets,
         request_id: &str,
+        is_global_txn: bool,
         port: &mut impl Port<'p>,
     ) -> Result<(), SbroadError>;
 }

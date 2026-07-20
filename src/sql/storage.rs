@@ -822,7 +822,7 @@ impl StorageRuntime {
                         "failed to parse block message payload: {e}"
                     ))
                 })?;
-                self.execute_block(block, port)?;
+                self.execute_block(&block, port)?;
                 port.set_type(PortType::ExecuteDql);
             }
         }
@@ -831,10 +831,10 @@ impl StorageRuntime {
 
     pub fn execute_block<'p>(
         &self,
-        block: BlockExecData,
+        block: &BlockExecData,
         port: &mut impl Port<'p>,
     ) -> Result<(), SbroadError> {
-        self.validate_block_schema(&block)?;
+        self.validate_block_schema(block)?;
 
         let key = block_vdbe_key(&block.statements);
         let merged: Vec<&Value> = block.params.iter().flat_map(|p| p.iter()).collect();

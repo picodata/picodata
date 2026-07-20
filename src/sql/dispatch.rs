@@ -2,6 +2,7 @@ use super::execute::{
     dql_execute_locally_from_plan, filtered_delete_from_plan, full_delete, materialize_with_dql,
     materialized_update_from_plan, shared_update_from_plan, tuple_insert_from_plan,
 };
+use super::global_txn;
 use super::port::PicoPortOwned;
 use super::port_write_dml_response;
 use super::router::DEFAULT_QUERY_TIMEOUT;
@@ -735,9 +736,21 @@ pub(crate) fn block_dispatch<'p>(
     block: BlockExecData,
     buckets: &Buckets,
     request_id: &str,
+    is_global_txn: bool,
     tier: &str,
 ) -> Result<(), SbroadError> {
     let deadline = Instant::now_fiber().saturating_add(DEFAULT_QUERY_TIMEOUT);
+    if is_global_txn {
+        // The block writes to global tables: dry-run it locally and commit
+        // the captured effects through CAS.
+        return global_txn::execute_global_txn_block(
+            port,
+            &metadata,
+            write_metadata,
+            block,
+            deadline,
+        );
+    }
     if let Buckets::Any = buckets {
         return execute_block_locally_for_dispatch(port, &metadata, write_metadata, block);
     }
@@ -794,10 +807,10 @@ fn execute_block_locally_for_dispatch<'p>(
     if write_metadata {
         port_write_block_metadata(port, metadata)?;
     }
-    runtime.execute_block(block, port)
+    runtime.execute_block(&block, port)
 }
 
-fn port_write_block_metadata<'p>(
+pub(crate) fn port_write_block_metadata<'p>(
     port: &mut impl Port<'p>,
     metadata: &[MetadataColumn],
 ) -> SqlResult<()> {

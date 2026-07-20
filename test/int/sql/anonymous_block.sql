@@ -324,25 +324,38 @@ END $$;
 1,1,1,
 4,4,4,
 
--- TEST: cannot-update-global-table
+-- TEST: update-global-table
 -- SQL:
 DO $$
 BEGIN
   RETURN QUERY SELECT * FROM g ORDER BY 1 LIMIT 1;
   UPDATE g SET b = a WHERE b = 1;
 END $$;
--- ERROR:
-cannot modify global table g within transaction
+-- EXPECTED:
+1, 1, 1
 
--- TEST: cannot-delete-from-global-table
+-- TEST: update-global-table-check
+-- SQL:
+SELECT * FROM g WHERE pk = 1;
+-- EXPECTED:
+1, 1, 1
+
+-- TEST: delete-from-global-table
 -- SQL:
 DO $$
 BEGIN
   RETURN QUERY SELECT * FROM g ORDER BY 1 LIMIT 1;
   DELETE FROM g WHERE b = 1;
+  INSERT INTO g VALUES (1, 1, 1);
 END $$;
--- ERROR:
-cannot modify global table g within transaction
+-- EXPECTED:
+1, 1, 1
+
+-- TEST: delete-from-global-table-check
+-- SQL:
+SELECT * FROM g WHERE pk = 1;
+-- EXPECTED:
+1, 1, 1
 
 -- TEST: block-query-stmt-must-be-dml-error
 -- SQL:
@@ -947,23 +960,45 @@ END $$;
 -- ERROR:
 INSERT in transaction requires constant or parameter values for sharding-key columns
 
--- TEST: insert-into-global-table-error
+-- TEST: insert-into-global-table
 -- SQL:
 DO $$
 BEGIN
   INSERT INTO g VALUES (5, 5, 5);
 END $$;
--- ERROR:
-cannot modify global table g within transaction
 
--- TEST: insert-on-conflict-do-update-global-table-error
+-- TEST: insert-into-global-table-check
+-- SQL:
+SELECT * FROM g WHERE pk = 5;
+-- EXPECTED:
+5, 5, 5
+
+-- TEST: insert-into-global-table-cleanup
+-- SQL:
+DO $$
+BEGIN
+  DELETE FROM g WHERE pk = 5;
+END $$;
+
+-- TEST: insert-on-conflict-do-update-global-table
 -- SQL:
 DO $$
 BEGIN
   INSERT INTO g VALUES (1, 0, 0) ON CONFLICT (pk) DO UPDATE SET a = a + 1;
 END $$;
--- ERROR:
-cannot modify global table g within transaction
+
+-- TEST: insert-on-conflict-do-update-global-table-check
+-- SQL:
+SELECT * FROM g WHERE pk = 1;
+-- EXPECTED:
+1, 2, 1
+
+-- TEST: insert-on-conflict-do-update-global-table-restore
+-- SQL:
+DO $$
+BEGIN
+  UPDATE g SET a = 1 WHERE pk = 1;
+END $$;
 
 -- TEST: insert-different-pks-same-bucket
 -- SQL:
@@ -3083,7 +3118,7 @@ DO $$ BEGIN IF pico_instance_uuid() <> '' THEN UPDATE t SET b = a WHERE a = 1; E
 -- ERROR:
 volatile function is not allowed in filter clause not implemented
 
--- TEST: if-body-rejects-global-update
+-- TEST: if-body-global-update
 -- SQL:
 DO $$
 BEGIN
@@ -3091,8 +3126,12 @@ BEGIN
     UPDATE g2 SET a = 99 WHERE pk = 1;
   END IF;
 END $$;
--- ERROR:
-cannot modify global table
+
+-- TEST: if-body-global-update-check
+-- SQL:
+SELECT a FROM g2 WHERE pk = 1;
+-- EXPECTED:
+99
 
 -- TEST: if-cross-bucket-rejected
 -- SQL:

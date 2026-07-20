@@ -357,13 +357,25 @@ where
                 unreachable!("plan.is_block() returned true, but top is {block:?}")
             };
 
-            let buckets = self.calculate_block_buckets(&block)?;
+            let is_global_txn = self.exec_plan.get_ir_plan().block_has_global_dml(&block)?;
+            let buckets = if is_global_txn {
+                Buckets::Any
+            } else {
+                self.calculate_block_buckets(&block)?
+            };
             self.enforce_forward_option(&buckets)?;
 
             if !self.write_metadata {
                 self.exec_plan.skip_result_metadata();
             }
-            return dispatch_block(self.coordinator, &self.exec_plan, block, &buckets, port);
+            return dispatch_block(
+                self.coordinator,
+                &self.exec_plan,
+                block,
+                &buckets,
+                is_global_txn,
+                port,
+            );
         }
 
         if let Relational::Insert(Insert {

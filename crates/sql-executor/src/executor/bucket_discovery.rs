@@ -184,6 +184,11 @@ where
         let Relational::Insert(Insert { child, .. }) = plan.get_relation_node(query_id)? else {
             return Ok(None);
         };
+        // Global tables have no sharding key, so the INSERT resolves to
+        // `Buckets::Any` in the generic bucket discovery.
+        if plan.dml_node_table(query_id)?.is_global() {
+            return Ok(None);
+        }
         let Relational::Values(Values { rows, .. }) = plan.get_relation_node(*child)? else {
             return Ok(None);
         };

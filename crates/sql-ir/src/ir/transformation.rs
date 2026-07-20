@@ -31,7 +31,8 @@ use crate::errors::{Entity, SbroadError};
 use crate::ir::aliases::AliasGenerator;
 use crate::ir::node::block::{BlockOwned, MutBlock};
 use crate::ir::node::{
-    AnonymousBlock, BlockEntriesMut, BoolExpr, Insert, Join, Motion, NodeId, Selection, Values,
+    AnonymousBlock, BlockEntries, BlockEntriesMut, BoolExpr, Insert, Join, Motion, NodeId,
+    Selection, Values,
 };
 use crate::ir::operator::Bool;
 use crate::ir::options::Options;
@@ -599,13 +600,25 @@ impl Plan {
                     return Ok(());
                 };
                 let motion = plan.get_relation_node(*motion_id)?;
-                if !matches!(
+                let is_local = matches!(
                     motion,
                     Relational::Motion(Motion {
                         policy: MotionPolicy::Local,
                         ..
                     })
-                ) {
+                );
+                // Global-table UPDATE/DELETE gets MotionPolicy::Full for the
+                // cluster-wide CAS path, but in a block the statement executes
+                // against the local replica of the global table, so the motion
+                // can be dropped just like a local one.
+                let is_global_full = matches!(
+                    motion,
+                    Relational::Motion(Motion {
+                        policy: MotionPolicy::Full,
+                        ..
+                    })
+                ) && plan.dml_node_table(top_id)?.is_global();
+                if !is_local && !is_global_full {
                     return Ok(());
                 }
 
@@ -623,10 +636,10 @@ impl Plan {
 
         // Eliminate the motion under an INSERT in a transaction.
         //
-        // Expected shape: Insert -> Motion(Segment | LocalSegment) -> Values.
-        // Each value row cell at a sharding-key position must be a Constant or Parameter
-        // (parameters become constants after binding). Other cells may hold arbitrary
-        // expressions — they will be evaluated by the storage's local SQL.
+        // Expected shape: Insert -> Motion(Segment | LocalSegment | Full) -> Values.
+        // For a sharded insert each value row cell at a sharding-key position must be a
+        // Constant or Parameter (parameters become constants after binding). Other cells
+        // may hold arbitrary expressions — they will be evaluated by the storage's local SQL.
         //
         // If it is not possible to remove the motion, this function keeps it.
         // Then `validate_block_statement` reports the motion.
@@ -636,6 +649,25 @@ impl Plan {
         // only change in place, so `bind_block_insert_buckets` overwrites each
         // cell with the bucket of its row.
         fn eliminate_insert_motion(plan: &mut Plan, insert_id: NodeId) -> Result<(), SbroadError> {
+            // Global insert (Full motion): no sharding key to constrain, just
+            // drop the motion above the Values.
+            if plan.dml_node_table(insert_id)?.is_global() {
+                let motion_id = plan.dml_child_id(insert_id)?;
+                if !matches!(plan.get_relation_node(motion_id)?, Relational::Motion(_)) {
+                    return Ok(());
+                }
+                let values_id = plan.get_rel_child(motion_id, 0)?;
+                if !matches!(plan.get_relation_node(values_id)?, Relational::Values(_)) {
+                    return Ok(());
+                }
+                if let MutRelational::Insert(Insert { child, .. }) =
+                    plan.get_mut_relation_node(insert_id)?
+                {
+                    *child = values_id;
+                }
+                return Ok(());
+            }
+
             let Some((key, values_id)) = plan.insert_values_under_motion(insert_id)? else {
                 return Ok(());
             };
@@ -779,8 +811,8 @@ impl Plan {
         if !matches!(self.get_relation_node(insert_id)?, Relational::Insert(_)) {
             return Ok(None);
         }
-        // An INSERT into a global table gets MotionPolicy::Full. Picodata does
-        // not support this INSERT in blocks.
+        // An INSERT into a global table gets MotionPolicy::Full and has no
+        // sharding key: `eliminate_insert_motion` handles it separately.
         if self.dml_node_table(insert_id)?.is_global() {
             return Ok(None);
         }
@@ -854,5 +886,23 @@ impl Plan {
             .relational()
             .any(|(_, rel)| matches!(rel, Relational::Motion(_)));
         Ok(has_motions)
+    }
+
+    /// Whether `top_id` is a DML statement on a global table.
+    pub(crate) fn is_global_dml_statement(&self, top_id: NodeId) -> Result<bool, SbroadError> {
+        if !self.get_relation_node(top_id)?.is_dml() {
+            return Ok(false);
+        }
+        Ok(self.dml_node_table(top_id)?.is_global())
+    }
+
+    /// Whether any statement of the block is a DML on a global table.
+    pub fn block_has_global_dml(&self, block: &AnonymousBlock) -> Result<bool, SbroadError> {
+        for entry in BlockEntries::new(&block.statements) {
+            if entry.with(|query_id| self.is_global_dml_statement(*query_id))? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 }

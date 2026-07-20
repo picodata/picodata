@@ -1722,11 +1722,7 @@ impl Plan {
     /// # Errors
     /// - top node doesn't exist in the plan or is invalid.
     pub fn is_dml_on_global_table(&self) -> Result<bool, SbroadError> {
-        let top_id = self.get_top()?;
-        if !self.get_relation_node(top_id)?.is_dml() {
-            return Ok(false);
-        }
-        Ok(self.dml_node_table(top_id)?.is_global())
+        self.is_global_dml_statement(self.get_top()?)
     }
 
     /// Replace the parser default timeout with the system default

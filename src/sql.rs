@@ -116,6 +116,7 @@ pub mod dispatch;
 pub mod execute;
 pub mod explain;
 pub mod functions;
+pub mod global_txn;
 pub mod lock;
 pub mod lua;
 pub mod port;
@@ -3414,11 +3415,22 @@ fn do_dml_on_global_tbl(
     override_deadline: Option<Instant>,
     governor_op_id: Option<u64>,
 ) -> traft::Result<ConsumerResult> {
-    let mut backoff = SimpleBackoffManager::new(
-        "global DML retry",
-        Duration::from_millis(100),
-        Duration::from_secs(30),
-    );
+    let res = retry_global_cas("global DML", None, || {
+        do_dml_on_global_tbl_no_retry(&mut query, override_deadline, governor_op_id)
+    })?;
+    metrics::record_sql_global_dml_query_total();
+    Ok(res)
+}
+
+/// Calls `attempt` again with a backoff while it fails with a retriable CAS
+/// error. Stops at `deadline`, if it is set.
+pub(crate) fn retry_global_cas<T>(
+    what: &'static str,
+    deadline: Option<Instant>,
+    mut attempt: impl FnMut() -> traft::Result<T>,
+) -> traft::Result<T> {
+    let mut backoff =
+        SimpleBackoffManager::new(what, Duration::from_millis(100), Duration::from_secs(30));
     // Without randomization the `test_global_dml_contention_load`
     // integration test runs ~5 times slower, because the parallel
     // workers encounter conflicts at about the same time and thefore
@@ -3429,31 +3441,22 @@ fn do_dml_on_global_tbl(
     // Golden ratio, because multiplying by 2 makes it grow too fast for this case
     backoff.multiplier_coefficient = std::f64::consts::GOLDEN_RATIO;
     loop {
-        let res = do_dml_on_global_tbl_no_retry(&mut query, override_deadline, governor_op_id);
-        let res = match res {
-            Ok(v) => v,
-            Err(e) => {
-                if e.is_retriable() {
-                    metrics::record_sql_global_dml_query_retries_total();
-
-                    backoff.handle_failure();
-                    let timeout = backoff.timeout();
-
-                    tlog!(
-                        Warning,
-                        "global DML failed: {e}, retrying in {timeout:.02?}..."
-                    );
-                    tarantool::fiber::sleep(timeout);
-
-                    continue;
-                }
-                return Err(e);
-            }
+        let e = match attempt() {
+            Ok(res) => return Ok(res),
+            Err(e) if e.is_retriable() => e,
+            Err(e) => return Err(e),
         };
+        metrics::record_sql_global_dml_query_retries_total();
 
-        metrics::record_sql_global_dml_query_total();
-
-        return Ok(res);
+        backoff.handle_failure();
+        let timeout = backoff.timeout();
+        if deadline.is_some_and(|d| Instant::now_fiber().saturating_add(timeout) > d) {
+            return Err(Error::other(format!(
+                "{what} timed out after a retriable error: {e}"
+            )));
+        }
+        tlog!(Warning, "{what} failed: {e}, retrying in {timeout:.02?}...");
+        tarantool::fiber::sleep(timeout);
     }
 }
 

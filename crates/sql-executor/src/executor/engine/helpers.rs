@@ -1048,13 +1048,15 @@ pub fn generate_pattern_with_params_for_block(
         // Parse filter.
         filter.extend(nodes.cloned().cloned());
 
-        let plan_id = filter.first().expect("filter cannot be empty");
-        let SyntaxData::PlanId(selection_id) = plan_id else {
-            panic!("expected PlanId, got {:?}", plan_id);
-        };
+        // An unfiltered UPDATE has no Selection node, so the filter is empty.
+        if let Some(plan_id) = filter.first() {
+            let SyntaxData::PlanId(selection_id) = plan_id else {
+                panic!("expected PlanId, got {:?}", plan_id);
+            };
 
-        let selection = plan.get_relation_node(*selection_id);
-        debug_assert!(matches!(selection, Ok(Relational::Selection(_))));
+            let selection = plan.get_relation_node(*selection_id);
+            debug_assert!(matches!(selection, Ok(Relational::Selection(_))));
+        }
 
         Ok(Select {
             projection,
@@ -1279,6 +1281,7 @@ pub fn dispatch_block<'p>(
     plan: &ExecutionPlan,
     block: AnonymousBlock,
     buckets: &Buckets,
+    is_global_txn: bool,
     port: &mut impl Port<'p>,
 ) -> Result<(), SbroadError> {
     let tier = {
@@ -1355,6 +1358,7 @@ pub fn dispatch_block<'p>(
         exec_block,
         buckets,
         &request_id,
+        is_global_txn,
         port,
     )
 }
