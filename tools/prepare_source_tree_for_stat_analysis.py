@@ -98,7 +98,7 @@ DEAD_LIST = [
     "http/test/",
     "monitoring/README.md",
     "crates/picodata-plugin/README.md",
-    "poetry.lock",
+    "uv.lock",
     "crates/sql-executor/src/backend/sql/ir/tests/",
     "crates/sql-executor/src/executor/tests/",
     "crates/sql-frontend/src/frontend/sql/ir/tests/",
