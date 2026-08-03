@@ -183,3 +183,16 @@ END $$;
 SELECT sum(b), count(*) FROM gu;
 -- EXPECTED:
 2, 2
+
+-- TEST: global-block-unfiltered-delete
+-- SQL:
+DO $$
+BEGIN
+  DELETE FROM gu;
+END $$;
+
+-- TEST: global-block-unfiltered-delete-check
+-- SQL:
+SELECT count(*) FROM gu;
+-- EXPECTED:
+0
