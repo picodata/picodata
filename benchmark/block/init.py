@@ -16,6 +16,9 @@ from tqdm import tqdm
 NACCOUNTS = 100000
 CHECKING_BALANCE = 1000000
 SAVINGS_BALANCE = 0
+# Rows in the global `wallet` table (gb1/gq1). Small and fixed (not scaled by
+# S) so the cross-user transfer concentrates into CAS conflict/retry.
+NGLOBAL = 1000
 
 
 def parse_args():
@@ -75,6 +78,12 @@ def main():
     conn.execute("CREATE TABLE ledger (id int PRIMARY KEY, user_id int, amount int);")
     conn.execute("CREATE TABLE counter (id int PRIMARY KEY, value int);")
     conn.execute("INSERT INTO counter VALUES (1, 0);")
+
+    # wallet: global table for the cross-user transfer (gb1/gq1). Funded like
+    # checking so the funds guard always fires; the transfer conserves money.
+    conn.execute("DROP TABLE IF EXISTS wallet;")
+    conn.execute("CREATE TABLE wallet (user_id int PRIMARY KEY, balance int) DISTRIBUTED GLOBALLY;")
+    populate(conn, "wallet", CHECKING_BALANCE, NGLOBAL)
 
     print("Initialization complete!")
 
