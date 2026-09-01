@@ -39,6 +39,7 @@ nav:
       - overview/licensing.md
       - overview/versioning.md
   - Основные понятия:
+      - basics/data_model.md
       - basics/table_types.md
       - basics/sync_replication.md
   - Установка и первые шаги:
