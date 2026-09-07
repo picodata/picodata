@@ -126,6 +126,13 @@ pub const CATALOG_UPGRADE_LIST: &'static [(
             ("exec_script", InternalScript::InsertWalModeIntoPicoDbConfig.as_str()),
         ]
     ),
+    (
+        "26.2.2",
+        &[
+            // introduced in 26.2.1 with no migration https://git.picodata.io/core/picodata/-/work_items/3175
+            ("proc_name", "proc_replication_promote"),
+        ]
+    )
 ];
 
 tarantool::define_str_enum! {
