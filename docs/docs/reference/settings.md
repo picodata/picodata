@@ -12,79 +12,32 @@ hide:
 Справочник разделен на две части:
 
 - [настройки запуска Picodata](#picodata_start_settings) (параметры инстанса и кластера), управляемые через файл конфигурации и параметры CLI
-- [настройки СУБД](#sql_settings), управляемые через SQL-запросы
+- [настройки СУБД и локальные параметры](#sql_settings), управляемые через SQL-запросы
 
 <style>
-.md-typeset .admonition.abstract {
-    border-color: #9e9e9e;
-}
-
-.md-typeset .abstract > .admonition-title {
-    background-color: #9e9e9e1a;
-}
-
-.md-typeset .abstract > .admonition-title::before {
-    background-color: #9e9e9e;
-}
-
-.link {
-    color:rgb(0, 0, 0) !important;
+.md-typeset table.sortable a.link {
+    color: #000;
     text-decoration: none;
 }
 
-.sortable table  {
-
-}
-
-td {
-    align-content: center;
-    padding: 0.75em 0.5em !important;
+table.sortable td,
+table.legend td {
+    vertical-align: middle;
+    padding: 0.75em 0.5em;
     line-height: 1.3;
 }
 
-td.td3 {
-    white-space: nowrap;
-}
-
-td.td3 ul {
-    list-style-type: none;
-}
-
-.td3 ul,
-.td3 ul > li {
-    margin-left: 0 !important;
-    word-break: break-all !important;
-}
-
-.tr-header td {
-    font-size: 1.25em;
-}
-
-.tr-header > td > span {
-    font-family: revert;
-}
-
-.tr-header > td.td3 {
-    font-size: revert;
-}
-
-.center {
-    text-align: center !important;
-    width: auto;
-}
-
-.heading {
-    text-align: center !important;
+table.sortable th.heading {
+    text-align: center;
 }
 
 .legend-id {
     line-height: 2.5em;
     margin-left: 0.5em;
-    width: 87em;
 }
 
 .legend-dash {
-    margin: 0.5em; markdown="span"
+    margin: 0 0.5em;
 }
 
 .instance,
@@ -100,10 +53,6 @@ td.td3 ul {
     background-color: #d9ead3;
 }
 
-.absent {
-    background-color: #f4cccc;
-}
-
 .cluster {
     background-color: #fff2cc;
 }
@@ -116,72 +65,89 @@ td.td3 ul {
     background-color: #6acc78;
 }
 
-.fill-width {
-    width: 1000px;
-}
-
-.basic table {
-    width: 100% !important;
-    white-space: nowrap;
-    table-layout: fixed !important;
-    display: table;
-    overflow: auto;
-    overflow-x: hidden !important;
-    font-size: .64rem;
-    max-width: 100%;
-    touch-action: auto;
-}
-
-.basic th, td {
-    overflow-x: hidden !important;
-    word-break: break-word;
-
-}
-
 /* Sortable tables */
 table.sortable thead {
-    background-color:#eee;
-    color:#666666;
-    cursor: default;
-    margin:0;
-    margin-bottom:.5em;
-    padding:0 .8rem;
+    background-color: #eee;
+    color: #666;
     white-space: nowrap;
-    table-layout: fixed !important;
-    overflow: auto;
-    font-size: .64rem;
-    overflow: auto !important;
-    overflow-x: visible !important;
 }
 
 table.sortable {
-    border-width: 0.1em !important;
-    border-style: solid;
     width: 87em;
+}
+
+table.sortable th,
+table.sortable td {
+    font-size: .64rem;
+}
+
+table.sortable th {
+    vertical-align: middle;
+}
+
+table.sortable td {
+    overflow-wrap: anywhere;
+}
+
+table.sortable th + th,
+table.sortable td + td {
+    border-left: 1px solid #ccc;
+}
+
+table.sortable tbody td {
+    border-top: 1px solid #ccc;
 }
 
 table.sortable tbody tr:nth-child(2n) td {
-    font-size: .64rem;
-    background-color:var(--md-typeset-table-color--light);
+    background-color: var(--md-typeset-table-color--light);
 }
 
 table.sortable tbody tr:nth-child(2n+1) td {
-    font-size: .64rem;
-    background-color:var(--md-default-bg-color);
+    background-color: var(--md-default-bg-color);
 }
 
-.container{
-  display: block;
-  overflow-x: auto;
+.settings-table-scroll {
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    border: 1px solid #9e9e9e;
+    border-radius: 10px;
+    overflow-x: auto;
 }
 
 table.legend {
-    border-collapse:separate;
-    border:solid #9e9e9e 1px;
-    border-radius:10px;
-    width: 87em;
+    border-collapse: separate;
+    border: 1px solid #9e9e9e;
+    border-radius: 10px;
+    width: 100%;
 }
 
+.settings-copy {
+    cursor: copy;
+    font: inherit;
+    color: inherit;
+    text-align: inherit;
+    white-space: inherit;
+}
+
+.settings-copy:hover,
+.settings-copy:focus-visible {
+    outline: 1px dashed var(--md-accent-fg-color);
+    outline-offset: 2px;
+}
+
+.settings-copy-status {
+    position: fixed;
+    bottom: 1rem;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 10;
+    padding: 0.5rem 1rem;
+    border-radius: 0.2rem;
+    color: var(--md-default-bg-color);
+    background: var(--md-default-fg-color);
+    font-size: 0.7rem;
+}
 </style>
 
 ## Настройки запуска Picodata {: #picodata_start_settings }
@@ -193,16 +159,16 @@ table.legend {
     <span class="cluster legend-id">cluster-name</span><span class="legend-dash">—</span>настройка применима ко всему кластеру<br>
 </td></tr></table>
 <br>
-<div markdown="span" class="container">
+<div markdown="span" class="settings-table-scroll" role="region" aria-label="Настройки запуска Picodata" tabindex="0">
 <table markdown="span" class="sortable">
     <thead>
         <tr>
             <th class="heading" style="width:15%"><button>Название</button></th>
-            <th class="heading" style="width:20%"><button>Описание</button></th>
-            <th class="heading" style="width:5%"><button>Значение <br> по умолчанию</button></th>
-            <th class="heading" style="width:20%"><button>CLI</button></th>
+            <th class="heading" style="width:15%"><button>Описание</button></th>
+            <th class="heading" style="width:10%"><button>Значение <br> по умолчанию</button></th>
+            <th class="heading" style="width:25%"><button>CLI</button></th>
             <th class="heading"><button>Файл конфигурации</button></th>
-            <th class="heading" style="width:20%"><button>Переменная</button></th>
+            <th class="heading" style="width:20%" data-copy-column><button>Переменная</button></th>
         </tr>
     </thead>
     <tbody>
@@ -220,26 +186,18 @@ table.legend {
         <tr>
             <td><span class="instance">admin-sock</span></td>
             <td>Путь к unix-сокету для подключения к консоли администратора</td>
-            <td>admin.sock в рабочей директории инстанса</td>
+            <td>admin.sock в рабочей директории инстанса</td>
             <td>[picodata run --admin-sock](cli.md#run_admin_sock)</td>
             <td>[instance.admin_socket](config.md#instance_admin_socket)</td>
             <td>PICODATA_ADMIN_SOCK</td>
         </tr>
         <tr>
             <td><span class="instance">audit</span></td>
-            <td>Конфигурация журнала аудита</td>
+            <td>Конфигурация журнала аудита</td>
             <td>null</td>
             <td>[picodata run --audit](cli.md#run_audit)</td>
             <td>[instance.audit](config.md#instance_audit)</td>
             <td>PICODATA_AUDIT_LOG</td>
-        </tr>
-        <tr>
-            <td><span class="instance">auth-type</span></td>
-            <td>Метод аутентификации</td>
-            <td>md5</td>
-            <td>[picodata expel --auth-type](cli.md#expel_auth_type)</td>
-            <td></td>
-            <td></td>
         </tr>
         <tr>
             <td><span class="instance">boot_timeout</span></td>
@@ -275,7 +233,7 @@ table.legend {
         </tr>
         <tr>
             <td><span class="cluster">config</span></td>
-            <td>Путь к файлу конфигурации в формате YAML</td>
+            <td>Путь к файлу конфигурации в формате YAML</td>
             <td>null</td>
             <td>[picodata run --config](cli.md#run_config)</td>
             <td></td>
@@ -499,7 +457,7 @@ table.legend {
         </tr>
         <tr>
             <td><span class="instance">memtx-memory</span></td>
-            <td>Объем оперативной памяти в байтах, используемый движком хранения memtx</td>
+            <td>Объем оперативной памяти в байтах, используемый движком хранения memtx</td>
             <td>67108864</td>
             <td>[picodata run --memtx-memory](cli.md#run_memtx_memory)</td>
             <td>[instance.memtx.memory](config.md#instance_memtx_memory)</td>
@@ -507,7 +465,7 @@ table.legend {
         </tr>
         <tr>
             <td><span class="instance">memtx-system-memory</span></td>
-            <td>Объем оперативной памяти в байтах, используемый движком хранения memtx для системных таблиц</td>
+            <td>Объем оперативной памяти в байтах, используемый движком хранения memtx для системных таблиц</td>
             <td>268435456</td>
             <td>[picodata run --memtx-memory](cli.md#run_memtx_memory)</td>
             <td>[instance.memtx.system_memory](config.md#instance_memtx_system_memory)</td>
@@ -515,7 +473,7 @@ table.legend {
         </tr>
         <tr>
             <td><span class="instance">memtx.max_tuple_size</span></td>
-            <td>Максимальный размер кортежа в байтах для движка хранения memtx</td>
+            <td>Максимальный размер кортежа в байтах для движка хранения memtx</td>
             <td>1048576</td>
             <td>[picodata run -c instance.memtx.max_tuple_size=2M](cli.md#run_config_parameter)</td>
             <td>[instance.memtx.max_tuple_size](config.md#instance_memtx_max_tuple_size)</td>
@@ -561,7 +519,7 @@ table.legend {
         </tr>
         <tr>
             <td><span class="instance">pgproto.listen</span></td>
-            <td>Адрес сервера для подключения по протоколу PostgreSQL</td>
+            <td>Адрес сервера для подключения по протоколу PostgreSQL</td>
             <td>127.0.0.1:4327</td>
             <td>[picodata run --pg-listen](cli.md#run_pg_listen)</td>
             <td>[instance.pgproto.listen](config.md#instance_pgproto_listen)</td>
@@ -624,7 +582,7 @@ table.legend {
         </tr>
         <tr>
             <td><span class="instance">service-password-file</span></td>
-            <td>Путь к текстовому файлу с паролем для системного пользователя pico_service</td>
+            <td>Путь к текстовому файлу с паролем для системного пользователя pico_service</td>
             <td>null</td>
             <td>
             [picodata plugin configure --service-password-file](cli.md#plugin_configure_service_password_file)<br>
@@ -635,7 +593,7 @@ table.legend {
         </tr>
         <tr>
             <td><span class="instance">script</span></td>
-            <td>Путь к файлу Lua-скрипта, который будет выполнен после присоединения инстанса к кластеру</td>
+            <td>Путь к файлу Lua-скрипта, который будет выполнен после присоединения инстанса к кластеру</td>
             <td>null</td>
             <td>[picodata run --script](cli.md#run_script)</td>
             <td></td>
@@ -651,7 +609,7 @@ table.legend {
         </tr>
         <tr>
             <td><span class="cluster">shredding</span></td>
-            <td>Режим безопасного удаления рабочих файлов инстанса</td>
+            <td>Режим безопасного удаления рабочих файлов инстанса</td>
             <td>false</td>
             <td>[picodata run --shredding](cli.md#run_shredding)</td>
             <td>[cluster.shredding](config.md#cluster_shredding)</td>
@@ -659,7 +617,7 @@ table.legend {
         </tr>
         <tr>
             <td><span class="instance">tier</span></td>
-            <td>Имя тира, которому будет принадлежать инстанс</td>
+            <td>Имя тира, которому будет принадлежать инстанс</td>
             <td>default</td>
             <td>[picodata run --tier](cli.md#run_tier)</td>
             <td>[instance.tier](config.md#instance_tier)</td>
@@ -722,7 +680,7 @@ table.legend {
         </tr>
         <tr>
             <td><span class="instance">vinyl.bloom_fpr</span></td>
-            <td>Вероятность ложноположительного срабатывания фильтра Блума для движка хранения vinyl, измеряемая в долях единицы</td>
+            <td>Вероятность ложноположительного срабатывания фильтра Блума для движка хранения vinyl, измеряемая в долях единицы</td>
             <td>0.05</td>
             <td>[picodata run -c instance.vinyl.bloom_fpr=0.10](cli.md#run_config_parameter)</td>
             <td>[instance_vinyl_bloom_fpr](config.md#instance_vinyl_bloom_fpr)</td>
@@ -730,7 +688,7 @@ table.legend {
         </tr>
         <tr>
             <td><span class="instance">vinyl.cache</span></td>
-            <td>Размер кэша в байтах для движка хранения vinyl</td>
+            <td>Размер кеша в байтах для движка хранения vinyl</td>
             <td>134217728</td>
             <td>[picodata run -c instance.vinyl.cache=256M](cli.md#run_config_parameter)</td>
             <td>[instance_vinyl_cache](config.md#instance_vinyl_cache)</td>
@@ -738,7 +696,7 @@ table.legend {
         </tr>
         <tr>
             <td><span class="instance">vinyl.max_tuple_size</span></td>
-            <td>Максимальный размер кортежа в байтах для движка хранения vinyl</td>
+            <td>Максимальный размер кортежа в байтах для движка хранения vinyl</td>
             <td>1048576</td>
             <td>[picodata run -c instance.vinyl.max_tuple_size=2M](cli.md#run_config_parameter)</td>
             <td>[instance.vinyl.max_tuple_size](config.md#instance_vinyl_max_tuple_size)</td>
@@ -746,7 +704,7 @@ table.legend {
         </tr>
         <tr>
             <td><span class="instance">vinyl.memory</span></td>
-            <td>Максимальное количество оперативной памяти в байтах, которое использует движок хранения vinyl</td>
+            <td>Максимальное количество оперативной памяти в байтах, которое использует движок хранения vinyl</td>
             <td>134217728</td>
             <td>[picodata run -c instance.vinyl.memory=256M](cli.md#run_config_parameter)</td>
             <td>[instance.vinyl.memory](config.md#instance_vinyl_memory)</td>
@@ -754,7 +712,7 @@ table.legend {
         </tr>
         <tr>
             <td><span class="instance">vinyl.page_size</span></td>
-            <td>Размер страницы в байтах, используемой движком хранения vinyl для операций чтения и записи на диск</td>
+            <td>Размер страницы в байтах, используемой движком хранения vinyl для операций чтения и записи на диск</td>
             <td>8192</td>
             <td>[picodata run -c instance.vinyl.page_size=16M](cli.md#run_config_parameter)</td>
             <td>[instance.vinyl.page_size](config.md#instance_vinyl_page_size)</td>
@@ -762,7 +720,7 @@ table.legend {
         </tr>
         <tr>
             <td><span class="instance">vinyl.range_size</span></td>
-            <td>Максимальный размер LSM-поддерева по умолчанию в байтах для движка хранения vinyl</td>
+            <td>Максимальный размер LSM-поддерева по умолчанию в байтах для движка хранения vinyl</td>
             <td>1073741824</td>
             <td>[picodata run -c instance.vinyl.range_size=2G](cli.md#run_config_parameter)</td>
             <td>[instance.vinyl.range_size](config.md#instance_vinyl_range_size)</td>
@@ -770,7 +728,7 @@ table.legend {
         </tr>
         <tr>
             <td><span class="instance">vinyl.read_threads</span></td>
-            <td>Максимальное количество потоков чтения для движка хранения vinyl</td>
+            <td>Максимальное количество потоков чтения для движка хранения vinyl</td>
             <td>1</td>
             <td>[picodata run -c instance.vinyl.read_threads=2](cli.md#run_config_parameter)</td>
             <td>[instance.vinyl.read_threads](config.md#instance_vinyl_read_threads)</td>
@@ -778,7 +736,7 @@ table.legend {
         </tr>
         <tr>
             <td><span class="instance">vinyl.run_size_ratio</span></td>
-            <td>Соотношение между размерами разных уровней в LSM-дереве для движка хранения vinyl</td>
+            <td>Соотношение между размерами разных уровней в LSM-дереве для движка хранения vinyl</td>
             <td>3.5</td>
             <td>[picodata run -c instance.vinyl.run_size_ratio=7.0](cli.md#run_config_parameter)</td>
             <td>[instance.vinyl.run_size_ratio](config.md#instance_vinyl_run_size_ratio)</td>
@@ -786,7 +744,7 @@ table.legend {
         </tr>
         <tr>
             <td><span class="instance">vinyl.timeout</span></td>
-            <td>Максимальное время обработки запроса движком хранения vinyl в секундах</td>
+            <td>Максимальное время обработки запроса движком хранения vinyl в секундах</td>
             <td>60.0</td>
             <td>[picodata run -c instance.vinyl.timeout=120.0](cli.md#run_config_parameter)</td>
             <td>[instance.vinyl.timeout](config.md#instance_vinyl_timeout)</td>
@@ -794,7 +752,7 @@ table.legend {
         </tr>
         <tr>
             <td><span class="instance">vinyl.write_threads</span></td>
-            <td>Максимальное количество потоков записи для движка хранения vinyl</td>
+            <td>Максимальное количество потоков записи для движка хранения vinyl</td>
             <td>4</td>
             <td>[picodata run -c instance.vinyl.write_threads=8](cli.md#run_config_parameter)</td>
             <td>[instance.vinyl.write_threads](config.md#instance_vinyl_write_threads)</td>
@@ -812,7 +770,7 @@ table.legend {
 </table>
 </div>
 
-## Настройки СУБД {: #sql_settings }
+## Настройки СУБД и локальные параметры {: #sql_settings }
 
 ### Легенда {: #legend_db data-search-exclude }
 
@@ -822,14 +780,14 @@ table.legend {
 </td></tr></table>
 <br>
 
-<div markdown="span" class="container">
+<div markdown="span" class="settings-table-scroll" role="region" aria-label="Настройки СУБД и локальные параметры" tabindex="0">
 <table markdown="span" class="sortable">
     <thead>
         <tr>
             <th style="width:30%"><button>Название</button></th>
             <th style="width:30%"><button>Описание</button></th>
             <th style="width:10%"><button>Значение <br> по умолчанию</button></th>
-            <th style="width:10%"><button>Пример SQL-команды</button></th>
+            <th style="width:10%" data-copy-column><button>Пример SQL-команды</button></th>
         </tr>
     </thead>
     <tbody>
@@ -895,7 +853,7 @@ table.legend {
         </tr>
         <tr>
             <td><span class="sql-cluster">[governor_auto_offline_timeout](db_config.md#governor_auto_offline_timeout){.link}</span></td>
-            <td>Время в секундах, после которого инстанс, не отвечающий на запросы от raft-лидера, будет автоматически переведен в состояние Offline</td>
+            <td>Время в секундах, после которого инстанс, не отвечающий на запросы от raft-лидера, будет автоматически переведен в состояние Offline</td>
             <td>30.0</td>
             <td>
             ```sql
@@ -965,7 +923,7 @@ table.legend {
         </tr>
         <tr>
             <td><span class="sql-tier">[memtx_checkpoint_count](db_config.md#memtx_checkpoint_count){.link}</span></td>
-            <td>Максимальное количество снапшотов, хранящихся в директории `memtx_dir`</td>
+            <td>Максимальное количество снапшотов, хранящихся в директории `memtx_dir`</td>
             <td>1</td>
             <td>
             ```sql
@@ -975,7 +933,7 @@ table.legend {
         </tr>
         <tr>
             <td><span class="sql-tier">[memtx_checkpoint_interval](db_config.md#memtx_checkpoint_interval){.link}</span></td>
-            <td>Период активности службы создания снапшотов (checkpoint daemon) в секундах</td>
+            <td>Период активности службы создания снапшотов (checkpoint daemon) в секундах</td>
             <td>3600.0</td>
             <td>
             ```sql
@@ -1035,7 +993,7 @@ table.legend {
         </tr>
         <tr>
             <td><span class="sql-cluster">[raft_wal_count_max](db_config.md#raft_wal_count_max){.link}</span></td>
-            <td>Максимальное количество записей в raft-журнале, при превышении которого он будет автоматически компактизирован</td>
+            <td>Максимальное количество записей в raft-журнале, при превышении которого он будет автоматически компактизирован</td>
             <td>16384</td>
             <td>
             ```sql
@@ -1045,7 +1003,7 @@ table.legend {
         </tr>
         <tr>
             <td><span class="sql-cluster">[raft_wal_size_max](db_config.md#raft_wal_size_max){.link}</span></td>
-            <td>Максимальный размер raft-журнала в байтах, при превышении которого он будет автоматически компактизирован</td>
+            <td>Максимальный размер raft-журнала в байтах, при превышении которого он будет автоматически компактизирован</td>
             <td>67108864</td>
             <td>
             ```sql
@@ -1065,7 +1023,7 @@ table.legend {
         </tr>
         <tr>
             <td><span class="sql-cluster">[sql_storage_cache_count_max](db_config.md#sql_storage_cache_count_max){.link}</span></td>
-            <td>Максимальное количество prepared statement-ов для размещения в LRU-кэше на узлах хранения Vshard</td>
+            <td>Максимальное количество prepared statement-ов для размещения в LRU-кеше на узлах хранения Vshard</td>
             <td>50</td>
             <td>
             ```sql
@@ -1075,7 +1033,7 @@ table.legend {
         </tr>
         <tr>
             <td><span class="sql-cluster">[sql_storage_cache_size_max](db_config.md#sql_storage_cache_size_max){.link}</span></td>
-            <td>Динамический параметр Box API, регулирующий размер LRU-кэша в байтах</td>
+            <td>Динамический параметр Box API, регулирующий размер LRU-кеша в байтах</td>
             <td>5242880</td>
             <td>
             ```sql
@@ -1105,7 +1063,7 @@ table.legend {
         </tr>
         <tr>
             <td><span class="sql-cluster">[sql_vdbe_opcode_max](db_config.md#sql_vdbe_opcode_max){.link}</span></td>
-            <td>Максимальное количество команд при исполнении локального плана с помощью VDBE на узле кластера</td>
+            <td>Максимальное количество команд при исполнении локального плана с помощью VDBE на узле кластера</td>
             <td>45000</td>
             <td>
             ```sql
