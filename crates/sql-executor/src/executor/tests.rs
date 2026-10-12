@@ -339,7 +339,11 @@ WHERE "t3"."id" = 2 AND "t8"."identification_number" = 2"#;
 
     let mut query = ExecutingQuery::from_text_and_params(&coordinator, sql, vec![]).unwrap();
     let motion_id = query.get_motion_id(0, 0);
-    let mut virtual_table = virtual_table_23(Some("t8"));
+    // The filter `t8.identification_number = 2` runs before the motion.
+    let mut virtual_table = VirtualTable::new();
+    virtual_table.add_column(vcolumn_integer_user_non_null());
+    virtual_table.add_tuple(vec![Value::from(2)]);
+    virtual_table.set_alias("t8");
     if let MotionPolicy::Segment(key) =
         get_motion_policy(query.get_exec_plan().get_ir_plan(), motion_id)
     {
@@ -358,14 +362,13 @@ WHERE "t3"."id" = 2 AND "t8"."identification_number" = 2"#;
     };
     assert_eq!(1, filtered.len());
     let (sql, params, _, buckets) = filtered.get(0).unwrap();
-    assert_snapshot!(sql, @r#"SELECT "t3".*, "t8"."COL_1" as "identification_number" FROM (SELECT "test_space"."id", "test_space"."FIRST_NAME" FROM "test_space" WHERE "test_space"."sys_op" < $1::int and "test_space"."sysFrom" >= $2::int UNION ALL SELECT "test_space_hist"."id", "test_space_hist"."FIRST_NAME" FROM "test_space_hist" WHERE "test_space_hist"."sysFrom" <= $3::int) as "t3" INNER JOIN "_tmp_0_0136" as "t8" ON "t3"."id" = "t8"."COL_1" WHERE "t3"."id" = $4::int and "t8"."COL_1" = $5::int"#);
+    assert_snapshot!(sql, @r#"SELECT "t3".*, "t8"."COL_1" as "identification_number" FROM (SELECT "test_space"."id", "test_space"."FIRST_NAME" FROM "test_space" WHERE "test_space"."sys_op" < $1::int and "test_space"."sysFrom" >= $2::int UNION ALL SELECT "test_space_hist"."id", "test_space_hist"."FIRST_NAME" FROM "test_space_hist" WHERE "test_space_hist"."sysFrom" <= $3::int) as "t3" INNER JOIN "_tmp_0_0136" as "t8" ON "t3"."id" = $4::int"#);
     assert_eq!(
         params,
         &[
             Value::from(0),
             Value::from(0),
             Value::from(0),
-            Value::from(2),
             Value::from(2),
         ]
     );
@@ -440,8 +443,8 @@ fn join_linker3_test() {
     let mut virtual_table = VirtualTable::new();
     virtual_table.add_column(vcolumn_integer_user_non_null());
     virtual_table.add_column(vcolumn_integer_user_non_null());
+    // The filter `"id1" = 1` runs before the motion.
     virtual_table.add_tuple(vec![Value::from(1), Value::from(1)]);
-    virtual_table.add_tuple(vec![Value::from(2), Value::from(2)]);
     virtual_table.set_alias("t2");
 
     query
@@ -455,8 +458,8 @@ fn join_linker3_test() {
     let DispatchInfo::All(sql, params) = info.get(0).unwrap() else {
         panic!("Expected a single dispatch on all replicasets");
     };
-    assert_snapshot!(sql, @r#"SELECT "t2"."COL_1" as "id1" FROM (SELECT "test_space"."id" FROM "test_space") as "t1" INNER JOIN "_tmp_0_0136" as "t2" ON "t2"."COL_1" = $1::int"#);
-    assert_eq!(params, &[Value::from(1)]);
+    assert_snapshot!(sql, @r#"SELECT "t2"."COL_1" as "id1" FROM (SELECT "test_space"."id" FROM "test_space") as "t1" INNER JOIN "_tmp_0_0136" as "t2" ON $1::bool"#);
+    assert_eq!(params, &[Value::from(true)]);
 }
 
 #[test]
@@ -851,6 +854,8 @@ mod groupby_alias;
 mod like;
 mod not_eq;
 mod not_in;
+// Removed with `sql_predicate_propagation`: the tests of its off mode.
+mod propagation_off;
 mod single_bucket;
 mod table_function;
 mod temp_table_key;

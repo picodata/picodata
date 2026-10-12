@@ -1371,7 +1371,7 @@ fn unequal_constants_in_one_or_branch() {
 
 /// Check that the query's join condition is folded to `folded`, then discover
 /// its buckets on the same query.
-fn join_buckets(sql: &str, params: Vec<Value>, folded: &Value) -> Buckets {
+pub(crate) fn join_buckets(sql: &str, params: Vec<Value>, folded: &Value) -> Buckets {
     use crate::ir::node::expression::Expression;
     use crate::ir::node::relational::Relational;
     use crate::ir::node::{Constant, Join};
@@ -1390,45 +1390,6 @@ fn join_buckets(sql: &str, params: Vec<Value>, folded: &Value) -> Buckets {
     };
     assert_eq!(folded, value);
     query.bucket_discovery(top).unwrap()
-}
-
-/// Without enrichment, the condition folds in the join's `ON`; with it, an
-/// INNER join's parameter check moves above the join (see `enrich_markers`).
-#[cfg(not(feature = "enrich_restrictions"))]
-#[test]
-fn folded_join_condition() {
-    let inner = r#"SELECT a."id" FROM "test_space" AS a JOIN "test_space_hist" AS b ON "#;
-    let left = r#"SELECT a."id" FROM "test_space" AS a LEFT JOIN "test_space_hist" AS b ON "#;
-    let cases = [
-        ("false", vec![], Value::Boolean(false)),
-        (
-            r#"a."id" = b."id" AND $1 = 1"#,
-            vec![Value::from(2)],
-            Value::Boolean(false),
-        ),
-    ];
-    for (condition, params, folded) in cases {
-        let sql = format!("{inner}{condition}");
-        let buckets = join_buckets(&sql, params.clone(), &folded);
-        assert_eq!(Buckets::new_empty(), buckets, "{sql}");
-        // A LEFT JOIN keeps its left side whatever the condition.
-        let sql = format!("{left}{condition}");
-        let buckets = join_buckets(&sql, params, &folded);
-        assert_eq!(Buckets::All, buckets, "{sql}");
-    }
-}
-
-/// Without enrichment, ON NULL remains NULL for both join kinds.
-#[cfg(not(feature = "enrich_restrictions"))]
-#[test]
-fn null_join_condition() {
-    let sql = r#"SELECT a."id" FROM "test_space" AS a JOIN "test_space_hist" AS b ON null"#;
-    assert_eq!(
-        Buckets::new_empty(),
-        join_buckets(sql, vec![], &Value::Null)
-    );
-    let sql = r#"SELECT a."id" FROM "test_space" AS a LEFT JOIN "test_space_hist" AS b ON null"#;
-    assert_eq!(Buckets::All, join_buckets(sql, vec![], &Value::Null));
 }
 
 /// A column compared with a `NULL` parameter is never `TRUE`, so the query is
@@ -1457,7 +1418,6 @@ fn column_eq_null_param_in_row() {
 
 /// Pruning on the `false` markers and parameter gates `enrich_restrictions`
 /// derives.
-#[cfg(feature = "enrich_restrictions")]
 mod enrich_markers {
     use super::{discover, join_buckets, motion_input_buckets};
     use crate::ir::bucket::Buckets;
@@ -1602,7 +1562,6 @@ fn motion_input_buckets(sql: &str, params: Vec<Value>) -> Vec<Buckets> {
 
 /// [`motion_input_buckets`] of a query without parameters, optimized but
 /// never bound: nothing folds the plan after motions are added.
-#[cfg(feature = "enrich_restrictions")]
 fn unbound_motion_input_buckets(sql: &str) -> Vec<Buckets> {
     use crate::executor::engine::Router;
     use crate::utils::MutexLike;
@@ -1760,7 +1719,6 @@ mod param_checks_on_motion_inputs {
 
 /// Proven false checks prune eligible Motion inputs without parameter binding.
 /// A check is added only when the input query lacks a false host from its domain.
-#[cfg(feature = "enrich_restrictions")]
 mod false_on_motion_inputs {
     use super::{discover, motion_input_buckets, unbound_motion_input_buckets};
     use crate::ir::bucket::Buckets;
@@ -2966,7 +2924,6 @@ fn facts_witness_of_a_prepared_plan_routes_every_binding() {
 
 /// Conjuncts of a join that read only the operand a Motion sends move onto
 /// that Motion's input.
-#[cfg(feature = "enrich_restrictions")]
 mod operand_filters_on_motion_inputs {
     use super::motion_input_buckets;
     use crate::executor::engine::mock::RouterRuntimeMock;

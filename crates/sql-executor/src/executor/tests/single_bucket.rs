@@ -129,9 +129,10 @@ fn pinned_select_without_scan_without_buckets() {
     );
     assert_yaml_snapshot!(info, @r#"
     - Any:
-        - "SELECT (SELECT \"t5\".\"b\" FROM \"t5\" WHERE \"t5\".\"a\" = $1::int and \"t5\".\"a\" = $2::int) as \"col_1\""
+        - "SELECT (SELECT \"t5\".\"b\" FROM \"t5\" WHERE \"t5\".\"a\" = $1::int and $2::int = $3::int) as \"col_1\""
         - - Integer: 1
           - Integer: 2
+          - Integer: 1
     "#);
 }
 
@@ -202,4 +203,36 @@ fn colocated_subquery_with_empty_input() {
     query.dispatch(&mut port).unwrap();
     let names: Vec<_> = port.decode_metadata().into_iter().map(|c| c.name).collect();
     assert_eq!(names, ["a", "b"]);
+}
+
+pub(super) const LEFT_JOIN_PRESERVED_SIDE: &str = "SELECT count(*) FROM (\
+    SELECT lj1.a AS x, lj1.b AS z FROM t5 AS lj1 \
+    LEFT JOIN t3_2 AS lj2 ON lj1.b = lj2.a) AS s \
+    WHERE s.x = s.z AND s.z = 1";
+
+/// The equalities of the preserved side of a LEFT JOIN reach the query
+/// above a derived table: `s.x = s.z AND s.z = 1` pins `t5.a`, so one bucket
+/// is read and `t3_2`, sharded by `a` too, joins on that bucket without a
+/// Motion.
+#[test]
+fn left_join_preserved_side_pins_bucket() {
+    let sql = LEFT_JOIN_PRESERVED_SIDE;
+    let coordinator = RouterRuntimeMock::new();
+    let bucket = coordinator.determine_bucket_id(&[&Value::from(1)]).unwrap();
+    let mut query = ExecutingQuery::from_text_and_params(&coordinator, sql, vec![]).unwrap();
+    let slices = query.get_exec_plan().get_ir_plan().slices().slices();
+    assert!(slices.is_empty(), "no Motion expected: {slices:?}");
+    let mut port = PortMocked::new();
+    query.dispatch(&mut port).unwrap();
+    let info: Vec<DispatchInfo> = port.decode();
+    let [DispatchInfo::Filtered(sends)] = info.as_slice() else {
+        panic!(
+            "one stage on filtered buckets expected:\n{}",
+            sent_sql(&info)
+        );
+    };
+    let [(_, _, _, buckets)] = sends.as_slice() else {
+        panic!("one send expected:\n{}", sent_sql(&info));
+    };
+    assert_eq!(buckets, &[bucket], "{}", sent_sql(&info));
 }

@@ -93,7 +93,7 @@ fn select_with_contradicting_row_filters() {
     ──────────────────────────────────────────────────────────────────────
 
     projection (t1.a::text -> a, t1.b::int -> b)
-      selection ((ROW(t1.a::text, t1.b::int) = ROW('1'::text, 1::int) and ROW(t1.a::text, t1.b::int) = ROW('2'::text, 2::int)))
+      selection (false::bool)
         scan t1
 
     ──────────────────────────────────────────────────────────────────────
@@ -148,7 +148,7 @@ fn segment_motion_key_derived_by_transitivity() {
     on e = b
     group by a
 "#;
-    insta::assert_snapshot!(explain(sql), @"
+    insta::assert_snapshot!(explain(sql), @r"
     ──────────────────────────────────────────────────────────────────────
      # Logical plan                                                       
     ──────────────────────────────────────────────────────────────────────
@@ -191,13 +191,13 @@ fn join_with_full_motion() {
     (select a, b from t1 where (a, b) = ('20', 10))
     on e = b
 "#;
-    insta::assert_snapshot!(explain(sql), @"
+    insta::assert_snapshot!(explain(sql), @r"
     ──────────────────────────────────────────────────────────────────────
      # Logical plan                                                       
     ──────────────────────────────────────────────────────────────────────
 
     projection (unnamed_subquery_1.a::text -> a)
-      join on (unnamed_subquery.e::int = unnamed_subquery_1.b::int)
+      join on (true::bool)
         scan unnamed_subquery
           projection (t2.e::int -> e, t2.f::int -> f)
             selection (ROW(t2.e::int, t2.f::int) = ROW(10::int, 12::int))
@@ -234,15 +234,16 @@ fn contradictory_join_domain_is_empty() {
     ──────────────────────────────────────────────────────────────────────
 
     projection (l.e::int -> e)
-      join on (ROW(l.e::int, l.f::int) = ROW(r.e::int, r.f::int))
-        scan l
-          projection (t2.e::int -> e, t2.f::int -> f)
-            selection (ROW(t2.e::int, t2.f::int) = ROW(10::int, 10::int))
-              scan t2
-        scan r
-          projection (t2.e::int -> e, t2.f::int -> f)
-            selection (ROW(t2.e::int, t2.f::int) = ROW(20::int, 20::int))
-              scan t2
+      selection (false::bool)
+        join on (ROW(l.e::int, l.f::int) = ROW(r.e::int, r.f::int))
+          scan l
+            projection (t2.e::int -> e, t2.f::int -> f)
+              selection (ROW(t2.e::int, t2.f::int) = ROW(10::int, 10::int))
+                scan t2
+          scan r
+            projection (t2.e::int -> e, t2.f::int -> f)
+              selection (ROW(t2.e::int, t2.f::int) = ROW(20::int, 20::int))
+                scan t2
 
     ──────────────────────────────────────────────────────────────────────
      # Buckets                                                            
@@ -258,23 +259,25 @@ fn contradictory_join_domain_is_empty() {
     on e = b
     group by a
 "#;
-    insta::assert_snapshot!(explain(sql), @"
+    insta::assert_snapshot!(explain(sql), @r"
     ──────────────────────────────────────────────────────────────────────
      # Logical plan                                                       
     ──────────────────────────────────────────────────────────────────────
 
     projection (unnamed_subquery_1.a::text -> a, count(unnamed_subquery_1.b::int::int)::int -> col_1)
       group by (unnamed_subquery_1.a::text)
-        join on (unnamed_subquery.e::int = unnamed_subquery_1.b::int)
+        join on (false::bool)
           scan unnamed_subquery
             projection (t2.e::int -> e, t2.f::int -> f)
               selection (ROW(t2.e::int, t2.f::int) = ROW(10::int, 10::int))
                 scan t2
-          motion [policy: segment([ref(b), ref(b)]), program: [ReshardIfNeeded, TempTableKey(0, 1)]]
-            scan unnamed_subquery_1
-              projection (t1.a::text -> a, t1.b::int -> b)
-                selection (ROW(t1.a::text, t1.b::int) = ROW('20'::text, 20::int))
-                  scan t1
+          motion [policy: segment([ref(b), ref(b)]), program: ReshardIfNeeded]
+            projection (unnamed_subquery_1.a::text -> a, unnamed_subquery_1.b::int -> b)
+              selection (false::bool)
+                scan unnamed_subquery_1
+                  projection (t1.a::text -> a, t1.b::int -> b)
+                    selection (ROW(t1.a::text, t1.b::int) = ROW('20'::text, 20::int))
+                      scan t1
 
     ──────────────────────────────────────────────────────────────────────
      # Buckets                                                            
@@ -291,7 +294,7 @@ fn contradictory_join_domain_is_empty() {
 #[test]
 fn insert_select_uses_local_segment_motion() {
     let sql = r#"explain (logical, buckets) insert into t1 select a, b from t1"#;
-    insta::assert_snapshot!(explain(sql), @"
+    insta::assert_snapshot!(explain(sql), @r"
     ──────────────────────────────────────────────────────────────────────
      # Logical plan                                                       
     ──────────────────────────────────────────────────────────────────────
@@ -333,7 +336,7 @@ fn insert_into_global_table_uses_full_motion() {
 #[test]
 fn insert_select_into_global_table_uses_full_motion() {
     let sql = r#"explain (logical, buckets) insert into global_t select a, b from t1 where (a, b) = ('1', 1)"#;
-    insta::assert_snapshot!(explain(sql), @"
+    insta::assert_snapshot!(explain(sql), @r"
     ──────────────────────────────────────────────────────────────────────
      # Logical plan                                                       
     ──────────────────────────────────────────────────────────────────────
@@ -503,7 +506,7 @@ fn prepared_single_key_with_constant_drops_reduce_stage() {
     ──────────────────────────────────────────────────────────────────────
 
     projection (count(*)::int -> col_1)
-      selection ((t5.a::int = 1::int and t5.a::int = 1::int))
+      selection ((t5.a::int = 1::int and 1::int = 1::int))
         scan t5
 
     ──────────────────────────────────────────────────────────────────────
@@ -526,7 +529,7 @@ fn prepared_reused_parameters_drops_reduce_stage() {
     ──────────────────────────────────────────────────────────────────────
 
     projection (count(*)::int -> col_1)
-      selection ((t5.a::int = 1::int and t5.a::int = 1::int and t5.a::int = 1::int))
+      selection ((t5.a::int = 1::int and 1::int = 1::int))
         scan t5
 
     ──────────────────────────────────────────────────────────────────────

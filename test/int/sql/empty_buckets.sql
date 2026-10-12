@@ -42,13 +42,17 @@ SELECT 1 UNION ALL SELECT a FROM t WHERE a = 1 AND a = 2;
 
 -- TEST: constant-union-all-conflicting-sharding-key-with-segment-motion
 -- SQL:
-SELECT 1 UNION ALL SELECT a FROM t WHERE a = 1 AND a = 2 AND a IN (SELECT b FROM t2);
+SELECT 1 UNION ALL SELECT a FROM t WHERE a = ? AND a = ? AND a IN (SELECT b FROM t2);
+-- PARAMS:
+1, 2
 -- EXPECTED:
 1
 
 -- TEST: global-union-all-conflicting-sharding-key-with-segment-motion
 -- SQL:
-SELECT a FROM g UNION ALL SELECT a FROM t WHERE a = 1 AND a = 2 AND a IN (SELECT b FROM t2);
+SELECT a FROM g UNION ALL SELECT a FROM t WHERE a = ? AND a = ? AND a IN (SELECT b FROM t2);
+-- PARAMS:
+1, 2
 -- UNORDERED:
 7, 8
 
@@ -340,11 +344,11 @@ EXPLAIN (RAW, BUCKETS) SELECT * FROM g JOIN (SELECT * FROM t WHERE false) t ON t
 │ 1. Query (ROUTER) │
 ╰───────────────────╯
 ''
-SELECT * FROM "g" INNER JOIN ( SELECT "t"."a", "t"."b" FROM "t" WHERE false::bool ) as "t" ON "t"."a" = "t"."a"
+SELECT * FROM "g" INNER JOIN ( SELECT "t"."a", "t"."b" FROM "t" WHERE false::bool ) as "t" ON true::bool
 ''
 plan:
-    [0] SCAN TABLE t (~983040 rows)
-        [0] SCAN TABLE g (~1048576 rows)
+    [0] SCAN TABLE g (~1048576 rows)
+        [0] SCAN TABLE t (~1048576 rows)
 ''
 buckets = []
 ''

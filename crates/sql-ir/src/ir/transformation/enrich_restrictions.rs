@@ -1239,6 +1239,7 @@ impl Plan {
     /// - Reading an output column or a relational node fails.
     /// - A lowest member has no placement, or two sides do not share one.
     /// - Lowest members on one relation land through different placements.
+    #[allow(clippy::too_many_arguments)]
     fn plan_class_pairs(
         &self,
         class_id: ClassId,
@@ -1657,8 +1658,7 @@ impl Plan {
             if self
                 .get_relation_node(parent)?
                 .subqueries()
-                .iter()
-                .any(|&subquery| subquery == slot.rel_id)
+                .contains(&slot.rel_id)
             {
                 return Ok(None);
             }

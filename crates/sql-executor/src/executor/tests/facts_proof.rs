@@ -35,7 +35,7 @@ use crate::utils::MutexLike;
 use sql_frontend::frontend::sql::transform_into_plan;
 
 /// Queries checked as is and inside the wrappers of `wrap`.
-const BASES: [&str; 68] = [
+pub(super) const BASES: [&str; 68] = [
     // bucket_id and plain keys
     "SELECT id AS a FROM test_space WHERE bucket_id = 42",
     "SELECT id AS a FROM test_space WHERE bucket_id = 0 AND id = 1",
@@ -117,7 +117,7 @@ const BASES: [&str; 68] = [
     "SELECT a FROM t5 WHERE a = $1 LIMIT 1",
 ];
 
-fn wrap(base: &str) -> Vec<String> {
+pub(super) fn wrap(base: &str) -> Vec<String> {
     vec![
         base.to_string(),
         format!("SELECT count(*) FROM ({base}) q"),
@@ -127,14 +127,14 @@ fn wrap(base: &str) -> Vec<String> {
     ]
 }
 
-fn param_count(sql: &str) -> usize {
+pub(super) fn param_count(sql: &str) -> usize {
     (1..=9)
         .filter(|i| sql.contains(&format!("${i}")))
         .max()
         .unwrap_or(0)
 }
 
-fn bindings(n: usize) -> Vec<Vec<Value>> {
+pub(super) fn bindings(n: usize) -> Vec<Vec<Value>> {
     let values = [Value::Null, Value::from(1), Value::from(2)];
     let mut result = vec![vec![]];
     for _ in 0..n {
@@ -231,7 +231,7 @@ fn spread_vtable(columns: usize, spread: bool) -> VirtualTable {
 
 /// Route all stages of one bound plan; returns the verdict of each stage.
 /// Adds the number of single-node decisions checked to `checked`.
-fn route_binding(
+pub(super) fn route_binding(
     coordinator: &RouterRuntimeMock,
     plan: Plan,
     spread: bool,
@@ -353,10 +353,14 @@ fn route_binding(
     Ok(fields.join(" | "))
 }
 
-/// Properties I and II on every stage of `BASES`, for every binding
-/// of NULL, 1 and 2 and on empty and spread motion inputs.
 #[test]
 fn facts_proof_keeps_its_promise_on_every_stage() {
+    check_every_stage();
+}
+
+/// Properties I and II on every stage of `BASES`, for every binding
+/// of NULL, 1 and 2 and on empty and spread motion inputs.
+pub(super) fn check_every_stage() {
     let coordinator = RouterRuntimeMock::new();
     let mut checked = 0;
     let mut failures = Vec::new();
@@ -390,82 +394,10 @@ fn facts_proof_keeps_its_promise_on_every_stage() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// A lost witness is found where the tree walk alone does not narrow the
-/// route: `x.a = x.b` keeps the pin of `x.a` out of the walk's reach.
-/// Enrichment writes the pin into the filter, where the walk sees it.
-#[cfg(not(feature = "enrich_restrictions"))]
-#[test]
-fn lost_witness_fails_instead_of_running_wider() {
-    let sql = "SELECT x.a FROM t5 x JOIN t5 y ON x.a = y.a WHERE x.a = x.b AND x.b = 1";
-    let coordinator = RouterRuntimeMock::new();
-    let mut plan = {
-        let metadata = coordinator.metadata().lock();
-        let mut plan = transform_into_plan(sql, &[], &*metadata).unwrap();
-        plan.optimize_statement().unwrap();
-        plan
-    };
-    plan.bind_statement(vec![], Options::default()).unwrap();
-    let mut checked = 0;
-    route_binding(&coordinator, plan.clone(), true, &mut checked).unwrap();
-
-    assert!(!plan.facts_proof.routes.is_empty());
-    Rc::make_mut(&mut plan.facts_proof).routes.clear();
-    let error = route_binding(&coordinator, plan, true, &mut checked).unwrap_err();
-    assert!(
-        error.contains("proven single-node by the planner"),
-        "{error}"
-    );
-}
-
-/// The inputs of a node that AddMotions keeps on one bucket are checked
-/// together, not only each on its own: with the witness of one input
-/// distorted to the bucket of 2, each still reads one bucket, but not the
-/// same one. `b = 1 AND a = b` keeps the pin of `a` out of the walk's reach.
-/// EXCEPT is routed by its left input alone, so it is not checked so; a
-/// pinned SELECT without FROM has a check of its own. Enrichment writes the
-/// pin into the filter, where the walk sees it.
-#[cfg(not(feature = "enrich_restrictions"))]
-#[test]
-fn inputs_split_by_a_distorted_witness_fail() {
-    use crate::ir::bucket::facts_route::{FactsRoute, FactsRoutePart};
-
-    const PIN: &str = "SELECT a FROM t5 WHERE b = 1 AND a = b";
-    const COUNT: &str = "SELECT count(*) FROM t5 WHERE b = 1 AND a = b";
-    let queries = [
-        format!("{PIN} UNION {PIN}"),
-        format!("{COUNT} UNION ALL {COUNT}"),
-        format!("{PIN} UNION {PIN} UNION {PIN}"),
-    ];
-    let coordinator = RouterRuntimeMock::new();
-    for sql in &queries {
-        let mut plan = {
-            let metadata = coordinator.metadata().lock();
-            let mut plan = transform_into_plan(sql, &[], &*metadata).unwrap();
-            plan.optimize_statement().unwrap();
-            plan
-        };
-        plan.bind_statement(vec![], Options::default()).unwrap();
-        let mut checked = 0;
-        route_binding(&coordinator, plan.clone(), true, &mut checked).unwrap();
-
-        let proof = Rc::make_mut(&mut plan.facts_proof);
-        let host = *proof.routes.keys().next().unwrap();
-        proof.routes.insert(
-            host,
-            vec![FactsRoute::Key(vec![FactsRoutePart::Value(Value::from(2))])],
-        );
-        let error = route_binding(&coordinator, plan, true, &mut checked).unwrap_err();
-        assert!(
-            error.contains("proven single-node by the planner"),
-            "{sql}: {error}"
-        );
-    }
-}
-
 /// DML over the read shapes of `BASES`: the stage that reads the rows
 /// to write keeps properties I and II. INSERT VALUES has no facts and its
 /// Values motion is not materialized here, so it is left out.
-const DML: [&str; 30] = [
+pub(super) const DML: [&str; 30] = [
     "DELETE FROM t5 WHERE a = $1",
     "DELETE FROM t5 WHERE a = 1 AND b = 2",
     "DELETE FROM t5 WHERE (a = 1 AND b = 2) OR (a = 1 AND b = 3)",
@@ -500,6 +432,11 @@ const DML: [&str; 30] = [
 
 #[test]
 fn facts_proof_keeps_its_promise_on_dml() {
+    check_dml();
+}
+
+/// [`check_every_stage`] of `DML`.
+pub(super) fn check_dml() {
     let coordinator = RouterRuntimeMock::new();
     let mut checked = 0;
     let mut failures = Vec::new();

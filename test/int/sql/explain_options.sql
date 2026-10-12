@@ -2099,7 +2099,9 @@ buckets <= [1-3000]
 -- TEST: raw-buckets-select-with-dyn-filtered
 -- SQL:
 EXPLAIN (raw, fmt, buckets, logical)
-SELECT * FROM tt WHERE d = 1 AND d = 2 and d = (SELECT MIN(d) FROM tt);
+SELECT * FROM tt WHERE d = $1 AND d = $2 and d = (SELECT MIN(d) FROM tt);
+-- PARAMS:
+1, 2
 -- EXPECTED:
 ──────────────────────────────────────────────────────────────────────
  # Logical plan                                                       
@@ -2109,7 +2111,7 @@ projection (tt.d::int -> d)
   selection (
     (
       tt.d::int = 1::int
-      and tt.d::int = 2::int
+      and 2::int = 1::int
       and tt.d::int = ROW($0)
     )
   )
@@ -2158,18 +2160,18 @@ FROM
   "tt"
 WHERE
   "tt"."d" = 1::int
-  and "tt"."d" = 2::int
+  and 2::int = 1::int
   and "tt"."d" = (
     SELECT
       "COL_0"
     FROM
-      "_tmp_10861478095534191766_1136"
+      "_tmp_14881502961974191973_1136"
   )
 ''
 plan:
     [0] SEARCH TABLE tt USING PRIMARY KEY (d=?) (~1 row)
     [0] EXECUTE SCALAR SUBQUERY 1
-    [1] SCAN TABLE _tmp_10861478095534191766_1136 (~1048576 rows)
+    [1] SCAN TABLE _tmp_14881502961974191973_1136 (~1048576 rows)
 ''
 buckets <= [1-3000]
 ''
@@ -2189,7 +2191,7 @@ SELECT * FROM tt WHERE d = 1 AND d = 2;
 ──────────────────────────────────────────────────────────────────────
 ''
 projection (tt.d::int -> d)
-  selection ((tt.d::int = 1::int and tt.d::int = 2::int))
+  selection (false::bool)
     scan tt
 ''
 ──────────────────────────────────────────────────────────────────────
@@ -2200,10 +2202,10 @@ projection (tt.d::int -> d)
 │ 1. Query (ROUTER) │
 ╰───────────────────╯
 ''
-SELECT "tt"."d" FROM "tt" WHERE "tt"."d" = 1::int and "tt"."d" = 2::int
+SELECT "tt"."d" FROM "tt" WHERE false::bool
 ''
 plan:
-    [0] SEARCH TABLE tt USING PRIMARY KEY (d=?) (~1 row)
+    [0] SCAN TABLE tt (~1048576 rows)
 ''
 buckets = []
 ''

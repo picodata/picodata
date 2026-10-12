@@ -6,18 +6,14 @@ mod bool_in;
 mod cast_constants;
 mod constant_folding;
 mod dnf;
-#[cfg(feature = "enrich_restrictions")]
 mod enrich_restrictions;
 pub mod equality_facts;
 mod merge_tuples;
 mod not_push_down;
-#[cfg(feature = "enrich_restrictions")]
 mod placement;
-#[cfg(feature = "enrich_restrictions")]
 mod push_down_restrictions;
 pub mod redistribution;
 pub mod restriction;
-#[cfg(feature = "enrich_restrictions")]
 mod split_between;
 mod split_columns;
 
@@ -44,6 +40,7 @@ use crate::ir::transformation::redistribution::{MotionKey, MotionPolicy, Target}
 use crate::ir::transformation::restriction::{Restriction, Restrictions};
 use crate::ir::value::Value;
 use crate::ir::Plan;
+use std::cell::Cell;
 
 pub type ExprId = NodeId;
 type RelationId = NodeId;
@@ -287,6 +284,35 @@ impl Plan {
     }
 }
 
+thread_local! {
+    /// See [`set_predicate_propagation`]. picodata plans in the tx thread
+    /// only; a test sets it for its own thread.
+    static PREDICATE_PROPAGATION: Cell<bool> = const { Cell::new(true) };
+}
+
+/// Turn on or off the passes that derive conditions from the equalities of a
+/// query and move conditions down the plan, below joins and Motions: the
+/// `sql_predicate_propagation` parameter of picodata. Off, every condition
+/// stays where the query states it. A plan made before the change keeps its
+/// conditions: the caller drops the cached plans.
+pub fn set_predicate_propagation(on: bool) {
+    PREDICATE_PROPAGATION.set(on);
+}
+
+/// Run `f` with [`set_predicate_propagation`]`(on)`, then restore the value
+/// before it, also when `f` panics: a test of one mode leaves the next test
+/// of the thread in the default one.
+pub fn with_predicate_propagation<R>(on: bool, f: impl FnOnce() -> R) -> R {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            PREDICATE_PROPAGATION.set(self.0);
+        }
+    }
+    let _restore = Restore(PREDICATE_PROPAGATION.replace(on));
+    f()
+}
+
 /// State of one optimizer run that the plan does not keep: the equality facts
 /// and restrictions the passes exchange, and the names for the subqueries and
 /// motions the passes add. [`Plan::optimize_before`] creates and returns it,
@@ -301,29 +327,28 @@ pub struct PlanningState {
     pub aliases: AliasGenerator,
     /// The restriction owner `Selection` right over each join, indexed once
     /// per AddMotions run (it adds no owners).
-    #[cfg_attr(not(feature = "enrich_restrictions"), allow(dead_code))]
     pub(crate) where_over: AHashMap<NodeId, NodeId>,
     /// Where each filter and INNER `ON` stands in the order the local engine
     /// checks the conjuncts: built with the ranks, and a filter a pass adds
     /// joins it.
-    #[cfg(feature = "enrich_restrictions")]
     pub(in crate::ir::transformation) place_order: placement::PlaceOrder,
     /// Enrichment found nothing to derive and nothing for the push-down to
     /// move, see `Plan::restrictions_are_settled`.
-    #[cfg(feature = "enrich_restrictions")]
     pub(in crate::ir::transformation) settled: bool,
     /// Whether a `BETWEEN` the statement may split is in the arena, see
     /// `Plan::split_between_conjuncts_in_subtree`. A block tells it once for
     /// all its statements; unknown, each statement scans the arena itself.
-    #[cfg(feature = "enrich_restrictions")]
     pub(in crate::ir::transformation) betweens: Option<bool>,
     /// The `Selection`s whose filter enrichment or the push-down left a bare
     /// `true`, see `Plan::drop_emptied_filters`.
-    #[cfg(feature = "enrich_restrictions")]
     pub(in crate::ir::transformation) emptied: Vec<NodeId>,
+    /// [`set_predicate_propagation`] was off when the run started: no pass
+    /// derives, splits or moves a condition, and the facts do not pass a
+    /// LEFT JOIN. A statement is planned in one mode.
+    pub(in crate::ir::transformation) propagation_off: bool,
     /// Debug builds: what reaches each reference while the push-down moves
     /// conjuncts, see `Plan::debug_assert_references_owned`.
-    #[cfg(all(feature = "enrich_restrictions", debug_assertions))]
+    #[cfg(debug_assertions)]
     pub(in crate::ir::transformation) reference_holders:
         Option<push_down_restrictions::ReferenceHolders>,
 }
@@ -334,7 +359,6 @@ impl PlanningState {
     ///
     /// # Errors
     /// - `owner` has no restriction.
-    #[cfg_attr(not(feature = "enrich_restrictions"), allow(dead_code))]
     pub(crate) fn owner_restriction(&self, owner: NodeId) -> Result<&Restriction, SbroadError> {
         self.restrictions
             .as_ref()
@@ -359,13 +383,10 @@ pub enum Stage {
     CastConstants,
     FoldBooleanTree,
     SplitColumns,
-    #[cfg(feature = "enrich_restrictions")]
     SplitBetween,
     Restrictions,
     EqualityFacts,
-    #[cfg(feature = "enrich_restrictions")]
     EnrichRestrictions,
-    #[cfg(feature = "enrich_restrictions")]
     PushDownRestrictions,
     AddMotions,
     Dnf,
@@ -535,6 +556,8 @@ impl Plan {
         stop: Stage,
         state: &mut PlanningState,
     ) -> Result<(), SbroadError> {
+        state.propagation_off = !PREDICATE_PROPAGATION.get();
+        let propagate = !state.propagation_off;
         // Each `stage!` stops right before its pass if that pass is the stop
         // point. The order of these lines *is* the pipeline order.
         let plan = self;
@@ -559,11 +582,12 @@ impl Plan {
         stage!(Stage::SplitColumns, plan.split_columns_in_subtree(top_id)?);
         // The halves of a BETWEEN are conjuncts of their own for the passes
         // below, which move them apart.
-        #[cfg(feature = "enrich_restrictions")]
         {
             stage!(
                 Stage::SplitBetween,
-                plan.split_between_conjuncts_in_subtree(top_id, state)?
+                if propagate {
+                    plan.split_between_conjuncts_in_subtree(top_id, state)?;
+                }
             );
         }
         // Build per-node restrictions over the raw boolean tree (before DNF blow-up).
@@ -576,17 +600,20 @@ impl Plan {
             plan.analyze_equality_facts_in_subtree(top_id, state)?
         );
         // Derive what the equality classes imply back onto Plan
-        #[cfg(feature = "enrich_restrictions")]
         {
             stage!(
                 Stage::EnrichRestrictions,
-                plan.enrich_restrictions_from_facts(top_id, state)?
+                if propagate {
+                    plan.enrich_restrictions_from_facts(top_id, state)?;
+                }
             );
             // Move the conjuncts enrichment left in place to the deepest node
             // that can evaluate them.
             stage!(
                 Stage::PushDownRestrictions,
-                plan.push_down_restrictions(top_id, state)?
+                if propagate {
+                    plan.push_down_restrictions(top_id, state)?;
+                }
             );
         }
         // Motions go in before DNF and MergeTuples: the bucket proofs of
@@ -751,12 +778,10 @@ impl Plan {
         fn optimize_block_subtree(
             plan: &mut Plan,
             query: &mut NodeId,
-            #[cfg_attr(not(feature = "enrich_restrictions"), allow(unused_variables))]
             betweens: bool,
         ) -> Result<(), SbroadError> {
             plan.set_top(*query).expect("top node can't be missed");
             let mut state = PlanningState {
-                #[cfg(feature = "enrich_restrictions")]
                 betweens: Some(betweens),
                 ..PlanningState::default()
             };
@@ -777,10 +802,7 @@ impl Plan {
 
         // The arena holds every statement: one scan for all of them. No pass
         // adds a `BETWEEN` to a statement yet to plan.
-        #[cfg(feature = "enrich_restrictions")]
-        let betweens = self.may_split_between();
-        #[cfg(not(feature = "enrich_restrictions"))]
-        let betweens = false;
+        let betweens = PREDICATE_PROPAGATION.get() && self.may_split_between();
         for entry in BlockEntriesMut::new(&mut statements) {
             entry.with(|query| optimize_block_subtree(self, query, betweens))?;
         }

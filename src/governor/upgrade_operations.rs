@@ -204,6 +204,13 @@ pub const CATALOG_UPGRADE_LIST: &'static [(
             ("sql", PicoView::SQL_CREATE_NAME_INDEX),
         ],
     ),
+    (
+        "26.3.2",
+        &[
+            // Whether the planner derives and moves conditions.
+            ("sql", "ALTER SYSTEM RESET sql_predicate_propagation"),
+        ],
+    ),
 ];
 
 tarantool::define_str_enum! {

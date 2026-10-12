@@ -1513,7 +1513,6 @@ impl Plan {
         let mut children_with_motions = children;
         // Conjuncts moved onto Motion inputs, and each covered child's Motion.
         let mut taken: Vec<(NodeId, NodeId)> = Vec::new();
-        #[cfg(feature = "enrich_restrictions")]
         let mut replaced: Vec<(NodeId, NodeId)> = Vec::new();
         for child in children_with_motions.iter_mut() {
             let Some((policy, ref mut program)) = strategy.children_policy.get_mut(child) else {
@@ -1537,12 +1536,10 @@ impl Plan {
                 }
             }
             self.replace_target_in_relational(parent_id, *child, motion_id)?;
-            #[cfg(feature = "enrich_restrictions")]
             replaced.push((*child, motion_id));
             *child = motion_id;
         }
         self.set_relational_children(parent_id, children_with_motions);
-        #[cfg(feature = "enrich_restrictions")]
         if !taken.is_empty() {
             self.drop_taken_clauses(&taken, &replaced, state)?;
         }
@@ -3183,8 +3180,9 @@ impl Plan {
         let mut seen = AHashSet::with_capacity(nodes.len());
         nodes.retain(|id| seen.insert(*id));
         self.check_motion_inputs_analyzed(&nodes, state)?;
-        #[cfg(feature = "enrich_restrictions")]
-        self.index_where_over(state)?;
+        if !state.propagation_off {
+            self.index_where_over(state)?;
+        }
         let mut cte_ref_counts: AHashMap<CteChildId, usize> = AHashMap::with_capacity(CTE_CAPACITY);
         for id in &nodes {
             if let Relational::ScanCte(ScanCte { child, .. }) = self.get_relation_node(*id)? {

@@ -818,7 +818,6 @@ impl EqualityFacts {
     }
 
     /// The id of each class, in the order of [`EqualityFacts::classes`].
-    #[cfg_attr(not(feature = "enrich_restrictions"), allow(dead_code))]
     pub(super) fn class_ids(&self) -> impl Iterator<Item = ClassId> {
         (0..self.classes.len())
             .map(|index| ClassId(u32::try_from(index).expect("class index fits u32")))
@@ -864,7 +863,6 @@ impl EqualityFacts {
 
     /// Selections and INNER JOINs with individually unsatisfiable conditions.
     #[must_use]
-    #[cfg_attr(not(feature = "enrich_restrictions"), allow(dead_code))]
     pub(super) fn dead_rels(&self) -> &[NodeId] {
         &self.dead_rels
     }
@@ -877,7 +875,6 @@ impl EqualityFacts {
     }
 
     /// Forget the source equalities after their conditions were rewritten.
-    #[cfg(feature = "enrich_restrictions")]
     pub(super) fn clear_source_equalities(&mut self) {
         self.source_equalities = Box::default();
     }
@@ -886,7 +883,6 @@ impl EqualityFacts {
     /// Keep only AlwaysFalse checks when present, sorted and deduplicated by host.
     /// Otherwise, sort and deduplicate parameter checks by parameter.
     /// This normalizes redistribution metadata without changing tree predicates.
-    #[cfg(feature = "enrich_restrictions")]
     pub(super) fn set_domain_checks(&mut self, checks: Vec<(NodeId, DomainCheck)>) {
         let mut by_domain: AHashMap<DomainId, Vec<DomainCheck>> = AHashMap::new();
         for (node, check) in checks {
@@ -955,7 +951,6 @@ impl EqualityFacts {
     /// The subtree root these facts were analyzed for. Every
     /// [`EquivalenceClass::anchor`] lies within it.
     #[must_use]
-    #[cfg_attr(not(feature = "enrich_restrictions"), allow(dead_code))]
     pub(super) fn analyzed_top(&self) -> NodeId {
         self.analyzed_top
     }
@@ -966,7 +961,6 @@ impl EqualityFacts {
     /// pass-through subqueries, so an empty node empties every ancestor up to
     /// the root.
     #[must_use]
-    #[cfg_attr(not(feature = "enrich_restrictions"), allow(dead_code))]
     pub(super) fn same_domain(&self, a: NodeId, b: NodeId) -> bool {
         matches!(
             (self.domains.get(&a), self.domains.get(&b)),
@@ -977,7 +971,6 @@ impl EqualityFacts {
     /// The type of a bind value: the declared type of a query parameter, or
     /// unknown when the parameter never reached the analysis.
     #[must_use]
-    #[cfg_attr(not(feature = "enrich_restrictions"), allow(dead_code))]
     pub(super) fn param_type(&self, param: BindValue) -> DerivedType {
         match param {
             BindValue::CurrentUser => DerivedType::new(UnrestrictedType::String),
@@ -1013,7 +1006,6 @@ impl EqualityFacts {
     /// This preserves the equalities used by the motion pass to recognize
     /// co-located joins. Batching the updates rebuilds each affected class's
     /// members only once.
-    #[cfg(feature = "enrich_restrictions")]
     pub(super) fn register_passthroughs(
         &mut self,
         passthroughs: &[(NodeId, SmallVec<[NodeId; 3]>)],
@@ -1566,6 +1558,8 @@ pub struct EqualityAnalysis<'p> {
     plan: &'p Plan,
     /// The restrictions of the analyzed subtree, built by the pass before.
     restrictions: Option<&'p Restrictions>,
+    /// See [`Self::get_equality_facts`].
+    propagation: bool,
     builder: EqualityFactsBuilder,
     next_domain_id: DomainId,
     // IR is a DAG: shared bodies (subquery or CTE) must be analyzed only
@@ -1581,14 +1575,19 @@ pub struct EqualityAnalysis<'p> {
 }
 
 impl<'p> EqualityAnalysis<'p> {
+    /// `propagation`: the facts are for the passes that derive conditions
+    /// from them. They pass the preserved side of a LEFT JOIN and record the
+    /// source equalities enrichment replaces.
     pub fn get_equality_facts(
         plan: &'p Plan,
         top_id: NodeId,
         restrictions: Option<&'p Restrictions>,
+        propagation: bool,
     ) -> Result<EqualityFacts, SbroadError> {
         let mut analyzer = Self {
             plan,
             restrictions,
+            propagation,
             builder: EqualityFactsBuilder::new(plan.nodes.len()),
             next_domain_id: DomainId(0),
             visited_shared_bodies: AHashSet::with_hasher(equality_facts_hash_state()),
@@ -1934,10 +1933,7 @@ impl<'p> EqualityAnalysis<'p> {
                 left, right, kind, ..
             }) => match kind {
                 JoinKind::Inner => self.is_safe_subtree(*left)? && self.is_safe_subtree(*right)?,
-                #[cfg(feature = "enrich_restrictions")]
-                JoinKind::LeftOuter => self.is_safe_subtree(*left)?,
-                #[cfg(not(feature = "enrich_restrictions"))]
-                JoinKind::LeftOuter => false,
+                JoinKind::LeftOuter => self.propagation && self.is_safe_subtree(*left)?,
             },
             // LIMIT and ORDER BY sit above Projection/Selection in the plan and are
             // conservative false here: they do not distort row values, but we never
@@ -2017,12 +2013,11 @@ impl<'p> EqualityAnalysis<'p> {
         // The whole per-node filter is one AND-region: every clause is a
         // conjunct.
         let clauses: Conjuncts = restr.clauses().iter().map(|c| c.clause()).collect();
-        // Only enrichment replaces source equalities; when it is compiled in,
-        // record them straight into the builder's list, which the derivation
-        // does not read.
+        // With propagation, record the source equalities enrichment replaces
+        // straight into the builder's list, which the derivation does not read.
         let mut sources = std::mem::take(&mut self.builder.sources);
         let recorded = sources.len();
-        let record = cfg!(feature = "enrich_restrictions").then_some((rel_id, &mut sources));
+        let record = self.propagation.then_some((rel_id, &mut sources));
         let outcome = self.derive_conjuncts(&clauses, &[], domain, record);
         let Facts(partition) = outcome? else {
             // An unsatisfiable condition keeps every conjunct.
@@ -2708,9 +2703,13 @@ impl Plan {
         top_id: NodeId,
         state: &mut PlanningState,
     ) -> Result<&mut Self, SbroadError> {
-        state.facts =
-            EqualityAnalysis::get_equality_facts(self, top_id, state.restrictions.as_ref())
-                .map(Some)?;
+        state.facts = EqualityAnalysis::get_equality_facts(
+            self,
+            top_id,
+            state.restrictions.as_ref(),
+            !state.propagation_off,
+        )
+        .map(Some)?;
         Ok(self)
     }
 

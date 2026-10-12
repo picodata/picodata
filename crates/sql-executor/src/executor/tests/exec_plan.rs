@@ -2289,7 +2289,6 @@ fn single_rs_plan_is_shared_only_when_the_filter_keeps_all() {
 
 /// The Motion input SQL includes the folded check, and its consumer uses
 /// the original alias to read the virtual table.
-#[cfg(feature = "enrich_restrictions")]
 #[test]
 fn exec_plan_motion_input_with_a_param_check() {
     let sql = r#"SELECT t."id" FROM "test_space" AS t
@@ -2339,7 +2338,6 @@ fn exec_plan_motion_input_with_a_param_check() {
 
 /// The wrapper preserves duplicate column names with SELECT * and prunes
 /// buckets when the parameter check fails.
-#[cfg(feature = "enrich_restrictions")]
 #[test]
 fn exec_plan_motion_input_check_keeps_duplicate_names_apart() {
     let sql = r#"SELECT * FROM "test_space" AS t
@@ -2390,7 +2388,6 @@ fn exec_plan_motion_input_check_keeps_duplicate_names_apart() {
 /// The query of a Motion input in a domain proven empty: `false` without
 /// parameters, no buckets to read, and the virtual table keeps the
 /// Motion's schema for the query above.
-#[cfg(feature = "enrich_restrictions")]
 #[test]
 fn exec_plan_motion_input_of_an_empty_domain() {
     use crate::executor::engine::helpers::vtable_columns;
@@ -2449,7 +2446,6 @@ fn empty_result_writes_metadata_unless_skipped() {
 
 /// A join whose `ON` gives a conjunct to its Motion input renders the kept
 /// `OR` as the query states it, not as its DNF with merged tuples.
-#[cfg(feature = "enrich_restrictions")]
 #[test]
 fn exec_plan_motion_input_takes_a_conjunct_and_keeps_the_or() {
     use crate::executor::engine::helpers::vtable_columns;
@@ -2494,7 +2490,6 @@ fn exec_plan_motion_input_takes_a_conjunct_and_keeps_the_or() {
 /// A long `IN` taken by a Motion input and one kept in the rebuilt `ON`
 /// both render as `IN`: their `OR` expansions exceed the expression tree
 /// limit of the local engine.
-#[cfg(feature = "enrich_restrictions")]
 #[test]
 fn exec_plan_motion_input_keeps_long_in_lists() {
     use crate::executor::engine::helpers::vtable_columns;
@@ -2545,7 +2540,6 @@ fn exec_plan_motion_input_keeps_long_in_lists() {
 
 /// A value list goes below a Motion only alone: with another conjunct there,
 /// DNF would repeat that one in each of the list's branches.
-#[cfg(feature = "enrich_restrictions")]
 #[test]
 fn exec_plan_motion_input_takes_a_value_list_only_alone() {
     for clauses in [
@@ -2573,7 +2567,6 @@ fn exec_plan_motion_input_takes_a_value_list_only_alone() {
 /// Push-down keeps a value list out of a condition that already has one: DNF
 /// would multiply their branches past its limit, and the query would read
 /// every bucket.
-#[cfg(feature = "enrich_restrictions")]
 #[test]
 fn value_lists_keep_their_route_after_push_down() {
     let list = |n: i64| {

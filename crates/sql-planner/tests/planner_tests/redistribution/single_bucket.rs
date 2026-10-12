@@ -486,7 +486,7 @@ fn colocated_subquery_in_inner_on() {
          AND y.b IN (SELECT b FROM t3_2 WHERE a = 1)"
     ), @r"
     projection (x.a::int -> a)
-      join on ((x.a::int = y.a::int and x.a::int = 1::int and y.b::int in ROW($0)))
+      join on ((ROW(x.a::int, y.a::int) = ROW(1::int, 1::int) and y.b::int in ROW($0)))
         scan t5 -> x
         scan t5 -> y
     subquery $0:
@@ -500,7 +500,7 @@ fn colocated_subquery_in_inner_on() {
          AND y.b IN (SELECT b FROM t3_2 WHERE a = $1)"
     ), @r"
     projection (x.a::int -> a)
-      join on ((x.a::int = y.a::int and x.a::int = $1::int and y.b::int in ROW($0)))
+      join on ((ROW(x.a::int, y.a::int) = ROW($1::int, $1::int) and y.b::int in ROW($0)))
         scan t5 -> x
         scan t5 -> y
     subquery $0:
@@ -541,7 +541,7 @@ fn colocated_not_exists_that_may_read_nothing() {
     subquery $0:
       scan
         projection (1::int -> col_1)
-          selection ((t3_2.a::int = $1::int and t3_2.a::int = $2::int))
+          selection ((t3_2.a::int = $1::int and $2::int = $1::int))
             scan t3_2
     ");
 }
@@ -578,23 +578,7 @@ fn colocated_subquery_in_update_and_delete() {
           selection (t3_2.a::int = $1::int)
             scan t3_2
     ");
-    #[cfg(not(feature = "enrich_restrictions"))]
-    insta::assert_snapshot!(explain(
-        "DELETE FROM t5 WHERE a = $1 AND b IN (SELECT b FROM t3_2 WHERE a = $1)"
-    ), @r"
-    delete from t5
-      motion [policy: local, program: [PrimaryKey(0), ReshardIfNeeded]]
-        projection (t5.a::int -> pk_col_0)
-          selection ((t5.a::int = $1::int and t5.b::int in ROW($0)))
-            scan t5
-    subquery $0:
-      scan
-        projection (t3_2.b::int -> b)
-          selection (t3_2.a::int = $1::int)
-            scan t3_2
-    ");
     // Enrich re-emits the pin after the subquery; the motions are the same.
-    #[cfg(feature = "enrich_restrictions")]
     insta::assert_snapshot!(explain(
         "DELETE FROM t5 WHERE a = $1 AND b IN (SELECT b FROM t3_2 WHERE a = $1)"
     ), @r"
@@ -772,7 +756,7 @@ fn subquery_over_a_scalar_aggregate_keeps_motion() {
     projection (s.c::int -> c, ROW($0) -> col_1)
       scan s
         projection (count(*)::int -> c)
-          selection ((t5.a::int = $1::int and t5.a::int = $2::int))
+          selection ((t5.a::int = $1::int and $2::int = $1::int))
             scan t5
     subquery $0:
       motion [policy: full, program: ReshardIfNeeded]
@@ -965,24 +949,6 @@ fn colocated_subquery_next_to_windows_in_place() {
     ");
 }
 
-/// `a = NULL` reads no bucket, but a filter over a global table runs on any node.
-#[test]
-fn subquery_of_a_filter_over_a_global_table_keeps_motion() {
-    insta::assert_snapshot!(explain(
-        "SELECT * FROM global_t WHERE a = NULL AND b IN (SELECT b FROM t5 WHERE a = 1)"
-    ), @r"
-    projection (global_t.a::int -> a, global_t.b::int -> b)
-      selection ((global_t.a::int = NULL::unknown and global_t.b::int in ROW($0)))
-        scan global_t
-    subquery $0:
-      motion [policy: full, program: ReshardIfNeeded]
-        scan
-          projection (t5.b::int -> b)
-            selection (t5.a::int = 1::int)
-              scan t5
-    ");
-}
-
 #[test]
 fn pinned_select_without_scan() {
     insta::assert_snapshot!(explain("SELECT (SELECT count(*) FROM t5 WHERE a = 1) > 0"), @r"
@@ -1071,7 +1037,7 @@ fn pinned_select_without_scan_with_several_subqueries() {
     subquery $1:
       scan
         projection (t5.b::int -> b)
-          selection ((t5.a::int = 1::int and t5.a::int = 2::int))
+          selection (false::bool)
             scan t5
     ");
 }
@@ -1872,7 +1838,7 @@ fn except_over_a_scalar_aggregate_keeps_motion() {
     ), @r"
     except
       projection (count(*)::int -> col_1)
-        selection ((t5.a::int = $1::int and t5.a::int = $2::int))
+        selection ((t5.a::int = $1::int and $2::int = $1::int))
           scan t5
       motion [policy: full, program: ReshardIfNeeded]
         projection (t3_2.b::int -> b)

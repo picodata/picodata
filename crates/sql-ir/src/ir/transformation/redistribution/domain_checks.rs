@@ -35,30 +35,24 @@
 
 use crate::errors::{Entity, SbroadError};
 use crate::ir::aliases::AliasGenerator;
-#[cfg(feature = "enrich_restrictions")]
 use crate::ir::columns::RelColumn;
 use crate::ir::distribution::Distribution;
-#[cfg(feature = "enrich_restrictions")]
 use crate::ir::node::relational::MutRelational;
 use crate::ir::node::relational::Relational;
 use crate::ir::node::{CurrentUser, Delete, NodeId};
-#[cfg(feature = "enrich_restrictions")]
 use crate::ir::node::{Join, Selection};
 use crate::ir::operator::Bool;
-#[cfg(feature = "enrich_restrictions")]
 use crate::ir::operator::JoinKind;
 use crate::ir::transformation::equality_facts::{
     BindValue, DomainCheck, DomainCheckKind, Pin, Slot,
 };
 use crate::ir::transformation::redistribution::{MotionOpcode, MotionPolicy, Program};
-#[cfg(feature = "enrich_restrictions")]
 use crate::ir::transformation::restriction::RestrictInfo;
 use crate::ir::transformation::PlanningState;
 use crate::ir::tree::traversal::REL_CAPACITY;
 use crate::ir::types::DerivedType;
 use crate::ir::value::Value;
 use crate::ir::Plan;
-#[cfg(feature = "enrich_restrictions")]
 use ahash::AHashMap;
 use ahash::AHashSet;
 use smallvec::SmallVec;
@@ -66,7 +60,6 @@ use smol_str::format_smolstr;
 
 /// A conjunct to move onto a Motion input, with the input position of each
 /// column it reads. `take`: its owner drops it once the Motion is in place.
-#[cfg_attr(not(feature = "enrich_restrictions"), allow(dead_code))]
 pub(super) struct OperandClause {
     owner: NodeId,
     clause: NodeId,
@@ -197,6 +190,10 @@ impl Plan {
         let checks = self.motion_input_checks(input, policy, state)?;
         let clauses = self.motion_operand_clauses(parent, input, policy, state)?;
         let clauses = self.keep_operand_chains(clauses, checks.len())?;
+        debug_assert!(
+            !state.propagation_off || clauses.is_empty(),
+            "no conjuncts move without predicate propagation"
+        );
         if checks.is_empty() && clauses.is_empty() {
             return self.add_motion(input, policy, program, &mut state.aliases);
         }
@@ -220,7 +217,6 @@ impl Plan {
     ///
     /// # Errors
     /// - Reading a node or building the condition fails.
-    #[cfg(feature = "enrich_restrictions")]
     pub(crate) fn drop_taken_clauses(
         &mut self,
         taken: &[(NodeId, NodeId)],
@@ -324,7 +320,6 @@ impl Plan {
     ///
     /// # Errors
     /// - Reading a node or an output column fails.
-    #[cfg(feature = "enrich_restrictions")]
     fn motion_operand_clauses(
         &self,
         parent: NodeId,
@@ -332,7 +327,8 @@ impl Plan {
         policy: &MotionPolicy,
         state: &PlanningState,
     ) -> Result<Vec<OperandClause>, SbroadError> {
-        if !matches!(policy, MotionPolicy::Segment(_) | MotionPolicy::Full) {
+        if state.propagation_off || !matches!(policy, MotionPolicy::Segment(_) | MotionPolicy::Full)
+        {
             return Ok(Vec::new());
         }
         let Relational::Join(Join { kind, left, .. }) = self.get_relation_node(parent)? else {
@@ -429,7 +425,6 @@ impl Plan {
     ///
     /// # Errors
     /// - Reading a restriction owner fails.
-    #[cfg(feature = "enrich_restrictions")]
     pub(super) fn index_where_over(&self, state: &mut PlanningState) -> Result<(), SbroadError> {
         let mut where_over = AHashMap::new();
         if let Some(restrictions) = state.restrictions.as_ref() {
@@ -443,20 +438,6 @@ impl Plan {
         }
         state.where_over = where_over;
         Ok(())
-    }
-
-    /// Without restriction enrichment conditions stay where the query states
-    /// them, so a Motion input takes no conjuncts of its join.
-    #[cfg(not(feature = "enrich_restrictions"))]
-    #[allow(clippy::unnecessary_wraps)]
-    fn motion_operand_clauses(
-        &self,
-        _parent: NodeId,
-        _input: NodeId,
-        _policy: &MotionPolicy,
-        _state: &PlanningState,
-    ) -> Result<Vec<OperandClause>, SbroadError> {
-        Ok(Vec::new())
     }
 
     /// Return checks whose hosts are absent from the Motion input subtree,
@@ -595,9 +576,6 @@ impl Plan {
                 Some(filter) => self.concat_and(filter, check_id)?,
             });
         }
-        #[cfg(not(feature = "enrich_restrictions"))]
-        debug_assert!(clauses.is_empty(), "no conjuncts move without enrichment");
-        #[cfg(feature = "enrich_restrictions")]
         for operand_clause in clauses {
             let columns: AHashMap<Slot, Slot> = operand_clause
                 .columns
@@ -612,7 +590,6 @@ impl Plan {
         }
         let filter = filter.expect("checks or clauses are not empty");
         let sel = self.add_select(from, filter)?;
-        #[cfg(feature = "enrich_restrictions")]
         if !clauses.is_empty() {
             // The local SQL keeps the `IN` lists the copies were expanded from.
             let conjuncts = self.nodes.and_conjuncts(filter);

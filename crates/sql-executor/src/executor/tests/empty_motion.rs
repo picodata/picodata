@@ -55,14 +55,17 @@ fn empty_motion1_test() {
 
 #[test]
 fn empty_buckets_with_segment_motion_test() {
+    // Parameters keep the contradiction out of the planner: of literals it
+    // makes `false`, which drops the subquery with its segment motion.
     let sql = r#"
         SELECT 1
         UNION ALL
-        SELECT "a" FROM "t5" WHERE "a" = 1 AND "a" = 2 AND "a" IN (SELECT "b" FROM "t5")
+        SELECT "a" FROM "t5" WHERE "a" = $1 AND "a" = $2 AND "a" IN (SELECT "b" FROM "t5")
         "#;
 
     let coordinator = RouterRuntimeMock::new();
-    let mut query = ExecutingQuery::from_text_and_params(&coordinator, sql, vec![]).unwrap();
+    let params = vec![Value::from(1), Value::from(2)];
+    let mut query = ExecutingQuery::from_text_and_params(&coordinator, sql, params).unwrap();
 
     // The first slice also holds the `SerializeAsEmptyTable` motion of the
     // `SELECT 1` branch, so pick the segmented one explicitly.
@@ -95,10 +98,11 @@ fn empty_buckets_with_segment_motion_test() {
     let info = info.get(0).unwrap();
     assert_yaml_snapshot!(info, @r#"
     Any:
-      - "SELECT * FROM (SELECT $1::int as \"col_1\" ) WHERE $4 UNION ALL SELECT \"t5\".\"a\" FROM \"t5\" WHERE \"t5\".\"a\" = $2::int and \"t5\".\"a\" = $3::int and \"t5\".\"a\" in (SELECT \"COL_1\" FROM \"_tmp_0_0136\")"
+      - "SELECT * FROM (SELECT $1::int as \"col_1\" ) WHERE $5 UNION ALL SELECT \"t5\".\"a\" FROM \"t5\" WHERE \"t5\".\"a\" = $2::int and $3::int = $4::int and \"t5\".\"a\" in (SELECT \"COL_1\" FROM \"_tmp_0_0136\")"
       - - Integer: 1
         - Integer: 1
         - Integer: 2
+        - Integer: 1
         - Boolean: true
     "#);
 }

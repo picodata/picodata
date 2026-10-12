@@ -6,9 +6,8 @@ rows (bucket_id copied from the cluster), on populated and empty data.
 over iproto, then applies a list of DML cases to the cluster and the oracle
 and compares the rows; `test_facts_bucket_proof_over_pgproto` runs the read
 cases as prepared statements, with the parameter types of the client. They
-hold with and without the `enrich_restrictions` feature. A stage that routes
-a node proven single-node wider fails, so a broken proof fails the test as an
-error.
+hold with `sql_predicate_propagation` on and off. A stage that routes a node
+proven single-node wider fails, so a broken proof fails the test as an error.
 """
 
 import decimal
@@ -122,6 +121,14 @@ def deploy(cluster: Cluster):
     return i1
 
 
+def set_propagation(cluster: Cluster, on: bool):
+    """`sql_predicate_propagation` on every instance. Removed with the
+    parameter, with the tests of both of its values."""
+    i1 = cluster.instances[0]
+    i1.sql(f"ALTER SYSTEM SET sql_predicate_propagation = {str(on).lower()}")
+    cluster.raft_wait_index(i1.raft_get_index())
+
+
 def fill(i1, tables_rows):
     for table, rows in tables_rows.items():
         if not rows:
@@ -214,7 +221,7 @@ CASES = [
     ("SELECT count(*) FROM uuid_t WHERE a = $1", [(uuid.UUID(U1),), (uuid.UUID(U2),), (None,)]),
 ]
 # (sql, binding) whose result on the populated rows differs from the oracle
-# without the `enrich_restrictions` feature as well, as on master: the reason,
+# as on master: the reason,
 # and the rows the cluster returns, from the oracle and the bucket of
 # `test_space.id = 1`. Asserted: a fix or another wrong result fails the test.
 # Bindings are keyed by `repr`: `Decimal("1") == Decimal("1.0")` must not hide
@@ -271,9 +278,12 @@ def read_mismatches(run, db, user, bucket, populated):
     return mismatches
 
 
+@pytest.mark.parametrize("propagation", [True, False])
 @pytest.mark.parametrize("dataset", ["populated", "empty"])
-def test_facts_bucket_proof_matches_oracle(cluster_factory, dataset):
-    i1 = deploy(cluster_factory())
+def test_facts_bucket_proof_matches_oracle(cluster_factory, dataset, propagation):
+    cluster = cluster_factory()
+    i1 = deploy(cluster)
+    set_propagation(cluster, propagation)
     rows = DATA if dataset == "populated" else {t: [] for t in DATA}
     fill(i1, rows)
     user = i1.sql("SELECT current_user")[0][0]
@@ -300,11 +310,14 @@ def test_facts_bucket_proof_matches_oracle(cluster_factory, dataset):
     assert touched or not populated, "the DML cases changed no row"
 
 
-def test_facts_bucket_proof_over_pgproto(cluster_factory):
+@pytest.mark.parametrize("propagation", [True, False])
+def test_facts_bucket_proof_over_pgproto(cluster_factory, propagation):
     """The read cases as prepared statements of a pgproto client: the
     parameters have the types the client declares, not those of their
     values. Each binding runs twice, the second time prepared."""
-    i1 = deploy(cluster_factory())
+    cluster = cluster_factory()
+    i1 = deploy(cluster)
+    set_propagation(cluster, propagation)
     fill(i1, DATA)
     db = oracle(i1, DATA)
     bucket = i1.sql("SELECT bucket_id FROM test_space WHERE id = 1")[0][0]
@@ -374,3 +387,39 @@ def test_contradictory_inner_join_count_is_one_zero(cluster_factory):
     assert not any("motion" in line for line in i1.sql("EXPLAIN " + sql))
     for instance in cluster.instances:
         assert instance.sql(sql) == [[0]], (instance.name, sql)
+
+
+def test_left_join_preserved_side_routes(cluster_factory):
+    """The facts of the preserved side of a LEFT JOIN reach the query above
+    the derived table: `s.x = s.z AND s.z = 1` pins `lj1.a`, so one bucket is
+    read and `lj2`, sharded by `a` too, joins there without a Motion. With
+    `sql_predicate_propagation` off the facts stop at the LEFT JOIN and the
+    Motion stays. Either way the unmatched row of `lj1` is kept, then counted
+    once for each match."""
+    cluster = cluster_factory()
+    i1 = deploy(cluster)
+    i1.sql("CREATE TABLE lj1 (a INT PRIMARY KEY, b INT) DISTRIBUTED BY (a)")
+    i1.sql("CREATE TABLE lj2 (a INT, id INT, PRIMARY KEY (a, id)) DISTRIBUTED BY (a)")
+    i1.sql("INSERT INTO lj1 VALUES (1, 1), (2, 1)")
+    i1.sql("INSERT INTO lj2 VALUES (2, 1)")
+    sql = (
+        "SELECT count(*) FROM ("
+        "SELECT lj1.a AS x, lj1.b AS z FROM lj1 LEFT JOIN lj2 ON lj1.b = lj2.a"
+        ") AS s WHERE s.x = s.z AND s.z = 1"
+    )
+    one = buckets_line(i1.sql("EXPLAIN SELECT * FROM lj1 WHERE a = 1"))
+
+    def check(count):
+        for propagation in (True, False):
+            set_propagation(cluster, propagation)
+            explain = i1.sql("EXPLAIN " + sql)
+            has_motion = any("motion" in line for line in explain)
+            assert has_motion != propagation, explain
+            if propagation:
+                assert buckets_line(explain) == one, explain
+            for instance in cluster.instances:
+                assert instance.sql(sql) == [[count]], (instance.name, propagation)
+
+    check(1)
+    i1.sql("INSERT INTO lj2 VALUES (1, 1), (1, 2)")
+    check(2)

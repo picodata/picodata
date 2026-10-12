@@ -1102,6 +1102,16 @@ table.legend {
             </td>
         </tr>
         <tr>
+            <td><span class="sql-cluster">[sql_predicate_propagation](db_config.md#sql_predicate_propagation){.link}</span></td>
+            <td>Признак распространения условий: вывода новых условий из равенств и переноса условий ближе к данным</td>
+            <td>true</td>
+            <td>
+            ```sql
+            ALTER SYSTEM SET sql_predicate_propagation = false;
+            ```
+            </td>
+        </tr>
+        <tr>
             <td><span class="sql-cluster">[sql_runtime_concurrency_max](db_config.md#sql_runtime_concurrency_max){.link}</span></td>
             <td>Максимальное количество SQL-запросов, одновременно выполняющихся на одном инстансе</td>
             <td>50</td>

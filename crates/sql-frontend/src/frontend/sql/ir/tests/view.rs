@@ -121,13 +121,13 @@ fn unnamed_subquery_does_not_take_the_name_of_a_view() {
 #[test]
 fn nested_view_with_a_subquery() {
     let plan = optimized(r#"explain (logical) SELECT * FROM nested"#);
-    insta::assert_snapshot!(explain_logical(&plan).unwrap(), @"
+    insta::assert_snapshot!(explain_logical(&plan).unwrap(), @r"
     projection (nested.x::int -> x)
       scan nested
         projection (named.x::int -> x)
-          selection (named.y::int in ROW($0))
-            scan named
-              projection (t.a::int -> x, t.b::int -> y)
+          scan named
+            projection (t.a::int -> x, t.b::int -> y)
+              selection (t.b::int in ROW($0))
                 scan t
     subquery $0:
       motion [policy: full, program: ReshardIfNeeded]

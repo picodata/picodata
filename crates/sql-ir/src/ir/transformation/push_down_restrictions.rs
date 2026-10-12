@@ -90,6 +90,33 @@ type Landings = AHashMap<(NodeId, Columns), Option<(Placement, Columns)>>;
 /// The columns a walk carries, in the order of the component's slots.
 type Columns = SmallVec<[Slot; 2]>;
 
+/// Record where the walk of [`Plan::place_columns`] lands from each edge of
+/// `path`: the edges walked before the deepest place lead to it, the ones
+/// after it to none. Apart from the walk to keep its stack frame small.
+fn record_landings(
+    landings: &mut Landings,
+    path: SmallVec<[(NodeId, Columns); 8]>,
+    best: &Landing,
+    best_depth: usize,
+) {
+    let destination = best.as_ref().map(|(placement, remap)| {
+        (
+            *placement,
+            remap.iter().map(|&(_, at)| at).collect::<Columns>(),
+        )
+    });
+    for (index, key) in path.into_iter().enumerate() {
+        landings.insert(
+            key,
+            if index < best_depth {
+                destination.clone()
+            } else {
+                None
+            },
+        );
+    }
+}
+
 /// One planned move of a conjunct from its owner's condition.
 struct Move {
     owner: NodeId,
@@ -989,15 +1016,7 @@ impl Plan {
                     left, right, kind, ..
                 }) => {
                     let (left, right, inner) = (*left, *right, matches!(kind, JoinKind::Inner));
-                    let mut lowered = Remap::with_capacity(current.len());
-                    for &(original, slot) in &current {
-                        let Some(column) =
-                            self.column_source(RelColumn::new(slot.rel_id, slot.pos))?
-                        else {
-                            unreachable!("a join output column has an operand source");
-                        };
-                        lowered.push((original, Slot::new(column.rel_id, column.position)));
-                    }
+                    let lowered = self.lower_through_join(&current)?;
                     let on = |side: NodeId| lowered.iter().all(|(_, slot)| slot.rel_id == side);
                     let next = if on(left) {
                         left
@@ -1017,24 +1036,7 @@ impl Plan {
                 _ => break,
             }
         }
-        // The edges walked before the deepest place lead to it, the ones
-        // after it to none.
-        let destination = best.as_ref().map(|(placement, remap)| {
-            (
-                *placement,
-                remap.iter().map(|&(_, at)| at).collect::<Columns>(),
-            )
-        });
-        for (index, key) in path.into_iter().enumerate() {
-            landings.insert(
-                key,
-                if index < best_depth {
-                    destination.clone()
-                } else {
-                    None
-                },
-            );
-        }
+        record_landings(landings, path, &best, best_depth);
         // The owner's own `ON` filters no earlier than the owner: nothing
         // moves. A clause does move from the `WHERE` into the INNER `ON`
         // right under it, as PostgreSQL makes it a join clause: there it
@@ -1046,6 +1048,21 @@ impl Plan {
             }
         }
         Ok(best)
+    }
+
+    /// The columns of `current`, output by a join, at its operands.
+    ///
+    /// # Errors
+    /// - Reading a column's source fails.
+    fn lower_through_join(&self, current: &Remap) -> Result<Remap, SbroadError> {
+        let mut lowered = Remap::with_capacity(current.len());
+        for &(original, slot) in current {
+            let Some(column) = self.column_source(RelColumn::new(slot.rel_id, slot.pos))? else {
+                unreachable!("a join output column has an operand source");
+            };
+            lowered.push((original, Slot::new(column.rel_id, column.position)));
+        }
+        Ok(lowered)
     }
 
     /// `current` lowered from a node's output to its input `child`: each
