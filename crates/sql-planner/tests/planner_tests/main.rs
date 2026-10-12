@@ -11,6 +11,8 @@ mod block_pattern;
 mod distribution;
 mod ir_helpers;
 mod plugin;
+// Removed with `sql_predicate_propagation`: the tests of its off mode.
+mod propagation_off;
 mod redistribution;
 mod subtree_cloner;
 mod transformation;

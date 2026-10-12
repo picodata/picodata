@@ -311,10 +311,10 @@ SELECT * FROM t WHERE a = 1 and a = 2 UNION ALL SELECT * FROM g;
 │ 1. Query (ROUTER) │
 ╰───────────────────╯
 ''
-SELECT "t"."a", "t"."b" FROM "t" WHERE "t"."a" = 1::int and "t"."a" = 2::int UNION ALL SELECT * FROM ( SELECT * FROM "g" ) WHERE true
+SELECT "t"."a", "t"."b" FROM "t" WHERE false::bool UNION ALL SELECT * FROM ( SELECT * FROM "g" ) WHERE true
 ''
 plan:
-    [1] SEARCH TABLE t USING PRIMARY KEY (a=?) (~1 row)
+    [1] SCAN TABLE t (~1048576 rows)
     [2] SCAN TABLE g (~1048576 rows)
     [0] COMPOUND SUBQUERIES 1 AND 2 (UNION ALL)
 ''

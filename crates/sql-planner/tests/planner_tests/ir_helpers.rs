@@ -42,7 +42,7 @@ fn simple_join() {
     let plan = sql_to_optimized_ir(query, vec![]);
     let actual_arena = plan.formatted_arena().unwrap();
 
-    insta::assert_snapshot!(actual_arena, @"
+    insta::assert_snapshot!(actual_arena, @r"
     ---------------------------------------------
     [id: 096] relation: ScanRelation
     	Relation: test_space
@@ -179,7 +179,7 @@ fn simple_join_subtree() {
         .formatted_arena_subtree(inner_join_inner_child_id)
         .unwrap();
 
-    insta::assert_snapshot!(actual_arena_subtree, @"
+    insta::assert_snapshot!(actual_arena_subtree, @r"
     ---------------------------------------------
     [id: 396] relation: ScanRelation
     	Relation: hash_testing

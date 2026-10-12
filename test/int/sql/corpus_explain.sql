@@ -1281,8 +1281,8 @@ union
       (
         t0.cv::int = 3023424::int
         and t0.aw::int = 0::int
-        and t0.a::datetime = '2023-07-28 0:00:00.0 +00:00:00'::datetime
         and t0.cq::int = 22::int
+        and t0.a::datetime = '2023-07-28 0:00:00.0 +00:00:00'::datetime
       )
     )
       left join on (
@@ -1345,8 +1345,8 @@ FROM
 WHERE
   "t0"."cv" = 3023424::int
   and "t0"."aw" = 0::int
-  and "t0"."a" = '2023-07-28 0:00:00.0 +00:00:00'::datetime
   and "t0"."cq" = 22::int
+  and "t0"."a" = '2023-07-28 0:00:00.0 +00:00:00'::datetime
 UNION
 SELECT DISTINCT
   "t2"."ay" as "c0",
@@ -1951,13 +1951,7 @@ subquery $1:
     end -> c9,
     t5.d::decimal -> d
   )
-    selection (
-      (
-        t8.z::int = 7::int
-        and t3.aw::int = 0::int
-        and t3.cq::int = 22::int
-      )
-    )
+    selection (t8.z::int = 7::int)
       left join on (t8.cw::int = t6.cw::int)
         left join on (
           ROW(t6.ag::int, t6.cv::int) = ROW(t7.b::int, t7.cv::int)
@@ -1982,7 +1976,10 @@ subquery $1:
                 )
               )
                 join on (
-                  ROW(t2.au::int, t2.cv::int) = ROW(t3.ag::int, t3.cv::int)
+                  (
+                    ROW(t2.au::int, t2.cv::int) = ROW(t3.ag::int, t3.cv::int)
+                    and ROW(t3.cq::int, t3.aw::int) = ROW(22::int, 0::int)
+                  )
                 )
                   scan cte t2($0)
                   scan y -> t3 (indexed by ix_i)
@@ -2019,11 +2016,11 @@ subquery $2:
     selection (
       (
         t9.cv::int = 3023424::int
+        and t8.z::int = 7::int
         and coalesce(
           t9.cs::datetime::datetime,
           t9.a::datetime::datetime
         )::datetime = '2023-04-28 0:00:00.0 +00:00:00'::datetime
-        and t8.z::int = 7::int
         and coalesce(t3.aw::int::int, t9.bf::int::int)::int = 0::int
         and coalesce(t3.cq::int::int, t11.cq::int::int)::int = 22::int
       )
@@ -2196,6 +2193,8 @@ FROM
               ) as "t2"
               INNER JOIN "y" as "t3" INDEXED BY "ix_i" ON "t3"."ag" = "t2"."au"
               and "t3"."cv" = "t2"."cv"
+              and "t3"."aw" = 0::int
+              and "t3"."cq" = 22::int
               INNER JOIN "v" as "t4" INDEXED BY "ix_f" ON "t4"."b" = "t2"."ag"
               and "t4"."cv" = "t3"."cv"
               and "t4"."ai" < 0::int
@@ -2211,8 +2210,6 @@ FROM
               LEFT JOIN "f" as "t8" ON "t8"."cw" = "t6"."cw"
             WHERE
               "t8"."z" = 7::int
-              and "t3"."aw" = 0::int
-              and "t3"."cq" = 22::int
           ) as "cte1"
         UNION ALL
         SELECT
@@ -2252,8 +2249,8 @@ FROM
               LEFT JOIN "h" as "t11" ON "t9"."cu" = "t11"."cu"
             WHERE
               "t9"."cv" = 3023424::int
-              and coalesce ("t9"."cs"::datetime, "t9"."a"::datetime) = '2023-04-28 0:00:00.0 +00:00:00'::datetime
               and "t8"."z" = 7::int
+              and coalesce ("t9"."cs"::datetime, "t9"."a"::datetime) = '2023-04-28 0:00:00.0 +00:00:00'::datetime
               and coalesce ("t3"."aw"::int, "t9"."bf"::int) = 0::int
               and coalesce ("t3"."cq"::int, "t11"."cq"::int) = 22::int
           ) as "cte2"
@@ -2483,13 +2480,7 @@ subquery $1:
     t6.cu::int -> cu,
     t8.cx::text -> cx
   )
-    selection (
-      (
-        t7.z::int = 7::int
-        and t3.aw::int = 0::int
-        and t3.cq::int = 22::int
-      )
-    )
+    selection (t7.z::int = 7::int)
       left join on (
         ROW(t3.cv::int, t3.ay::text) = ROW(t8.cv::int, t8.ay::text)
       )
@@ -2502,7 +2493,7 @@ subquery $1:
           )
             join on (
               (
-                ROW(t4.cv::int, t4.ag::int) = ROW(t5.cv::int, t5.x::int)
+                ROW(t4.ag::int, t4.cv::int) = ROW(t5.x::int, t5.cv::int)
                 and t5.db::int is null
                 and t5.da::int is null
               )
@@ -2514,7 +2505,10 @@ subquery $1:
                 )
               )
                 join on (
-                  ROW(t2.au::int, t2.cv::int) = ROW(t3.ag::int, t3.cv::int)
+                  (
+                    ROW(t2.au::int, t2.cv::int) = ROW(t3.ag::int, t3.cv::int)
+                    and ROW(t3.cq::int, t3.aw::int) = ROW(22::int, 0::int)
+                  )
                 )
                   scan cte t2($0)
                   scan y -> t3 (indexed by ix_i)
@@ -2535,11 +2529,11 @@ subquery $2:
     selection (
       (
         t9.cv::int = 3023424::int
+        and t7.z::int = 7::int
         and coalesce(
           t9.cs::datetime::datetime,
           t9.a::datetime::datetime
         )::datetime = '2023-04-28 0:00:00.0 +00:00:00'::datetime
-        and t7.z::int = 7::int
         and coalesce(t3.aw::int::int, t9.bf::int::int)::int = 0::int
         and coalesce(t3.cq::int::int, t11.cq::int::int)::int = 22::int
       )
@@ -2621,13 +2615,15 @@ FROM
       ) as "t2"
       INNER JOIN "y" as "t3" INDEXED BY "ix_i" ON "t3"."ag" = "t2"."au"
       and "t3"."cv" = "t2"."cv"
+      and "t3"."aw" = 0::int
+      and "t3"."cq" = 22::int
       INNER JOIN "v" as "t4" INDEXED BY "ix_f" ON "t4"."b" = "t2"."ag"
       and "t4"."cv" = "t3"."cv"
       and "t4"."ai" < 0::int
       INNER JOIN "w" as "t5" INDEXED BY "ix_g" ON "t5"."x" = "t4"."ag"
+      and "t5"."cv" = "t4"."cv"
       and "t5"."db" is null
       and "t5"."da" is null
-      and "t5"."cv" = "t4"."cv"
       INNER JOIN "l" as "t6" INDEXED BY "ix_d" ON "t6"."ag" = "t5"."bs"
       and "t6"."cv" = "t5"."cv"
       and coalesce ("t6"."bb"::int, 0::int) <> 1::int
@@ -2636,8 +2632,6 @@ FROM
       and "t8"."ay" = "t3"."ay"
     WHERE
       "t7"."z" = 7::int
-      and "t3"."aw" = 0::int
-      and "t3"."cq" = 22::int
   ) as "cte1"
 UNION ALL
 SELECT
@@ -2663,8 +2657,8 @@ FROM
       and "t8"."ay" = "t3"."ay"
     WHERE
       "t9"."cv" = 3023424::int
-      and coalesce ("t9"."cs"::datetime, "t9"."a"::datetime) = '2023-04-28 0:00:00.0 +00:00:00'::datetime
       and "t7"."z" = 7::int
+      and coalesce ("t9"."cs"::datetime, "t9"."a"::datetime) = '2023-04-28 0:00:00.0 +00:00:00'::datetime
       and coalesce ("t3"."aw"::int, "t9"."bf"::int) = 0::int
       and coalesce ("t3"."cq"::int, "t11"."cq"::int) = 22::int
   ) as "cte2"
@@ -3301,12 +3295,14 @@ subquery $1:
     cte1.av::int -> cu,
     cte1.ag::int -> c9
   )
-    selection (cte1.af::int <> 0::int)
-      join on (
+    join on (
+      (
         ROW(cte0.c1::int, cte0.cv::int) = ROW(cte1.l::int, cte1.cv::int)
+        and cte1.af::int <> 0::int
       )
-        scan cte cte0($0)
-        scan p -> cte1
+    )
+      scan cte cte0($0)
+      scan p -> cte1
 subquery $2:
   projection (
     cte1.cv::int -> cv,
@@ -3341,13 +3337,13 @@ subquery $3:
     to_char(cte3.ch::datetime::datetime, '%Y-%m-%d'::text)::text -> ch
   )
     selection (
-      (
-        cte3.o::datetime = to_date('3000-01-01'::text, '%Y-%m-%d'::text)::datetime
-        and cte3.an::int = 0::int
-      )
+      cte3.o::datetime = to_date('3000-01-01'::text, '%Y-%m-%d'::text)::datetime
     )
       join on (
-        ROW(cte2.c10::int, cte2.cv::int) = ROW(cte3.k::int, cte3.cv::int)
+        (
+          ROW(cte2.c10::int, cte2.cv::int) = ROW(cte3.k::int, cte3.cv::int)
+          and cte3.an::int = 0::int
+        )
       )
         scan cte cte2($2)
         scan r -> cte3
@@ -3421,17 +3417,16 @@ FROM
               ) as "cte0"
               INNER JOIN "p" as "cte1" ON "cte0"."c1" = "cte1"."l"
               and "cte0"."cv" = "cte1"."cv"
-            WHERE
-              "cte1"."af" <> 0::int
+              and "cte1"."af" <> 0::int
           ) as "cte1"
           INNER JOIN "q" as "cte2" ON "cte1"."c9" = "cte2"."j"
           and "cte1"."cv" = "cte2"."cv"
       ) as "cte2"
       INNER JOIN "r" as "cte3" ON "cte2"."c10" = "cte3"."k"
       and "cte2"."cv" = "cte3"."cv"
+      and "cte3"."an" = 0::int
     WHERE
       "cte3"."o" = to_date ('3000-01-01'::text, '%Y-%m-%d'::text)
-      and "cte3"."an" = 0::int
   ) as "cte3"
 ''
 plan:
@@ -3762,10 +3757,6 @@ subquery $0:
         t0.cv::int = 3023424::int
         and t0.aw::int = 1::int
         and t0.w::datetime = '2024-02-28 0:00:00.0 +00:00:00'::datetime
-        and t1.z::int = 11::int
-        and t0.cr::int = 0::int
-        and t0.h::int is null
-        and t1.cj::int > 0::int
       )
     )
       left join on (t6.bi::text = t5.bi::text)
@@ -3793,7 +3784,14 @@ subquery $0:
                   and ROW(t0.cr::int, t2.al::int, t2.cv::int) = ROW(0::int, 0::int, 3023424::int)
                 )
               )
-                join on (t1.cw::int = t0.cw::int)
+                join on (
+                  (
+                    t0.cw::int = t1.cw::int
+                    and ROW(t0.cr::int, t1.z::int, t0.aw::int, t0.cv::int) = ROW(0::int, 11::int, 1::int, 3023424::int)
+                    and t0.h::int is null
+                    and t1.cj::int > 0::int
+                  )
+                )
                   scan m -> t0
                   scan f -> t1
                 scan w -> t2
@@ -3845,10 +3843,6 @@ subquery $1:
         t0.cv::int = 3023424::int
         and t0.aw::int = 1::int
         and t0.w::datetime = '2024-02-28 0:00:00.0 +00:00:00'::datetime
-        and t1.z::int = 11::int
-        and t0.cr::int = 0::int
-        and t0.h::int is null
-        and t1.cj::int < 0::int
       )
     )
       left join on (t6.bi::text = t5.bi::text)
@@ -3873,7 +3867,14 @@ subquery $1:
                 and ROW(t0.cr::int, t2.al::int, t2.cv::int) = ROW(0::int, 0::int, 3023424::int)
               )
             )
-              join on (t1.cw::int = t0.cw::int)
+              join on (
+                (
+                  t0.cw::int = t1.cw::int
+                  and ROW(t0.cr::int, t1.z::int, t0.aw::int, t0.cv::int) = ROW(0::int, 11::int, 1::int, 3023424::int)
+                  and t0.h::int is null
+                  and t1.cj::int < 0::int
+                )
+              )
                 scan m -> t0
                 scan f -> t1
               scan w -> t2
@@ -3921,10 +3922,6 @@ subquery $2:
         t0.cv::int = 3023424::int
         and t0.aw::int = 1::int
         and t0.w::datetime = '2024-02-28 0:00:00.0 +00:00:00'::datetime
-        and t1.z::int = 11::int
-        and t0.cr::int = 1::int
-        and t0.h::int is null
-        and t1.cj::int < 0::int
       )
     )
       left join on (t6.bi::text = t5.bi::text)
@@ -3940,7 +3937,14 @@ subquery $2:
               and ROW(t0.cr::int, t2.cv::int) = ROW(1::int, 3023424::int)
             )
           )
-            join on (t1.cw::int = t0.cw::int)
+            join on (
+              (
+                t0.cw::int = t1.cw::int
+                and ROW(t0.cr::int, t1.z::int, t0.aw::int, t0.cv::int) = ROW(1::int, 11::int, 1::int, 3023424::int)
+                and t0.h::int is null
+                and t1.cj::int < 0::int
+              )
+            )
               scan m -> t0
               scan f -> t1
             scan w -> t2
@@ -4001,6 +4005,12 @@ FROM
         FROM
           "m" as "t0"
           INNER JOIN "f" as "t1" ON "t1"."cw" = "t0"."cw"
+          and "t0"."cv" = 3023424::int
+          and "t0"."aw" = 1::int
+          and "t1"."z" = 11::int
+          and "t0"."cr" = 0::int
+          and "t0"."h" is null
+          and "t1"."cj" > 0::int
           LEFT JOIN "w" as "t2" ON "t2"."bs" = "t0"."ag"
           and "t2"."cv" = 3023424::int
           and "t2"."al" = 0::int
@@ -4021,10 +4031,6 @@ FROM
           "t0"."cv" = 3023424::int
           and "t0"."aw" = 1::int
           and "t0"."w" = '2024-02-28 0:00:00.0 +00:00:00'::datetime
-          and "t1"."z" = 11::int
-          and "t0"."cr" = 0::int
-          and "t0"."h" is null
-          and "t1"."cj" > 0::int
       ) as "cte0"
     UNION
     SELECT
@@ -4069,6 +4075,12 @@ FROM
         FROM
           "m" as "t0"
           INNER JOIN "f" as "t1" ON "t1"."cw" = "t0"."cw"
+          and "t0"."cv" = 3023424::int
+          and "t0"."aw" = 1::int
+          and "t1"."z" = 11::int
+          and "t0"."cr" = 0::int
+          and "t0"."h" is null
+          and "t1"."cj" < 0::int
           LEFT JOIN "w" as "t2" ON "t2"."bs" = "t0"."ag"
           and "t2"."cv" = 3023424::int
           and "t2"."al" = 0::int
@@ -4088,10 +4100,6 @@ FROM
           "t0"."cv" = 3023424::int
           and "t0"."aw" = 1::int
           and "t0"."w" = '2024-02-28 0:00:00.0 +00:00:00'::datetime
-          and "t1"."z" = 11::int
-          and "t0"."cr" = 0::int
-          and "t0"."h" is null
-          and "t1"."cj" < 0::int
       ) as "cte1"
   )
 WHERE
@@ -4139,6 +4147,12 @@ FROM
     FROM
       "m" as "t0"
       INNER JOIN "f" as "t1" ON "t1"."cw" = "t0"."cw"
+      and "t0"."cv" = 3023424::int
+      and "t0"."aw" = 1::int
+      and "t1"."z" = 11::int
+      and "t0"."cr" = 1::int
+      and "t0"."h" is null
+      and "t1"."cj" < 0::int
       LEFT JOIN "w" as "t2" ON "t2"."c" = "t0"."ag"
       and "t2"."cv" = 3023424::int
       and "t0"."cr" = 1::int
@@ -4151,17 +4165,13 @@ FROM
       "t0"."cv" = 3023424::int
       and "t0"."aw" = 1::int
       and "t0"."w" = '2024-02-28 0:00:00.0 +00:00:00'::datetime
-      and "t1"."z" = 11::int
-      and "t0"."cr" = 1::int
-      and "t0"."h" is null
-      and "t1"."cj" < 0::int
   ) as "cte2"
 ''
 plan:
     [3] SEARCH TABLE m AS t0 
          USING COVERING INDEX ix_ak 
          (cv=? AND aw=? AND w=?) 
-         (~7 rows)
+         (~6 rows)
         [3] SEARCH TABLE f AS t1 USING PRIMARY KEY (cw=?) (~1 row)
             [3] SEARCH TABLE w AS t2 
                  USING COVERING INDEX ix_bq 
@@ -4174,7 +4184,7 @@ plan:
     [4] SEARCH TABLE m AS t0 
          USING COVERING INDEX ix_ak 
          (cv=? AND aw=? AND w=?) 
-         (~7 rows)
+         (~6 rows)
         [4] SEARCH TABLE f AS t1 USING PRIMARY KEY (cw=?) (~1 row)
             [4] SEARCH TABLE w AS t2 
                  USING COVERING INDEX ix_bq 
@@ -4188,7 +4198,7 @@ plan:
     [5] SEARCH TABLE m AS t0 
          USING COVERING INDEX ix_ak 
          (cv=? AND aw=? AND w=?) 
-         (~7 rows)
+         (~6 rows)
         [5] SEARCH TABLE f AS t1 USING PRIMARY KEY (cw=?) (~1 row)
             [5] SEARCH TABLE w AS t2 USING COVERING INDEX ix_br (c=? AND cv=?) (~7 rows)
                 [5] SEARCH TABLE l AS t5 USING COVERING INDEX ix_d (cv=? AND ag=?) (~1 row)
@@ -4366,10 +4376,6 @@ subquery $0:
         t0.cv::int = 3023424::int
         and t0.aw::int = 1::int
         and t0.w::datetime = '2024-02-28 0:00:00.0 +00:00:00'::datetime
-        and t1.z::int = 11::int
-        and t0.cr::int = 0::int
-        and not (not t0.h::int is null)
-        and t1.cj::int > 0::int
       )
     )
       left join on (t6.bi::text = t5.bi::text)
@@ -4391,7 +4397,14 @@ subquery $0:
                   and ROW(t0.cr::int, t2.al::int) = ROW(0::int, 0::int)
                 )
               )
-                join on (t1.cw::int = t0.cw::int)
+                join on (
+                  (
+                    t0.cw::int = t1.cw::int
+                    and ROW(t0.cr::int, t1.z::int, t0.aw::int, t0.cv::int) = ROW(0::int, 11::int, 1::int, 3023424::int)
+                    and t0.h::int is null
+                    and t1.cj::int > 0::int
+                  )
+                )
                   scan m -> t0
                   scan f -> t1
                 scan w -> t2
@@ -4420,10 +4433,6 @@ subquery $1:
         t0.cv::int = 3023424::int
         and t0.aw::int = 1::int
         and t0.w::datetime = '2024-02-28 0:00:00.0 +00:00:00'::datetime
-        and t1.z::int = 11::int
-        and t0.cr::int = 0::int
-        and not (not t0.h::int is null)
-        and t1.cj::int < 0::int
       )
     )
       left join on (t6.bi::text = t5.bi::text)
@@ -4444,7 +4453,14 @@ subquery $1:
                 and ROW(t0.cr::int, t2.al::int) = ROW(0::int, 0::int)
               )
             )
-              join on (t1.cw::int = t0.cw::int)
+              join on (
+                (
+                  t0.cw::int = t1.cw::int
+                  and ROW(t0.cr::int, t1.z::int, t0.aw::int, t0.cv::int) = ROW(0::int, 11::int, 1::int, 3023424::int)
+                  and t0.h::int is null
+                  and t1.cj::int < 0::int
+                )
+              )
                 scan m -> t0
                 scan f -> t1
               scan w -> t2
@@ -4472,10 +4488,6 @@ subquery $2:
         t0.cv::int = 3023424::int
         and t0.aw::int = 1::int
         and t0.w::datetime = '2024-02-28 0:00:00.0 +00:00:00'::datetime
-        and t1.z::int = 11::int
-        and t0.cr::int = 1::int
-        and not (not t0.h::int is null)
-        and t1.cj::int < 0::int
       )
     )
       left join on (t6.bi::text = t5.bi::text)
@@ -4488,7 +4500,14 @@ subquery $2:
               and t0.cr::int = 1::int
             )
           )
-            join on (t1.cw::int = t0.cw::int)
+            join on (
+              (
+                t0.cw::int = t1.cw::int
+                and ROW(t0.cr::int, t1.z::int, t0.aw::int, t0.cv::int) = ROW(1::int, 11::int, 1::int, 3023424::int)
+                and t0.h::int is null
+                and t1.cj::int < 0::int
+              )
+            )
               scan m -> t0
               scan f -> t1
             scan w -> t2
@@ -4557,6 +4576,12 @@ FROM
         FROM
           "m" as "t0"
           INNER JOIN "f" as "t1" ON "t1"."cw" = "t0"."cw"
+          and "t0"."cv" = 3023424::int
+          and "t0"."aw" = 1::int
+          and "t1"."z" = 11::int
+          and "t0"."cr" = 0::int
+          and "t0"."h" is null
+          and "t1"."cj" > 0::int
           LEFT JOIN "w" as "t2" ON "t2"."bs" = "t0"."ag"
           and "t2"."al" = 0::int
           and "t0"."cr" = 0::int
@@ -4573,10 +4598,6 @@ FROM
           "t0"."cv" = 3023424::int
           and "t0"."aw" = 1::int
           and "t0"."w" = '2024-02-28 0:00:00.0 +00:00:00'::datetime
-          and "t1"."z" = 11::int
-          and "t0"."cr" = 0::int
-          and not (not "t0"."h" is null)
-          and "t1"."cj" > 0::int
       ) as "cte0"
     UNION
     SELECT
@@ -4600,6 +4621,12 @@ FROM
         FROM
           "m" as "t0"
           INNER JOIN "f" as "t1" ON "t1"."cw" = "t0"."cw"
+          and "t0"."cv" = 3023424::int
+          and "t0"."aw" = 1::int
+          and "t1"."z" = 11::int
+          and "t0"."cr" = 0::int
+          and "t0"."h" is null
+          and "t1"."cj" < 0::int
           LEFT JOIN "w" as "t2" ON "t2"."bs" = "t0"."ag"
           and "t2"."cv" = "t0"."cv"
           and "t2"."al" = 0::int
@@ -4616,10 +4643,6 @@ FROM
           "t0"."cv" = 3023424::int
           and "t0"."aw" = 1::int
           and "t0"."w" = '2024-02-28 0:00:00.0 +00:00:00'::datetime
-          and "t1"."z" = 11::int
-          and "t0"."cr" = 0::int
-          and not (not "t0"."h" is null)
-          and "t1"."cj" < 0::int
       ) as "cte1"
   )
 WHERE
@@ -4646,6 +4669,12 @@ FROM
     FROM
       "m" as "t0"
       INNER JOIN "f" as "t1" ON "t1"."cw" = "t0"."cw"
+      and "t0"."cv" = 3023424::int
+      and "t0"."aw" = 1::int
+      and "t1"."z" = 11::int
+      and "t0"."cr" = 1::int
+      and "t0"."h" is null
+      and "t1"."cj" < 0::int
       LEFT JOIN "w" as "t2" ON "t2"."c" = "t0"."ag"
       and "t2"."cv" = "t0"."cv"
       and "t0"."cr" = 1::int
@@ -4656,17 +4685,13 @@ FROM
       "t0"."cv" = 3023424::int
       and "t0"."aw" = 1::int
       and "t0"."w" = '2024-02-28 0:00:00.0 +00:00:00'::datetime
-      and "t1"."z" = 11::int
-      and "t0"."cr" = 1::int
-      and not (not "t0"."h" is null)
-      and "t1"."cj" < 0::int
   ) as "cte2"
 ''
 plan:
     [3] SEARCH TABLE m AS t0 
          USING COVERING INDEX ix_ak 
          (cv=? AND aw=? AND w=?) 
-         (~7 rows)
+         (~6 rows)
         [3] SEARCH TABLE f AS t1 USING PRIMARY KEY (cw=?) (~1 row)
             [3] SEARCH TABLE w AS t2 
                  USING COVERING INDEX ix_bq 
@@ -4679,7 +4704,7 @@ plan:
     [4] SEARCH TABLE m AS t0 
          USING COVERING INDEX ix_ak 
          (cv=? AND aw=? AND w=?) 
-         (~7 rows)
+         (~6 rows)
         [4] SEARCH TABLE f AS t1 USING PRIMARY KEY (cw=?) (~1 row)
             [4] SEARCH TABLE w AS t2 
                  USING COVERING INDEX ix_bq 
@@ -4693,7 +4718,7 @@ plan:
     [5] SEARCH TABLE m AS t0 
          USING COVERING INDEX ix_ak 
          (cv=? AND aw=? AND w=?) 
-         (~7 rows)
+         (~6 rows)
         [5] SEARCH TABLE f AS t1 USING PRIMARY KEY (cw=?) (~1 row)
             [5] SEARCH TABLE w AS t2 USING COVERING INDEX ix_br (c=? AND cv=?) (~8 rows)
                 [5] SEARCH TABLE l AS t5 USING COVERING INDEX ix_d (cv=? AND ag=?) (~1 row)
@@ -4810,8 +4835,8 @@ subquery $0:
     selection (
       (
         t0.cv::int = 3023424::int
-        and t0.w::datetime = '2024-02-28 0:00:00.0 +00:00:00'::datetime
         and t0.aw::int = 1::int
+        and t0.w::datetime = '2024-02-28 0:00:00.0 +00:00:00'::datetime
         and t0.aa::decimal <> 0::int
       )
     )
@@ -4854,8 +4879,8 @@ FROM
       "m" as "t0"
     WHERE
       "t0"."cv" = 3023424::int
-      and "t0"."w" = '2024-02-28 0:00:00.0 +00:00:00'::datetime
       and "t0"."aw" = 1::int
+      and "t0"."w" = '2024-02-28 0:00:00.0 +00:00:00'::datetime
       and "t0"."aa" <> 0::int
   ) as "t0"
 GROUP BY
@@ -5099,8 +5124,8 @@ subquery $0:
     selection (
       (
         t0.cv::int = 3023424::int
-        and t0.w::datetime between '2023-01-01 0:00:00.0 +00:00:00'::datetime and '2023-05-01 0:00:00.0 +00:00:00'::datetime
         and t0.aw::int = 1::int
+        and t0.w::datetime between '2023-01-01 0:00:00.0 +00:00:00'::datetime and '2023-05-01 0:00:00.0 +00:00:00'::datetime
         and t0.aa::decimal <> 0::int
       )
     )
@@ -5182,11 +5207,11 @@ FROM
               "m" as "t0"
             WHERE
               "t0"."cv" = 3023424::int
+              and "t0"."aw" = 1::int
               and (
                 "t0"."w" >= '2023-01-01 0:00:00.0 +00:00:00'::datetime
                 and "t0"."w" <= '2023-05-01 0:00:00.0 +00:00:00'::datetime
               )
-              and "t0"."aw" = 1::int
               and "t0"."aa" <> 0::int
           ) as "cte0"
         GROUP BY
@@ -5277,8 +5302,8 @@ subquery $0:
     selection (
       (
         t0.cv::int = 3023424::int
-        and t0.w::datetime between '2023-01-01 0:00:00.0 +00:00:00'::datetime and '2023-05-01 0:00:00.0 +00:00:00'::datetime
         and t0.aw::int = 1::int
+        and t0.w::datetime between '2023-01-01 0:00:00.0 +00:00:00'::datetime and '2023-05-01 0:00:00.0 +00:00:00'::datetime
         and t0.aa::decimal <> 0::int
       )
     )
@@ -5339,11 +5364,11 @@ FROM
           "m" as "t0"
         WHERE
           "t0"."cv" = 3023424::int
+          and "t0"."aw" = 1::int
           and (
             "t0"."w" >= '2023-01-01 0:00:00.0 +00:00:00'::datetime
             and "t0"."w" <= '2023-05-01 0:00:00.0 +00:00:00'::datetime
           )
-          and "t0"."aw" = 1::int
           and "t0"."aa" <> 0::int
       ) as "cte0"
     GROUP BY
@@ -5699,14 +5724,14 @@ subquery $0:
   )
     selection (
       (
-        t1.ag::int is null
-        and t0.cv::int = 4797271::int
+        t0.cv::int = 4797271::int
         and t0.cw::int = 1415::int
+        and t0.cu::int = 1333::int
+        and t1.ag::int is null
         and coalesce(
           t0.cs::datetime::datetime,
           t0.a::datetime::datetime
         )::datetime between '2010-01-01 0:00:00.0 +00:00:00'::datetime and '2025-10-20 0:00:00.0 +00:00:00'::datetime
-        and t0.cu::int = 1333::int
         and t0.h::int is null
         and coalesce(t0.bb::int::int, 0::int)::int <> 1::int
       )
@@ -5769,11 +5794,11 @@ FROM
               LEFT JOIN "l" as "t1" ON "t1"."h" = "t0"."ag"
               and "t1"."cv" = "t0"."cv"
             WHERE
-              "t1"."ag" is null
-              and "t0"."cv" = 4797271::int
+              "t0"."cv" = 4797271::int
               and "t0"."cw" = 1415::int
-              and coalesce ("t0"."cs"::datetime, "t0"."a"::datetime) BETWEEN '2010-01-01 0:00:00.0 +00:00:00'::datetime AND '2025-10-20 0:00:00.0 +00:00:00'::datetime
               and "t0"."cu" = 1333::int
+              and "t1"."ag" is null
+              and coalesce ("t0"."cs"::datetime, "t0"."a"::datetime) BETWEEN '2010-01-01 0:00:00.0 +00:00:00'::datetime AND '2025-10-20 0:00:00.0 +00:00:00'::datetime
               and "t0"."h" is null
               and coalesce ("t0"."bb"::int, 0::int) <> 1::int
           ) as "cte0"
@@ -5912,14 +5937,14 @@ limit 10
               )
                 selection (
                   (
-                    t1.ag::int is null
-                    and t0.cv::int = 8397725::int
+                    t0.cv::int = 8397725::int
                     and t0.cw::int = 1415::int
+                    and t0.cu::int = 1333::int
+                    and t1.ag::int is null
                     and coalesce(
                       t0.cs::datetime::datetime,
                       t0.a::datetime::datetime
                     )::datetime = '2024-07-30 0:00:00.0 +00:00:00'::datetime
-                    and t0.cu::int = 1333::int
                     and t0.h::int is null
                     and coalesce(t0.bb::int::int, 0::int)::int <> 1::int
                   )
@@ -5985,11 +6010,11 @@ FROM
           and "t1"."cv" = 8397725::int
           and "t1"."cv" = "t0"."cv"
         WHERE
-          "t1"."ag" is null
-          and "t0"."cv" = 8397725::int
+          "t0"."cv" = 8397725::int
           and "t0"."cw" = 1415::int
-          and coalesce ("t0"."cs"::datetime, "t0"."a"::datetime) = '2024-07-30 0:00:00.0 +00:00:00'::datetime
           and "t0"."cu" = 1333::int
+          and "t1"."ag" is null
+          and coalesce ("t0"."cs"::datetime, "t0"."a"::datetime) = '2024-07-30 0:00:00.0 +00:00:00'::datetime
           and "t0"."h" is null
           and coalesce ("t0"."bb"::int, 0::int) <> 1::int
       )
@@ -6127,14 +6152,14 @@ projection (
               )
                 selection (
                   (
-                    t1.ag::int is null
-                    and t0.cv::int = 8397725::int
+                    t0.cv::int = 8397725::int
                     and t0.cw::int = 1415::int
+                    and t0.cu::int = 1333::int
+                    and t1.ag::int is null
                     and coalesce(
                       t0.cs::datetime::datetime,
                       t0.a::datetime::datetime
                     )::datetime = '2024-07-30 0:00:00.0 +00:00:00'::datetime
-                    and t0.cu::int = 1333::int
                     and t0.h::int is null
                     and coalesce(t0.bb::int::int, 0::int)::int <> 1::int
                   )
@@ -6205,11 +6230,11 @@ FROM
               and "t1"."cv" = 8397725::int
               and "t1"."cv" = "t0"."cv"
             WHERE
-              "t1"."ag" is null
-              and "t0"."cv" = 8397725::int
+              "t0"."cv" = 8397725::int
               and "t0"."cw" = 1415::int
-              and coalesce ("t0"."cs"::datetime, "t0"."a"::datetime) = '2024-07-30 0:00:00.0 +00:00:00'::datetime
               and "t0"."cu" = 1333::int
+              and "t1"."ag" is null
+              and coalesce ("t0"."cs"::datetime, "t0"."a"::datetime) = '2024-07-30 0:00:00.0 +00:00:00'::datetime
               and "t0"."h" is null
               and coalesce ("t0"."bb"::int, 0::int) <> 1::int
           )
@@ -6272,9 +6297,9 @@ projection (
 )
   selection (
     (
-      t1.ag::int is null
-      and t0.cv::int = 8397725::int
+      t0.cv::int = 8397725::int
       and t0.cw::int = 1415::int
+      and t1.ag::int is null
       and coalesce(
         t0.cs::datetime::datetime,
         t0.a::datetime::datetime
@@ -6309,9 +6334,9 @@ FROM
   LEFT JOIN "l" as "t1" ON "t1"."h" = "t0"."ag"
   and "t1"."cv" = "t0"."cv"
 WHERE
-  "t1"."ag" is null
-  and "t0"."cv" = 8397725::int
+  "t0"."cv" = 8397725::int
   and "t0"."cw" = 1415::int
+  and "t1"."ag" is null
   and coalesce ("t0"."cs"::datetime, "t0"."a"::datetime) BETWEEN '2010-01-01 0:00:00.0 +00:00:00'::datetime AND '2025-11-04 0:00:00.0 +00:00:00'::datetime
   and "t0"."h" is null
   and coalesce ("t0"."bb"::int, 0::int) <> 1::int
@@ -6729,13 +6754,7 @@ subquery $1:
     end -> c9,
     t5.d::decimal -> d
   )
-    selection (
-      (
-        t8.z::int = 7::int
-        and t3.aw::int = 11::int
-        and t3.cq::int = 6::int
-      )
-    )
+    selection (t8.z::int = 7::int)
       left join on (t8.cw::int = t6.cw::int)
         left join on (
           ROW(t6.ag::int, t6.cv::int) = ROW(t7.b::int, t7.cv::int)
@@ -6760,7 +6779,10 @@ subquery $1:
                 )
               )
                 join on (
-                  ROW(t2.au::int, t2.cv::int) = ROW(t3.ag::int, t3.cv::int)
+                  (
+                    ROW(t2.au::int, t2.cv::int) = ROW(t3.ag::int, t3.cv::int)
+                    and ROW(t3.cq::int, t3.aw::int) = ROW(6::int, 11::int)
+                  )
                 )
                   scan cte t2($0)
                   scan y -> t3 (indexed by ix_i)
@@ -6797,11 +6819,11 @@ subquery $2:
     selection (
       (
         t9.cv::int = 4797271::int
+        and t8.z::int = 7::int
         and coalesce(
           t9.cs::datetime::datetime,
           t9.a::datetime::datetime
         )::datetime = '2022-10-31 0:00:00.0 +00:00:00'::datetime
-        and t8.z::int = 7::int
         and coalesce(t3.aw::int::int, t9.bf::int::int)::int = 11::int
         and coalesce(t3.cq::int::int, t11.cq::int::int)::int = 6::int
       )
@@ -6974,6 +6996,8 @@ FROM
               ) as "t2"
               INNER JOIN "y" as "t3" INDEXED BY "ix_i" ON "t3"."ag" = "t2"."au"
               and "t3"."cv" = "t2"."cv"
+              and "t3"."aw" = 11::int
+              and "t3"."cq" = 6::int
               INNER JOIN "v" as "t4" INDEXED BY "ix_f" ON "t4"."b" = "t2"."ag"
               and "t4"."cv" = "t3"."cv"
               and "t4"."ai" < 0::int
@@ -6989,8 +7013,6 @@ FROM
               LEFT JOIN "f" as "t8" ON "t8"."cw" = "t6"."cw"
             WHERE
               "t8"."z" = 7::int
-              and "t3"."aw" = 11::int
-              and "t3"."cq" = 6::int
           ) as "cte1"
         UNION ALL
         SELECT
@@ -7030,8 +7052,8 @@ FROM
               LEFT JOIN "h" as "t11" ON "t9"."cu" = "t11"."cu"
             WHERE
               "t9"."cv" = 4797271::int
-              and coalesce ("t9"."cs"::datetime, "t9"."a"::datetime) = '2022-10-31 0:00:00.0 +00:00:00'::datetime
               and "t8"."z" = 7::int
+              and coalesce ("t9"."cs"::datetime, "t9"."a"::datetime) = '2022-10-31 0:00:00.0 +00:00:00'::datetime
               and coalesce ("t3"."aw"::int, "t9"."bf"::int) = 11::int
               and coalesce ("t3"."cq"::int, "t11"."cq"::int) = 6::int
           ) as "cte2"
@@ -7252,13 +7274,7 @@ subquery $0:
               scan x -> t1
 subquery $1:
   projection (t5.d::decimal -> d)
-    selection (
-      (
-        t8.z::int = 7::int
-        and t3.aw::int = 11::int
-        and t3.cq::int = 6::int
-      )
-    )
+    selection (t8.z::int = 7::int)
       left join on (t8.cw::int = t6.cw::int)
         left join on (
           ROW(t6.ag::int, t6.cv::int) = ROW(t7.b::int, t7.cv::int)
@@ -7283,7 +7299,10 @@ subquery $1:
                 )
               )
                 join on (
-                  ROW(t2.au::int, t2.cv::int) = ROW(t3.ag::int, t3.cv::int)
+                  (
+                    ROW(t2.au::int, t2.cv::int) = ROW(t3.ag::int, t3.cv::int)
+                    and ROW(t3.cq::int, t3.aw::int) = ROW(6::int, 11::int)
+                  )
                 )
                   scan cte t2($0)
                   scan y -> t3 (indexed by ix_i)
@@ -7307,11 +7326,11 @@ subquery $2:
     selection (
       (
         t9.cv::int = 4797271::int
+        and t8.z::int = 7::int
         and coalesce(
           t9.cs::datetime::datetime,
           t9.a::datetime::datetime
         )::datetime = '2022-10-31 0:00:00.0 +00:00:00'::datetime
-        and t8.z::int = 7::int
         and coalesce(t3.aw::int::int, t9.bf::int::int)::int = 11::int
         and coalesce(t3.cq::int::int, t11.cq::int::int)::int = 6::int
       )
@@ -7398,6 +7417,8 @@ FROM
           ) as "t2"
           INNER JOIN "y" as "t3" INDEXED BY "ix_i" ON "t3"."ag" = "t2"."au"
           and "t3"."cv" = "t2"."cv"
+          and "t3"."aw" = 11::int
+          and "t3"."cq" = 6::int
           INNER JOIN "v" as "t4" INDEXED BY "ix_f" ON "t4"."b" = "t2"."ag"
           and "t4"."cv" = "t3"."cv"
           and "t4"."ai" < 0::int
@@ -7413,8 +7434,6 @@ FROM
           LEFT JOIN "f" as "t8" ON "t8"."cw" = "t6"."cw"
         WHERE
           "t8"."z" = 7::int
-          and "t3"."aw" = 11::int
-          and "t3"."cq" = 6::int
       ) as "cte1"
     UNION ALL
     SELECT
@@ -7441,8 +7460,8 @@ FROM
           LEFT JOIN "h" as "t11" ON "t9"."cu" = "t11"."cu"
         WHERE
           "t9"."cv" = 4797271::int
-          and coalesce ("t9"."cs"::datetime, "t9"."a"::datetime) = '2022-10-31 0:00:00.0 +00:00:00'::datetime
           and "t8"."z" = 7::int
+          and coalesce ("t9"."cs"::datetime, "t9"."a"::datetime) = '2022-10-31 0:00:00.0 +00:00:00'::datetime
           and coalesce ("t3"."aw"::int, "t9"."bf"::int) = 11::int
           and coalesce ("t3"."cq"::int, "t11"."cq"::int) = 6::int
       ) as "cte2"
@@ -7661,13 +7680,7 @@ subquery $1:
     t6.cu::int -> cu,
     t8.cx::text -> cx
   )
-    selection (
-      (
-        t7.z::int = 7::int
-        and t3.aw::int = 11::int
-        and t3.cq::int = 6::int
-      )
-    )
+    selection (t7.z::int = 7::int)
       left join on (
         ROW(t3.cv::int, t3.ay::text) = ROW(t8.cv::int, t8.ay::text)
       )
@@ -7680,7 +7693,7 @@ subquery $1:
           )
             join on (
               (
-                ROW(t4.cv::int, t4.ag::int) = ROW(t5.cv::int, t5.x::int)
+                ROW(t4.ag::int, t4.cv::int) = ROW(t5.x::int, t5.cv::int)
                 and t5.db::int is null
                 and t5.da::int is null
               )
@@ -7692,7 +7705,10 @@ subquery $1:
                 )
               )
                 join on (
-                  ROW(t2.au::int, t2.cv::int) = ROW(t3.ag::int, t3.cv::int)
+                  (
+                    ROW(t2.au::int, t2.cv::int) = ROW(t3.ag::int, t3.cv::int)
+                    and ROW(t3.cq::int, t3.aw::int) = ROW(6::int, 11::int)
+                  )
                 )
                   scan cte t2($0)
                   scan y -> t3 (indexed by ix_i)
@@ -7713,11 +7729,11 @@ subquery $2:
     selection (
       (
         t9.cv::int = 4797271::int
+        and t7.z::int = 7::int
         and coalesce(
           t9.cs::datetime::datetime,
           t9.a::datetime::datetime
         )::datetime = '2024-04-02 0:00:00.0 +00:00:00'::datetime
-        and t7.z::int = 7::int
         and coalesce(t3.aw::int::int, t9.bf::int::int)::int = 11::int
         and coalesce(t3.cq::int::int, t11.cq::int::int)::int = 6::int
       )
@@ -7799,13 +7815,15 @@ FROM
       ) as "t2"
       INNER JOIN "y" as "t3" INDEXED BY "ix_i" ON "t3"."ag" = "t2"."au"
       and "t3"."cv" = "t2"."cv"
+      and "t3"."aw" = 11::int
+      and "t3"."cq" = 6::int
       INNER JOIN "v" as "t4" INDEXED BY "ix_f" ON "t4"."b" = "t2"."ag"
       and "t4"."cv" = "t3"."cv"
       and "t4"."ai" < 0::int
       INNER JOIN "w" as "t5" INDEXED BY "ix_g" ON "t5"."x" = "t4"."ag"
+      and "t5"."cv" = "t4"."cv"
       and "t5"."db" is null
       and "t5"."da" is null
-      and "t5"."cv" = "t4"."cv"
       INNER JOIN "l" as "t6" INDEXED BY "ix_d" ON "t6"."ag" = "t5"."bs"
       and "t6"."cv" = "t5"."cv"
       and coalesce ("t6"."bb"::int, 0::int) <> 1::int
@@ -7814,8 +7832,6 @@ FROM
       and "t8"."ay" = "t3"."ay"
     WHERE
       "t7"."z" = 7::int
-      and "t3"."aw" = 11::int
-      and "t3"."cq" = 6::int
   ) as "cte1"
 UNION ALL
 SELECT
@@ -7841,8 +7857,8 @@ FROM
       and "t8"."ay" = "t3"."ay"
     WHERE
       "t9"."cv" = 4797271::int
-      and coalesce ("t9"."cs"::datetime, "t9"."a"::datetime) = '2024-04-02 0:00:00.0 +00:00:00'::datetime
       and "t7"."z" = 7::int
+      and coalesce ("t9"."cs"::datetime, "t9"."a"::datetime) = '2024-04-02 0:00:00.0 +00:00:00'::datetime
       and coalesce ("t3"."aw"::int, "t9"."bf"::int) = 11::int
       and coalesce ("t3"."cq"::int, "t11"."cq"::int) = 6::int
   ) as "cte2"
@@ -8139,8 +8155,8 @@ union
       (
         t0.cv::int = 3023424::int
         and t0.aw::int = 11::int
-        and t0.a::datetime = '2022-10-12 0:00:00.0 +00:00:00'::datetime
         and t0.cq::int = 6::int
+        and t0.a::datetime = '2022-10-12 0:00:00.0 +00:00:00'::datetime
       )
     )
       left join on (
@@ -8203,8 +8219,8 @@ FROM
 WHERE
   "t0"."cv" = 3023424::int
   and "t0"."aw" = 11::int
-  and "t0"."a" = '2022-10-12 0:00:00.0 +00:00:00'::datetime
   and "t0"."cq" = 6::int
+  and "t0"."a" = '2022-10-12 0:00:00.0 +00:00:00'::datetime
 UNION
 SELECT DISTINCT
   "t2"."ay" as "c0",
@@ -8585,11 +8601,11 @@ subquery $0:
     selection (
       (
         t0.cv::int = 3023424::int
+        and t0.cu::int = 3465::int
+        and t0.z::int = 11::int
         and coalesce(t0.bb::int::int, 0::int)::int <> 1::int
         and t0.w::datetime = '2024-02-28 0:00:00.0 +00:00:00'::datetime
-        and t0.cu::int = 3465::int
         and t0.bj::int is null
-        and t0.z::int = 11::int
       )
     )
       left join on (
@@ -8631,11 +8647,11 @@ FROM
       and "t0"."ay" = "t1"."ay"
     WHERE
       "t0"."cv" = 3023424::int
+      and "t0"."cu" = 3465::int
+      and "t0"."z" = 11::int
       and coalesce ("t0"."bb"::int, 0::int) <> 1::int
       and "t0"."w" = '2024-02-28 0:00:00.0 +00:00:00'::datetime
-      and "t0"."cu" = 3465::int
       and "t0"."bj" is null
-      and "t0"."z" = 11::int
   ) as "cte0"
 WHERE
   "cte0"."c13" > 0::int
@@ -8685,11 +8701,11 @@ projection (
   selection (
     (
       t0.cv::int = 3023424::int
+      and t0.cu::int = 3465::int
+      and t0.z::int = 11::int
       and coalesce(t0.bb::int::int, 0::int)::int <> 1::int
       and t0.w::datetime = '2024-02-28 0:00:00.0 +00:00:00'::datetime
-      and t0.cu::int = 3465::int
       and t0.bj::int is null
-      and t0.z::int = 11::int
     )
   )
     scan m -> t0
@@ -8709,11 +8725,11 @@ FROM
   "m" as "t0"
 WHERE
   "t0"."cv" = 3023424::int
+  and "t0"."cu" = 3465::int
+  and "t0"."z" = 11::int
   and coalesce ("t0"."bb"::int, 0::int) <> 1::int
   and "t0"."w" = '2024-02-28 0:00:00.0 +00:00:00'::datetime
-  and "t0"."cu" = 3465::int
   and "t0"."bj" is null
-  and "t0"."z" = 11::int
 ''
 plan:
     [0] SEARCH TABLE m AS t0 USING COVERING INDEX ix_af (cv=? AND w=?) (~6 rows)
@@ -8765,10 +8781,10 @@ projection (
   selection (
     (
       t0.cv::int = 3023424::int
-      and coalesce(t0.bb::int::int, 0::int)::int <> 1::int
-      and t0.w::datetime = '2024-02-28 0:00:00.0 +00:00:00'::datetime
       and t0.cu::int = 3465::int
       and t0.z::int = 11::int
+      and coalesce(t0.bb::int::int, 0::int)::int <> 1::int
+      and t0.w::datetime = '2024-02-28 0:00:00.0 +00:00:00'::datetime
     )
   )
     left join on (
@@ -8801,10 +8817,10 @@ FROM
   and "t0"."ay" = "t2"."ay"
 WHERE
   "t0"."cv" = 3023424::int
-  and coalesce ("t0"."bb"::int, 0::int) <> 1::int
-  and "t0"."w" = '2024-02-28 0:00:00.0 +00:00:00'::datetime
   and "t0"."cu" = 3465::int
   and "t0"."z" = 11::int
+  and coalesce ("t0"."bb"::int, 0::int) <> 1::int
+  and "t0"."w" = '2024-02-28 0:00:00.0 +00:00:00'::datetime
 ''
 plan:
     [0] SEARCH TABLE m AS t0 USING COVERING INDEX ix_af (cv=? AND w=?) (~7 rows)
@@ -9586,9 +9602,9 @@ projection (
   selection (
     (
       t0.cv::int = 3023424::int
+      and t0.aw::int = 2::int
       and coalesce(t0.bb::int::int, 0::int)::int <> 1::int
       and t0.w::datetime between '2010-01-01 0:00:00.0 +00:00:00'::datetime and '2026-01-01 0:00:00.0 +00:00:00'::datetime
-      and t0.aw::int = 2::int
       and coalesce(t0.bb::int::int, 0::int)::int <> 1::int
     )
   )
@@ -9619,12 +9635,12 @@ FROM
   LEFT JOIN "g" as "t1" ON "t0"."cu" = "t1"."cu"
 WHERE
   "t0"."cv" = 3023424::int
+  and "t0"."aw" = 2::int
   and coalesce ("t0"."bb"::int, 0::int) <> 1::int
   and (
     "t0"."w" >= '2010-01-01 0:00:00.0 +00:00:00'::datetime
     and "t0"."w" <= '2026-01-01 0:00:00.0 +00:00:00'::datetime
   )
-  and "t0"."aw" = 2::int
   and coalesce ("t0"."bb"::int, 0::int) <> 1::int
 ''
 plan:
@@ -9686,10 +9702,10 @@ projection (
   selection (
     (
       t0.cv::int = 3023424::int
+      and t0.aw::int = 2::int
       and coalesce(t0.bb::int::int, 0::int)::int <> 1::int
       and t0.w::datetime between '2010-01-01 0:00:00.0 +00:00:00'::datetime and '2026-01-01 0:00:00.0 +00:00:00'::datetime
       and t0.aw::int <> 2::int
-      and t0.aw::int = 2::int
       and coalesce(t0.bb::int::int, 0::int)::int <> 1::int
     )
   )
@@ -9720,13 +9736,13 @@ FROM
   LEFT JOIN "g" as "t1" ON "t0"."cu" = "t1"."cu"
 WHERE
   "t0"."cv" = 3023424::int
+  and "t0"."aw" = 2::int
   and coalesce ("t0"."bb"::int, 0::int) <> 1::int
   and (
     "t0"."w" >= '2010-01-01 0:00:00.0 +00:00:00'::datetime
     and "t0"."w" <= '2026-01-01 0:00:00.0 +00:00:00'::datetime
   )
   and "t0"."aw" <> 2::int
-  and "t0"."aw" = 2::int
   and coalesce ("t0"."bb"::int, 0::int) <> 1::int
 ''
 plan:
@@ -9960,18 +9976,23 @@ projection (
   group by (t1.cq::int)
     selection (
       (
-        t0.cv::int = 3023424::int
-        and t1.aw::int in ROW(0::int, 3::int, 42::int, 45::int, 11::int)
+        t1.aw::int in ROW(0::int, 3::int, 42::int, 45::int, 11::int)
         and not t3.ap::bool
-        and t0.az::decimal > 0::int
       )
     )
       left join on (t1.cu::int = t3.br::int)
         join on (
-          ROW(t0.b::int, t0.cv::int) = ROW(t2.b::int, t2.cv::int)
+          (
+            t0.b::int = t2.b::int
+            and t2.cv::int = 3023424::int
+          )
         )
           join on (
-            ROW(t0.au::int, t0.cv::int) = ROW(t1.ag::int, t1.cv::int)
+            (
+              t0.au::int = t1.ag::int
+              and ROW(t0.cv::int, t1.cv::int) = ROW(3023424::int, 3023424::int)
+              and t0.az::decimal > 0::int
+            )
           )
             scan v -> t0
             scan y -> t1
@@ -9996,15 +10017,15 @@ SELECT
 FROM
   "v" as "t0"
   INNER JOIN "y" as "t1" ON "t0"."au" = "t1"."ag"
-  and "t0"."cv" = "t1"."cv"
+  and "t1"."cv" = 3023424::int
+  and "t0"."cv" = 3023424::int
+  and "t0"."az" > 0::int
   INNER JOIN "x" as "t2" ON "t0"."b" = "t2"."b"
-  and "t0"."cv" = "t2"."cv"
+  and "t2"."cv" = 3023424::int
   LEFT JOIN "i" as "t3" ON "t1"."cu" = "t3"."br"
 WHERE
-  "t0"."cv" = 3023424::int
-  and "t1"."aw" in (0::int, 3::int, 42::int, 45::int, 11::int)
+  "t1"."aw" in (0::int, 3::int, 42::int, 45::int, 11::int)
   and not "t3"."ap"
-  and "t0"."az" > 0::int
 GROUP BY
   "t1"."cq"
 ''
@@ -10848,13 +10869,7 @@ subquery $1:
     end -> c9,
     t5.d::decimal -> d
   )
-    selection (
-      (
-        t8.z::int = 4::int
-        and t3.aw::int = 3::int
-        and t3.cq::int = 4::int
-      )
-    )
+    selection (t8.z::int = 4::int)
       left join on (t8.cw::int = t6.cw::int)
         left join on (
           ROW(t6.ag::int, t6.cv::int) = ROW(t7.b::int, t7.cv::int)
@@ -10879,7 +10894,10 @@ subquery $1:
                 )
               )
                 join on (
-                  ROW(t2.au::int, t2.cv::int) = ROW(t3.ag::int, t3.cv::int)
+                  (
+                    ROW(t2.au::int, t2.cv::int) = ROW(t3.ag::int, t3.cv::int)
+                    and ROW(t3.cq::int, t3.aw::int) = ROW(4::int, 3::int)
+                  )
                 )
                   scan cte t2($0)
                   scan y -> t3 (indexed by ix_i)
@@ -10916,11 +10934,11 @@ subquery $2:
     selection (
       (
         t9.cv::int = 4797271::int
+        and t8.z::int = 4::int
         and coalesce(
           t9.cs::datetime::datetime,
           t9.a::datetime::datetime
         )::datetime = '2023-02-17 0:00:00.0 +00:00:00'::datetime
-        and t8.z::int = 4::int
         and coalesce(t3.aw::int::int, t9.bf::int::int)::int = 3::int
         and coalesce(t3.cq::int::int, t11.cq::int::int)::int = 4::int
       )
@@ -11093,6 +11111,8 @@ FROM
               ) as "t2"
               INNER JOIN "y" as "t3" INDEXED BY "ix_i" ON "t3"."ag" = "t2"."au"
               and "t3"."cv" = "t2"."cv"
+              and "t3"."aw" = 3::int
+              and "t3"."cq" = 4::int
               INNER JOIN "v" as "t4" INDEXED BY "ix_f" ON "t4"."b" = "t2"."ag"
               and "t4"."cv" = "t3"."cv"
               and "t4"."ai" < 0::int
@@ -11108,8 +11128,6 @@ FROM
               LEFT JOIN "f" as "t8" ON "t8"."cw" = "t6"."cw"
             WHERE
               "t8"."z" = 4::int
-              and "t3"."aw" = 3::int
-              and "t3"."cq" = 4::int
           ) as "cte1"
         UNION ALL
         SELECT
@@ -11149,8 +11167,8 @@ FROM
               LEFT JOIN "h" as "t11" ON "t9"."cu" = "t11"."cu"
             WHERE
               "t9"."cv" = 4797271::int
-              and coalesce ("t9"."cs"::datetime, "t9"."a"::datetime) = '2023-02-17 0:00:00.0 +00:00:00'::datetime
               and "t8"."z" = 4::int
+              and coalesce ("t9"."cs"::datetime, "t9"."a"::datetime) = '2023-02-17 0:00:00.0 +00:00:00'::datetime
               and coalesce ("t3"."aw"::int, "t9"."bf"::int) = 3::int
               and coalesce ("t3"."cq"::int, "t11"."cq"::int) = 4::int
           ) as "cte2"
@@ -11329,13 +11347,7 @@ subquery $0:
               scan x -> t1
 subquery $1:
   projection (t5.d::decimal -> d)
-    selection (
-      (
-        t8.z::int = 4::int
-        and t3.aw::int = 3::int
-        and t3.cq::int = 4::int
-      )
-    )
+    selection (t8.z::int = 4::int)
       left join on (t8.cw::int = t6.cw::int)
         left join on (
           ROW(t6.ag::int, t6.cv::int) = ROW(t7.b::int, t7.cv::int)
@@ -11360,7 +11372,10 @@ subquery $1:
                 )
               )
                 join on (
-                  ROW(t2.au::int, t2.cv::int) = ROW(t3.ag::int, t3.cv::int)
+                  (
+                    ROW(t2.au::int, t2.cv::int) = ROW(t3.ag::int, t3.cv::int)
+                    and ROW(t3.cq::int, t3.aw::int) = ROW(4::int, 3::int)
+                  )
                 )
                   scan cte t2($0)
                   scan y -> t3
@@ -11384,11 +11399,11 @@ subquery $2:
     selection (
       (
         t9.cv::int = 4797271::int
+        and t8.z::int = 4::int
         and coalesce(
           t9.cs::datetime::datetime,
           t9.a::datetime::datetime
         )::datetime = '2024-12-28 0:00:00.0 +00:00:00'::datetime
-        and t8.z::int = 4::int
         and coalesce(t3.aw::int::int, t9.bf::int::int)::int = 3::int
         and coalesce(t3.cq::int::int, t11.cq::int::int)::int = 4::int
       )
@@ -11453,6 +11468,8 @@ FROM
           ) as "t2"
           INNER JOIN "y" as "t3" ON "t3"."ag" = "t2"."au"
           and "t3"."cv" = "t2"."cv"
+          and "t3"."aw" = 3::int
+          and "t3"."cq" = 4::int
           INNER JOIN "v" as "t4" ON "t4"."b" = "t2"."ag"
           and "t4"."cv" = "t3"."cv"
           and "t4"."ai" < 0::int
@@ -11468,8 +11485,6 @@ FROM
           LEFT JOIN "f" as "t8" ON "t8"."cw" = "t6"."cw"
         WHERE
           "t8"."z" = 4::int
-          and "t3"."aw" = 3::int
-          and "t3"."cq" = 4::int
       ) as "cte1"
     UNION ALL
     SELECT
@@ -11496,8 +11511,8 @@ FROM
           LEFT JOIN "h" as "t11" ON "t9"."cu" = "t11"."cu"
         WHERE
           "t9"."cv" = 4797271::int
-          and coalesce ("t9"."cs"::datetime, "t9"."a"::datetime) = '2024-12-28 0:00:00.0 +00:00:00'::datetime
           and "t8"."z" = 4::int
+          and coalesce ("t9"."cs"::datetime, "t9"."a"::datetime) = '2024-12-28 0:00:00.0 +00:00:00'::datetime
           and coalesce ("t3"."aw"::int, "t9"."bf"::int) = 3::int
           and coalesce ("t3"."cq"::int, "t11"."cq"::int) = 4::int
       ) as "cte2"
@@ -11712,13 +11727,7 @@ subquery $1:
     t6.cu::int -> cu,
     t8.cx::text -> cx
   )
-    selection (
-      (
-        t7.z::int = 4::int
-        and t3.aw::int = 3::int
-        and t3.cq::int = 4::int
-      )
-    )
+    selection (t7.z::int = 4::int)
       left join on (
         ROW(t3.cv::int, t3.ay::text) = ROW(t8.cv::int, t8.ay::text)
       )
@@ -11731,7 +11740,7 @@ subquery $1:
           )
             join on (
               (
-                ROW(t4.cv::int, t4.ag::int) = ROW(t5.cv::int, t5.x::int)
+                ROW(t4.ag::int, t4.cv::int) = ROW(t5.x::int, t5.cv::int)
                 and t5.db::int is null
                 and t5.da::int is null
               )
@@ -11743,7 +11752,10 @@ subquery $1:
                 )
               )
                 join on (
-                  ROW(t2.au::int, t2.cv::int) = ROW(t3.ag::int, t3.cv::int)
+                  (
+                    ROW(t2.au::int, t2.cv::int) = ROW(t3.ag::int, t3.cv::int)
+                    and ROW(t3.cq::int, t3.aw::int) = ROW(4::int, 3::int)
+                  )
                 )
                   scan cte t2($0)
                   scan y -> t3 (indexed by ix_i)
@@ -11764,11 +11776,11 @@ subquery $2:
     selection (
       (
         t9.cv::int = 4797271::int
+        and t7.z::int = 4::int
         and coalesce(
           t9.cs::datetime::datetime,
           t9.a::datetime::datetime
         )::datetime = '2023-02-17 0:00:00.0 +00:00:00'::datetime
-        and t7.z::int = 4::int
         and coalesce(t3.aw::int::int, t9.bf::int::int)::int = 3::int
         and coalesce(t3.cq::int::int, t11.cq::int::int)::int = 4::int
       )
@@ -11850,13 +11862,15 @@ FROM
       ) as "t2"
       INNER JOIN "y" as "t3" INDEXED BY "ix_i" ON "t3"."ag" = "t2"."au"
       and "t3"."cv" = "t2"."cv"
+      and "t3"."aw" = 3::int
+      and "t3"."cq" = 4::int
       INNER JOIN "v" as "t4" INDEXED BY "ix_f" ON "t4"."b" = "t2"."ag"
       and "t4"."cv" = "t3"."cv"
       and "t4"."ai" < 0::int
       INNER JOIN "w" as "t5" INDEXED BY "ix_g" ON "t5"."x" = "t4"."ag"
+      and "t5"."cv" = "t4"."cv"
       and "t5"."db" is null
       and "t5"."da" is null
-      and "t5"."cv" = "t4"."cv"
       INNER JOIN "l" as "t6" INDEXED BY "ix_d" ON "t6"."ag" = "t5"."bs"
       and "t6"."cv" = "t5"."cv"
       and coalesce ("t6"."bb"::int, 0::int) <> 1::int
@@ -11865,8 +11879,6 @@ FROM
       and "t8"."ay" = "t3"."ay"
     WHERE
       "t7"."z" = 4::int
-      and "t3"."aw" = 3::int
-      and "t3"."cq" = 4::int
   ) as "cte1"
 UNION ALL
 SELECT
@@ -11892,8 +11904,8 @@ FROM
       and "t8"."ay" = "t3"."ay"
     WHERE
       "t9"."cv" = 4797271::int
-      and coalesce ("t9"."cs"::datetime, "t9"."a"::datetime) = '2023-02-17 0:00:00.0 +00:00:00'::datetime
       and "t7"."z" = 4::int
+      and coalesce ("t9"."cs"::datetime, "t9"."a"::datetime) = '2023-02-17 0:00:00.0 +00:00:00'::datetime
       and coalesce ("t3"."aw"::int, "t9"."bf"::int) = 3::int
       and coalesce ("t3"."cq"::int, "t11"."cq"::int) = 4::int
   ) as "cte2"
@@ -12190,8 +12202,8 @@ union
       (
         t0.cv::int = 4797271::int
         and t0.aw::int = 3::int
-        and t0.a::datetime = '2023-02-17 0:00:00.0 +00:00:00'::datetime
         and t0.cq::int = 4::int
+        and t0.a::datetime = '2023-02-17 0:00:00.0 +00:00:00'::datetime
       )
     )
       left join on (
@@ -12254,8 +12266,8 @@ FROM
 WHERE
   "t0"."cv" = 4797271::int
   and "t0"."aw" = 3::int
-  and "t0"."a" = '2023-02-17 0:00:00.0 +00:00:00'::datetime
   and "t0"."cq" = 4::int
+  and "t0"."a" = '2023-02-17 0:00:00.0 +00:00:00'::datetime
 UNION
 SELECT DISTINCT
   "t2"."ay" as "c0",
@@ -12885,11 +12897,11 @@ subquery $2:
     selection (
       (
         t9.cv::int = 3023424::int
+        and t8.z::int = 8::int
         and coalesce(
           t9.cs::datetime::datetime,
           t9.a::datetime::datetime
         )::datetime = '2024-08-14 0:00:00.0 +00:00:00'::datetime
-        and t8.z::int = 8::int
         and coalesce(t3.aw::int::int, t9.bf::int::int)::int in ROW(42::int, 45::int)
       )
     )
@@ -13116,8 +13128,8 @@ FROM
               LEFT JOIN "h" as "t11" ON "t9"."cu" = "t11"."cu"
             WHERE
               "t9"."cv" = 3023424::int
-              and coalesce ("t9"."cs"::datetime, "t9"."a"::datetime) = '2024-08-14 0:00:00.0 +00:00:00'::datetime
               and "t8"."z" = 8::int
+              and coalesce ("t9"."cs"::datetime, "t9"."a"::datetime) = '2024-08-14 0:00:00.0 +00:00:00'::datetime
               and coalesce ("t3"."aw"::int, "t9"."bf"::int) in (42::int, 45::int)
           ) as "cte2"
       ) as "cte3"
@@ -13385,11 +13397,11 @@ subquery $2:
     selection (
       (
         t9.cv::int = 4797271::int
+        and t8.z::int = 8::int
         and coalesce(
           t9.cs::datetime::datetime,
           t9.a::datetime::datetime
         )::datetime = '2024-08-14 0:00:00.0 +00:00:00'::datetime
-        and t8.z::int = 8::int
         and coalesce(t3.aw::int::int, t9.bf::int::int)::int in ROW(42::int, 45::int)
       )
     )
@@ -13517,8 +13529,8 @@ FROM
           LEFT JOIN "h" as "t11" ON "t9"."cu" = "t11"."cu"
         WHERE
           "t9"."cv" = 4797271::int
-          and coalesce ("t9"."cs"::datetime, "t9"."a"::datetime) = '2024-08-14 0:00:00.0 +00:00:00'::datetime
           and "t8"."z" = 8::int
+          and coalesce ("t9"."cs"::datetime, "t9"."a"::datetime) = '2024-08-14 0:00:00.0 +00:00:00'::datetime
           and coalesce ("t3"."aw"::int, "t9"."bf"::int) in (42::int, 45::int)
       ) as "cte2"
   ) as "t12"
@@ -13748,7 +13760,7 @@ subquery $1:
           )
             join on (
               (
-                ROW(t4.cv::int, t4.ag::int) = ROW(t5.cv::int, t5.x::int)
+                ROW(t4.ag::int, t4.cv::int) = ROW(t5.x::int, t5.cv::int)
                 and t5.db::int is null
                 and t5.da::int is null
               )
@@ -13781,11 +13793,11 @@ subquery $2:
     selection (
       (
         t9.cv::int = 4797271::int
+        and t7.z::int = 8::int
         and coalesce(
           t9.cs::datetime::datetime,
           t9.a::datetime::datetime
         )::datetime = '2024-08-14 0:00:00.0 +00:00:00'::datetime
-        and t7.z::int = 8::int
         and coalesce(t3.aw::int::int, t9.bf::int::int)::int in ROW(42::int, 45::int)
       )
     )
@@ -13870,9 +13882,9 @@ FROM
       and "t4"."cv" = "t3"."cv"
       and "t4"."ai" < 0::int
       INNER JOIN "w" as "t5" INDEXED BY "ix_g" ON "t5"."x" = "t4"."ag"
+      and "t5"."cv" = "t4"."cv"
       and "t5"."db" is null
       and "t5"."da" is null
-      and "t5"."cv" = "t4"."cv"
       INNER JOIN "l" as "t6" INDEXED BY "ix_d" ON "t6"."ag" = "t5"."bs"
       and "t6"."cv" = "t5"."cv"
       and coalesce ("t6"."bb"::int, 0::int) <> 1::int
@@ -13907,8 +13919,8 @@ FROM
       and "t8"."ay" = "t3"."ay"
     WHERE
       "t9"."cv" = 4797271::int
-      and coalesce ("t9"."cs"::datetime, "t9"."a"::datetime) = '2024-08-14 0:00:00.0 +00:00:00'::datetime
       and "t7"."z" = 8::int
+      and coalesce ("t9"."cs"::datetime, "t9"."a"::datetime) = '2024-08-14 0:00:00.0 +00:00:00'::datetime
       and coalesce ("t3"."aw"::int, "t9"."bf"::int) in (42::int, 45::int)
   ) as "cte2"
 ''
@@ -14026,9 +14038,9 @@ union all
       selection (
         (
           a.cv::int = 4797271::int
-          and a.aw::int in ROW(42::int, 45::int)
           and a.bm::int = 2023::int
           and a.bk::int = 9::int
+          and a.aw::int in ROW(42::int, 45::int)
         )
       )
         scan a
@@ -14114,9 +14126,9 @@ FROM
   "a"
 WHERE
   "a"."cv" = 4797271::int
-  and "a"."aw" in (42::int, 45::int)
   and "a"."bm" = 2023::int
   and "a"."bk" = 9::int
+  and "a"."aw" in (42::int, 45::int)
 GROUP BY
   "a"."a"
 UNION ALL
@@ -14246,9 +14258,9 @@ union
     selection (
       (
         t0.cv::int = 4797271::int
-        and t0.aw::int in ROW(42::int, 45::int)
         and t0.bm::int = 2023::int
         and t0.bk::int = 9::int
+        and t0.aw::int in ROW(42::int, 45::int)
       )
     )
       left join on (
@@ -14319,9 +14331,9 @@ FROM
   and "t0"."ay" = "t1"."ay"
 WHERE
   "t0"."cv" = 4797271::int
-  and "t0"."aw" in (42::int, 45::int)
   and "t0"."bm" = 2023::int
   and "t0"."bk" = 9::int
+  and "t0"."aw" in (42::int, 45::int)
 UNION
 SELECT DISTINCT
   "t2"."ay" as "c0",
@@ -15209,19 +15221,20 @@ projection (
   sum(t0.az::decimal::decimal)::decimal -> c2
 )
   group by (t1.cq::int)
-    selection (
-      (
-        t0.cv::int = 3023424::int
-        and not t3.ap::bool
-        and t0.az::decimal > 0::int
-      )
-    )
+    selection (not t3.ap::bool)
       left join on (t1.cu::int = t3.br::int)
         join on (
-          ROW(t0.b::int, t0.cv::int) = ROW(t2.b::int, t2.cv::int)
+          (
+            t0.b::int = t2.b::int
+            and t2.cv::int = 3023424::int
+          )
         )
           join on (
-            ROW(t0.au::int, t0.cv::int) = ROW(t1.ag::int, t1.cv::int)
+            (
+              t0.au::int = t1.ag::int
+              and ROW(t0.cv::int, t1.cv::int) = ROW(3023424::int, 3023424::int)
+              and t0.az::decimal > 0::int
+            )
           )
             scan v -> t0
             scan y -> t1
@@ -15246,14 +15259,14 @@ SELECT
 FROM
   "v" as "t0"
   INNER JOIN "y" as "t1" ON "t0"."au" = "t1"."ag"
-  and "t0"."cv" = "t1"."cv"
+  and "t1"."cv" = 3023424::int
+  and "t0"."cv" = 3023424::int
+  and "t0"."az" > 0::int
   INNER JOIN "x" as "t2" ON "t0"."b" = "t2"."b"
-  and "t0"."cv" = "t2"."cv"
+  and "t2"."cv" = 3023424::int
   LEFT JOIN "i" as "t3" ON "t1"."cu" = "t3"."br"
 WHERE
-  "t0"."cv" = 3023424::int
-  and not "t3"."ap"
-  and "t0"."az" > 0::int
+  not "t3"."ap"
 GROUP BY
   "t1"."cq"
 ''
@@ -16097,10 +16110,10 @@ projection (
   selection (
     (
       t0.cv::int = 3023424::int
+      and t2.cw::int = 3::int
       and t4.ag::int is null
       and (t0.h::int is null or t0.h::int = -1::int)
       and not t2.cw::int is null
-      and t2.cw::int = 3::int
     )
   )
     left join on (
@@ -16155,13 +16168,13 @@ FROM
   and "t4"."cv" = "t0"."cv"
 WHERE
   "t0"."cv" = 3023424::int
+  and "t2"."cw" = 3::int
   and "t4"."ag" is null
   and (
     "t0"."h" is null
     or "t0"."h" = (-1)::int
   )
   and not "t2"."cw" is null
-  and "t2"."cw" = 3::int
 ''
 plan:
     [0] SEARCH TABLE n AS t0 USING COVERING INDEX ix_al (cv=?) (~9 rows)
@@ -16522,19 +16535,20 @@ projection (
   sum(t0.az::decimal::decimal)::decimal -> c2
 )
   group by (t1.cq::int)
-    selection (
-      (
-        t0.cv::int = 3023424::int
-        and not t3.ap::bool
-        and t0.az::decimal > 0::int
-      )
-    )
+    selection (not t3.ap::bool)
       left join on (t1.cu::int = t3.br::int)
         join on (
-          ROW(t0.b::int, t0.cv::int) = ROW(t2.b::int, t2.cv::int)
+          (
+            t0.b::int = t2.b::int
+            and t2.cv::int = 3023424::int
+          )
         )
           join on (
-            ROW(t0.au::int, t0.cv::int) = ROW(t1.ag::int, t1.cv::int)
+            (
+              t0.au::int = t1.ag::int
+              and ROW(t0.cv::int, t1.cv::int) = ROW(3023424::int, 3023424::int)
+              and t0.az::decimal > 0::int
+            )
           )
             scan v -> t0
             scan y -> t1
@@ -16559,14 +16573,14 @@ SELECT
 FROM
   "v" as "t0"
   INNER JOIN "y" as "t1" ON "t0"."au" = "t1"."ag"
-  and "t0"."cv" = "t1"."cv"
+  and "t1"."cv" = 3023424::int
+  and "t0"."cv" = 3023424::int
+  and "t0"."az" > 0::int
   INNER JOIN "x" as "t2" ON "t0"."b" = "t2"."b"
-  and "t0"."cv" = "t2"."cv"
+  and "t2"."cv" = 3023424::int
   LEFT JOIN "i" as "t3" ON "t1"."cu" = "t3"."br"
 WHERE
-  "t0"."cv" = 3023424::int
-  and not "t3"."ap"
-  and "t0"."az" > 0::int
+  not "t3"."ap"
 GROUP BY
   "t1"."cq"
 ''
@@ -16852,7 +16866,7 @@ subquery $1:
     end -> c9,
     t5.d::decimal -> d
   )
-    selection ((t8.z::int = 6::int and t3.cq::int = 4::int))
+    selection (t8.z::int = 6::int)
       left join on (t8.cw::int = t6.cw::int)
         left join on (
           ROW(t6.ag::int, t6.cv::int) = ROW(t7.b::int, t7.cv::int)
@@ -16877,7 +16891,10 @@ subquery $1:
                 )
               )
                 join on (
-                  ROW(t2.au::int, t2.cv::int) = ROW(t3.ag::int, t3.cv::int)
+                  (
+                    ROW(t2.au::int, t2.cv::int) = ROW(t3.ag::int, t3.cv::int)
+                    and t3.cq::int = 4::int
+                  )
                 )
                   scan cte t2($0)
                   scan y -> t3 (indexed by ix_i)
@@ -16996,6 +17013,7 @@ FROM
           ) as "t2"
           INNER JOIN "y" as "t3" INDEXED BY "ix_i" ON "t3"."ag" = "t2"."au"
           and "t3"."cv" = "t2"."cv"
+          and "t3"."cq" = 4::int
           INNER JOIN "v" as "t4" INDEXED BY "ix_f" ON "t4"."b" = "t2"."ag"
           and "t4"."cv" = "t3"."cv"
           and "t4"."ai" > 0::int
@@ -17011,7 +17029,6 @@ FROM
           LEFT JOIN "f" as "t8" ON "t8"."cw" = "t6"."cw"
         WHERE
           "t8"."z" = 6::int
-          and "t3"."cq" = 4::int
       ) as "cte1"
       LEFT JOIN "ad" as "t9" ON "t9"."cv" = "cte1"."cv"
       and "t9"."ay" = "cte1"."ay"
@@ -17175,7 +17192,7 @@ subquery $1:
       else -1::int
     end -> d
   )
-    selection ((t8.z::int = 6::int and t3.cq::int = 4::int))
+    selection (t8.z::int = 6::int)
       left join on (t8.cw::int = t6.cw::int)
         left join on (
           ROW(t6.ag::int, t6.cv::int) = ROW(t7.b::int, t7.cv::int)
@@ -17200,7 +17217,10 @@ subquery $1:
                 )
               )
                 join on (
-                  ROW(t2.au::int, t2.cv::int) = ROW(t3.ag::int, t3.cv::int)
+                  (
+                    ROW(t2.au::int, t2.cv::int) = ROW(t3.ag::int, t3.cv::int)
+                    and t3.cq::int = 4::int
+                  )
                 )
                   scan cte t2($0)
                   scan y -> t3 (indexed by ix_i)
@@ -17266,6 +17286,7 @@ FROM
       ) as "t2"
       INNER JOIN "y" as "t3" INDEXED BY "ix_i" ON "t3"."ag" = "t2"."au"
       and "t3"."cv" = "t2"."cv"
+      and "t3"."cq" = 4::int
       INNER JOIN "v" as "t4" INDEXED BY "ix_f" ON "t4"."b" = "t2"."ag"
       and "t4"."cv" = "t3"."cv"
       and "t4"."ai" > 0::int
@@ -17281,7 +17302,6 @@ FROM
       LEFT JOIN "f" as "t8" ON "t8"."cw" = "t6"."cw"
     WHERE
       "t8"."z" = 6::int
-      and "t3"."cq" = 4::int
   ) as "cte1"
 ''
 plan:
@@ -17448,7 +17468,7 @@ subquery $1:
     t6.cu::int -> cu,
     t9.cx::text -> cx
   )
-    selection ((t8.z::int = 6::int and t3.cq::int = 4::int))
+    selection (t8.z::int = 6::int)
       left join on (
         ROW(t3.cv::int, t3.ay::text) = ROW(t9.cv::int, t9.ay::text)
       )
@@ -17476,7 +17496,10 @@ subquery $1:
                   )
                 )
                   join on (
-                    ROW(t2.au::int, t2.cv::int) = ROW(t3.ag::int, t3.cv::int)
+                    (
+                      ROW(t2.au::int, t2.cv::int) = ROW(t3.ag::int, t3.cv::int)
+                      and t3.cq::int = 4::int
+                    )
                   )
                     scan cte t2($0)
                     scan y -> t3 (indexed by ix_i)
@@ -17549,6 +17572,7 @@ FROM
       ) as "t2"
       INNER JOIN "y" as "t3" INDEXED BY "ix_i" ON "t3"."ag" = "t2"."au"
       and "t3"."cv" = "t2"."cv"
+      and "t3"."cq" = 4::int
       INNER JOIN "v" as "t4" INDEXED BY "ix_f" ON "t4"."b" = "t2"."ag"
       and "t3"."cv" = "t4"."cv"
       and "t4"."ai" > 0::int
@@ -17566,7 +17590,6 @@ FROM
       and "t9"."ay" = "t3"."ay"
     WHERE
       "t8"."z" = 6::int
-      and "t3"."cq" = 4::int
   ) as "cte1"
 ''
 plan:
@@ -17868,19 +17891,20 @@ projection (
   sum(t0.az::decimal::decimal)::decimal -> c2
 )
   group by (t1.cq::int)
-    selection (
-      (
-        t0.cv::int = 3023424::int
-        and not t3.ap::bool
-        and t0.az::decimal > 0::int
-      )
-    )
+    selection (not t3.ap::bool)
       left join on (t1.cu::int = t3.br::int)
         join on (
-          ROW(t0.b::int, t0.cv::int) = ROW(t2.b::int, t2.cv::int)
+          (
+            t0.b::int = t2.b::int
+            and t2.cv::int = 3023424::int
+          )
         )
           join on (
-            ROW(t0.au::int, t0.cv::int) = ROW(t1.ag::int, t1.cv::int)
+            (
+              t0.au::int = t1.ag::int
+              and ROW(t0.cv::int, t1.cv::int) = ROW(3023424::int, 3023424::int)
+              and t0.az::decimal > 0::int
+            )
           )
             scan v -> t0
             scan y -> t1
@@ -17905,14 +17929,14 @@ SELECT
 FROM
   "v" as "t0"
   INNER JOIN "y" as "t1" ON "t0"."au" = "t1"."ag"
-  and "t0"."cv" = "t1"."cv"
+  and "t1"."cv" = 3023424::int
+  and "t0"."cv" = 3023424::int
+  and "t0"."az" > 0::int
   INNER JOIN "x" as "t2" ON "t0"."b" = "t2"."b"
-  and "t0"."cv" = "t2"."cv"
+  and "t2"."cv" = 3023424::int
   LEFT JOIN "i" as "t3" ON "t1"."cu" = "t3"."br"
 WHERE
-  "t0"."cv" = 3023424::int
-  and not "t3"."ap"
-  and "t0"."az" > 0::int
+  not "t3"."ap"
 GROUP BY
   "t1"."cq"
 ''
@@ -18562,17 +18586,15 @@ WHERE
 ──────────────────────────────────────────────────────────────────────
 ''
 projection (t0.au::int -> c0)
-  selection (
+  join on (
     (
-      t0.cv::int = 2466827::int
+      t0.b::int = t1.b::int
+      and ROW(t0.cv::int, t1.cv::int) = ROW(2466827::int, 2466827::int)
       and t0.az::decimal > 0::int
     )
   )
-    join on (
-      ROW(t0.b::int, t0.cv::int) = ROW(t1.b::int, t1.cv::int)
-    )
-      scan v -> t0
-      scan x -> t1
+    scan v -> t0
+    scan x -> t1
 ''
 ──────────────────────────────────────────────────────────────────────
  # Raw plan                                                           
@@ -18587,9 +18609,8 @@ SELECT DISTINCT
 FROM
   "v" as "t0"
   INNER JOIN "x" as "t1" ON "t0"."b" = "t1"."b"
-  and "t0"."cv" = "t1"."cv"
-WHERE
-  "t0"."cv" = 2466827::int
+  and "t1"."cv" = 2466827::int
+  and "t0"."cv" = 2466827::int
   and "t0"."az" > 0::int
 ''
 plan:
@@ -18653,8 +18674,8 @@ projection (count(*)::int -> c0)
       selection (
         (
           t0.cv::int = 2466827::int
-          and t0.ag::int in ROW(126412759::int, 126412766::int, 566228222::int)
           and t0.cq::int = 4::int
+          and t0.ag::int in ROW(126412759::int, 126412766::int, 566228222::int)
         )
       )
         left join on (
@@ -18693,8 +18714,8 @@ FROM
       and "t0"."ay" = "t2"."ay"
     WHERE
       "t0"."cv" = 2466827::int
-      and "t0"."ag" in (126412759::int, 126412766::int, 566228222::int)
       and "t0"."cq" = 4::int
+      and "t0"."ag" in (126412759::int, 126412766::int, 566228222::int)
   ) as "unnamed_subquery"
 ''
 plan:
@@ -18820,8 +18841,8 @@ subquery $0:
       selection (
         (
           t0.cv::int = 2466827::int
-          and t0.ag::int in ROW(126412759::int, 126412766::int, 566228222::int)
           and t0.cq::int = 4::int
+          and t0.ag::int in ROW(126412759::int, 126412766::int, 566228222::int)
         )
       )
         left join on (t0.cv::int = t2.cv::int)
@@ -18913,8 +18934,8 @@ FROM
               LEFT JOIN "ab" as "t2" ON "t0"."cv" = "t2"."cv"
             WHERE
               "t0"."cv" = 2466827::int
-              and "t0"."ag" in (126412759::int, 126412766::int, 566228222::int)
               and "t0"."cq" = 4::int
+              and "t0"."ag" in (126412759::int, 126412766::int, 566228222::int)
             GROUP BY
               "t0"."cq",
               "t2"."aj",
@@ -19535,7 +19556,10 @@ limit 2147483647
       )
     )
       join on (
-        ROW(t0.cv::int, t0.ay::text) = ROW(t1.cv::int, t1.ay::text)
+        (
+          t0.ay::text = t1.ay::text
+          and ROW(t1.cv::int, t0.cv::int) = ROW(3023424::int, 3023424::int)
+        )
       )
         scan y -> t0
         scan ad -> t1
@@ -19553,8 +19577,9 @@ SELECT DISTINCT
   "t1"."cx" as "c1"
 FROM
   "y" as "t0"
-  INNER JOIN "ad" as "t1" ON "t0"."cv" = "t1"."cv"
-  and "t0"."ay" = "t1"."ay"
+  INNER JOIN "ad" as "t1" ON "t0"."ay" = "t1"."ay"
+  and "t0"."cv" = 3023424::int
+  and "t1"."cv" = 3023424::int
 WHERE
   "t0"."cv" = 3023424::int
   and (
@@ -19566,7 +19591,7 @@ LIMIT
   2147483647
 ''
 plan:
-    [0] SEARCH TABLE y AS t0 USING COVERING INDEX ix_bv (cv=?) (~10 rows)
+    [0] SEARCH TABLE y AS t0 USING COVERING INDEX ix_bv (cv=?) (~9 rows)
         [0] SEARCH TABLE ad AS t1 USING PRIMARY KEY (cv=? AND ay=?) (~1 row)
     [0] USE TEMP B-TREE FOR DISTINCT
 ''
@@ -19598,10 +19623,14 @@ LIMIT
 ''
 limit 20
   projection (t0.bg::text -> c0, t1.bc::text -> c1)
-    selection (t0.cv::int = 3023424::int)
-      join on (t0.bg::text = t1.bg::text)
-        scan y -> t0
-        scan j -> t1
+    join on (
+      (
+        t0.bg::text = t1.bg::text
+        and t0.cv::int = 3023424::int
+      )
+    )
+      scan y -> t0
+      scan j -> t1
 ''
 ──────────────────────────────────────────────────────────────────────
  # Raw plan                                                           
@@ -19617,8 +19646,7 @@ SELECT DISTINCT
 FROM
   "y" as "t0"
   INNER JOIN "j" as "t1" ON "t0"."bg" = "t1"."bg"
-WHERE
-  "t0"."cv" = 3023424::int
+  and "t0"."cv" = 3023424::int
 LIMIT
   20
 ''

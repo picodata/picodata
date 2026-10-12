@@ -68,20 +68,19 @@ WHERE "t3"."name" = '123';
 ──────────────────────────────────────────────────────────────────────
 ''
 projection (t3.id::int -> id, t3.name::text -> name, t8.tid::int -> tid)
-  selection (t3.name::text = '123'::text)
-    join on (t3.id::int = t8.tid::int)
-      scan t3
-        union all
-          projection (space_simple_shard_key.id::int -> id, space_simple_shard_key.name::text -> name)
-            selection (space_simple_shard_key."sysOp"::int < 1::int)
-              scan space_simple_shard_key
-          projection (space_simple_shard_key_hist.id::int -> id, space_simple_shard_key_hist.name::text -> name)
-            selection (space_simple_shard_key_hist."sysOp"::int > 0::int)
-              scan space_simple_shard_key_hist
-      scan t8
-        projection (testing_space.id::int -> tid)
-          selection (testing_space.id::int <> 1::int)
-            scan testing_space
+  join on ((t3.id::int = t8.tid::int and t3.name::text = '123'::text))
+    scan t3
+      union all
+        projection (space_simple_shard_key.id::int -> id, space_simple_shard_key.name::text -> name)
+          selection (space_simple_shard_key."sysOp"::int < 1::int)
+            scan space_simple_shard_key
+        projection (space_simple_shard_key_hist.id::int -> id, space_simple_shard_key_hist.name::text -> name)
+          selection (space_simple_shard_key_hist."sysOp"::int > 0::int)
+            scan space_simple_shard_key_hist
+    scan t8
+      projection (testing_space.id::int -> tid)
+        selection (testing_space.id::int <> 1::int)
+          scan testing_space
 ''
 ──────────────────────────────────────────────────────────────────────
  # Buckets                                                            
@@ -173,21 +172,20 @@ WHERE "t3"."id" = 2;
 ──────────────────────────────────────────────────────────────────────
 ''
 projection (t3.id::int -> id, t3.a::int -> a, t8.id1::int -> id1)
-  selection (t3.id::int = 2::int)
-    join on (t3.id::int + t3.a::int * 2::int = t8.id1::int + 4::int)
-      scan t3
-        union all
-          projection (arithmetic_space.id::int -> id, arithmetic_space.a::int -> a)
-            selection (arithmetic_space.c::int < 0::int)
-              scan arithmetic_space
-          projection (arithmetic_space.id::int -> id, arithmetic_space.a::int -> a)
-            selection (arithmetic_space.c::int > 0::int)
-              scan arithmetic_space
-      motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
-        scan t8
-          projection (arithmetic_space2.id::int -> id1)
-            selection (arithmetic_space2.c::int < 0::int)
-              scan arithmetic_space2
+  join on ((t3.id::int = 2::int and t3.id::int + t3.a::int * 2::int = t8.id1::int + 4::int))
+    scan t3
+      union all
+        projection (arithmetic_space.id::int -> id, arithmetic_space.a::int -> a)
+          selection (arithmetic_space.c::int < 0::int)
+            scan arithmetic_space
+        projection (arithmetic_space.id::int -> id, arithmetic_space.a::int -> a)
+          selection (arithmetic_space.c::int > 0::int)
+            scan arithmetic_space
+    motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
+      scan t8
+        projection (arithmetic_space2.id::int -> id1)
+          selection (arithmetic_space2.c::int < 0::int)
+            scan arithmetic_space2
 ''
 ──────────────────────────────────────────────────────────────────────
  # Buckets                                                            
@@ -212,21 +210,20 @@ WHERE "t3"."id" = 2;
 ──────────────────────────────────────────────────────────────────────
 ''
 projection (t3.id::int -> id, t3.a::int -> a, t8.id1::int -> id1)
-  selection (t3.id::int = 2::int)
-    join on (t3.id::int + t3.a::int * 2::int = t8.id1::int + 4::int)
-      scan t3
-        union all
-          projection (arithmetic_space.id::int -> id, arithmetic_space.a::int -> a)
-            selection (arithmetic_space.c::int + arithmetic_space.a::int < 0::int)
-              scan arithmetic_space
-          projection (arithmetic_space.id::int -> id, arithmetic_space.a::int -> a)
-            selection (arithmetic_space.c::int > 0::int)
-              scan arithmetic_space
-      motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
-        scan t8
-          projection (arithmetic_space2.id::int -> id1)
-            selection (arithmetic_space2.c::int < 0::int)
-              scan arithmetic_space2
+  join on ((t3.id::int = 2::int and t3.id::int + t3.a::int * 2::int = t8.id1::int + 4::int))
+    scan t3
+      union all
+        projection (arithmetic_space.id::int -> id, arithmetic_space.a::int -> a)
+          selection (arithmetic_space.c::int + arithmetic_space.a::int < 0::int)
+            scan arithmetic_space
+        projection (arithmetic_space.id::int -> id, arithmetic_space.a::int -> a)
+          selection (arithmetic_space.c::int > 0::int)
+            scan arithmetic_space
+    motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
+      scan t8
+        projection (arithmetic_space2.id::int -> id1)
+          selection (arithmetic_space2.c::int < 0::int)
+            scan arithmetic_space2
 ''
 ──────────────────────────────────────────────────────────────────────
  # Buckets                                                            
@@ -544,7 +541,7 @@ EXPLAIN (RAW) DELETE FROM testing_space WHERE "product_units" < 10 AND "name" = 
 │ 1. Query (WHOLE STORAGE) │
 ╰──────────────────────────╯
 ''
-SELECT "testing_space"."id" as "pk_col_0" FROM "testing_space" WHERE "testing_space"."product_units" < 10::int and "testing_space"."name" = 'beluga'::text
+SELECT "testing_space"."id" as "pk_col_0" FROM "testing_space" WHERE "testing_space"."name" = 'beluga'::text and "testing_space"."product_units" < 10::int
 ''
 plan:
     [0] SCAN TABLE testing_space (~262144 rows)
@@ -790,7 +787,7 @@ EXPLAIN (RAW) SELECT g.name, COUNT(*) AS global_rows, SUM(g.product_units) AS gl
 │ 1. Query (WHOLE STORAGE) │
 ╰──────────────────────────╯
 ''
-SELECT "g"."name" as "gr_expr_1", count (*) as "count_1", sum ("l"."product_units"::int) as "sum_3", sum ("g"."product_units"::int) as "sum_2" FROM "testing_space_global" as "g" INNER JOIN "testing_space" as "l" ON "g"."name" = "l"."name" WHERE "g"."product_units" > 5::int GROUP BY "g"."name"
+SELECT "g"."name" as "gr_expr_1", count (*) as "count_1", sum ("l"."product_units"::int) as "sum_3", sum ("g"."product_units"::int) as "sum_2" FROM "testing_space_global" as "g" INNER JOIN "testing_space" as "l" ON "g"."name" = "l"."name" and "g"."product_units" > 5::int GROUP BY "g"."name"
 ''
 plan:
     [0] SCAN TABLE testing_space_global AS g (~983040 rows)

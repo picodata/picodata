@@ -794,7 +794,6 @@ fn explicit_bucket_id_decimal_parameter_stays_single_node_for_aggregate() {
 }
 
 // A param of another type than the key is not a pin.
-#[cfg(feature = "enrich_restrictions")]
 #[test]
 fn sharding_key_decimal_parameter_is_not_a_pin() {
     let query = r#"SELECT count(*)
@@ -918,13 +917,14 @@ fn join_chain_3() {
 
     insta::assert_snapshot!(explain_logical(&plan).unwrap(), @r#"
     projection (t1.id::int -> id, t1."sysFrom"::int -> "sysFrom", t1."FIRST_NAME"::text -> "FIRST_NAME", t1.sys_op::int -> sys_op, t2.id::int -> id, t2."sysFrom"::int -> "sysFrom", t2."FIRST_NAME"::text -> "FIRST_NAME", t2.sys_op::int -> sys_op, t3.id::int -> id, t3."sysFrom"::int -> "sysFrom", t3."FIRST_NAME"::text -> "FIRST_NAME", t3.sys_op::int -> sys_op)
-      join on ((t2."sysFrom"::int = t3."sysFrom"::int and t3.id::int = 2::int))
+      join on (t3."sysFrom"::int = t2."sysFrom"::int)
         join on ((t1."sysFrom"::int = t2."sysFrom"::int and ROW(t2.id::int, t1.id::int) = ROW(1::int, 1::int)))
           scan test_space -> t1
           scan test_space -> t2
         motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
           projection (t3.id::int -> id, t3."sysFrom"::int -> "sysFrom", t3."FIRST_NAME"::text -> "FIRST_NAME", t3.sys_op::int -> sys_op, t3.bucket_id::int -> bucket_id)
-            scan test_space -> t3
+            selection (t3.id::int = 2::int)
+              scan test_space -> t3
     "#);
 }
 
@@ -1080,10 +1080,9 @@ fn join_bucket_id_eq_in_where() {
     let plan = sql_to_optimized_ir(input, vec![]);
     insta::assert_snapshot!(explain_logical(&plan).unwrap(), @r#"
     projection (t1.id::int -> id, t1."sysFrom"::int -> "sysFrom", t1."FIRST_NAME"::text -> "FIRST_NAME", t1.sys_op::int -> sys_op, t2.id::int -> id, t2."sysFrom"::int -> "sysFrom", t2."FIRST_NAME"::text -> "FIRST_NAME", t2.sys_op::int -> sys_op)
-      selection (t1.bucket_id::int = t2.bucket_id::int)
-        join on (true::bool)
-          scan test_space -> t1
-          scan test_space -> t2
+      join on (t1.bucket_id::int = t2.bucket_id::int)
+        scan test_space -> t1
+        scan test_space -> t2
     "#);
 }
 
@@ -1176,13 +1175,11 @@ fn inner_above_left_join_diagnostic() {
 }
 
 mod between;
-#[cfg(feature = "enrich_restrictions")]
 mod conjunct_proof;
 mod except;
 mod gathered_join;
 mod left_join_global;
 mod not_in;
-#[cfg(feature = "enrich_restrictions")]
 mod operand_filters;
 mod segment;
 mod single_bucket;
@@ -1415,26 +1412,7 @@ fn scalar_aggregate_on_single_shard_join_under_union_all() {
         JOIN (SELECT "a" FROM "t5" WHERE "a" = 1) AS r ON l."a" = r."a"
         UNION ALL SELECT "a" FROM "t5" WHERE "a" = 4"#;
     let plan = sql_to_optimized_ir(query, vec![]);
-    #[cfg(not(feature = "enrich_restrictions"))]
-    insta::assert_snapshot!(explain_logical(&plan).unwrap(), @r"
-    union all
-      motion [policy: segment([ref(n)]), program: ReshardIfNeeded]
-        projection (count(*)::int -> n)
-          join on (l.a::int = r.a::int)
-            scan l
-              projection (t5.a::int -> a)
-                selection (t5.a::int = 1::int)
-                  scan t5
-            scan r
-              projection (t5.a::int -> a)
-                selection (t5.a::int = 1::int)
-                  scan t5
-      projection (t5.a::int -> a)
-        selection (t5.a::int = 4::int)
-          scan t5
-    ");
     // Enrichment folds the join condition implied by both filters.
-    #[cfg(feature = "enrich_restrictions")]
     insta::assert_snapshot!(explain_logical(&plan).unwrap(), @r"
     union all
       motion [policy: segment([ref(n)]), program: ReshardIfNeeded]
@@ -1760,7 +1738,6 @@ fn motions_cache_matches_recomputation() {
 /// The sharding-key filter is pushed below the join with a global table. A
 /// NULL binding empties that side and routes the join to any single node, so
 /// ORDER BY still needs no motion.
-#[cfg(feature = "enrich_restrictions")]
 #[test]
 fn prepared_sharding_key_pushed_below_global_join_stays_single_node() {
     let query = r#"SELECT * FROM "t5" JOIN "global_t" ON true WHERE "t5"."a" = $1 ORDER BY 1"#;

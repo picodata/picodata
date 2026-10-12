@@ -69,6 +69,7 @@ pub use listener::{
 
 pub const DEFAULT_CONFIG_FILE_NAME: &str = "picodata.yaml";
 pub(crate) const DEFAULT_SQL_PREEMPTION: bool = false;
+pub(crate) const DEFAULT_SQL_PREDICATE_PROPAGATION: bool = true;
 pub(crate) const DEFAULT_SQL_PREEMPTION_INTERVAL_US: u64 = 500;
 pub(crate) const DEFAULT_SQL_PREEMPTION_OPCODE_MAX: u64 = 1024;
 pub(crate) const DEFAULT_SQL_LOG: bool = false;
@@ -2754,6 +2755,13 @@ pub struct AlterSystemParameters {
     #[introspection(config_default = DEFAULT_SQL_PARSE_STEP_MAX)]
     pub sql_parse_step_max: u64,
 
+    /// Whether the planner derives conditions from the equalities of a query
+    /// and moves conditions down the plan, below joins and Motions. Off, every
+    /// condition stays where the query states it.
+    #[introspection(sbroad_type = SbroadType::Boolean)]
+    #[introspection(config_default = DEFAULT_SQL_PREDICATE_PROPAGATION)]
+    pub sql_predicate_propagation: bool,
+
     /// DQL replicaset data reading strategy.
     /// Allowed values: "leader", "replica", "any".
     /// Default value: "leader".
@@ -3695,6 +3703,11 @@ pub fn apply_alter_system_parameter(
     } else if name == system_parameter_name!(sql_parse_step_max) {
         let value = v.as_u64().expect("type is already checked");
         ::sql::frontend::sql::set_step_max(usize::try_from(value).unwrap_or(usize::MAX));
+    } else if name == system_parameter_name!(sql_predicate_propagation) {
+        let value = v.as_bool().expect("type is already checked");
+        ::sql::ir::transformation::set_predicate_propagation(value);
+        // A cached plan keeps the conditions of the mode it was made in.
+        crate::sql::router::flush_plan_cache()?;
     } else if name == system_parameter_name!(read_preference) {
         let value = v.as_str().expect("type is already checked");
         let value = options::ReadPreference::from_str(value).expect("value is already checked");

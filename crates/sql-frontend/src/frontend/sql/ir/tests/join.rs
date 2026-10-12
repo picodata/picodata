@@ -17,20 +17,21 @@ fn multi_join1() {
 
     insta::assert_snapshot!(explain_logical(&plan).unwrap(), @r"
     projection (t1.identification_number::int -> identification_number, t1.product_code::text -> product_code, t2.id::int -> id, t3.id::int -> id)
-      selection ((t1.identification_number::int = 5::int and t1.product_code::text = '123'::text))
-        left join on (t1.identification_number::int = t3.id::int)
-          join on (t1.identification_number::int = t2.id::int)
-            scan t1
-              projection (hash_testing.identification_number::int -> identification_number, hash_testing.product_code::text -> product_code)
+      left join on (t1.identification_number::int = t3.id::int)
+        join on (true::bool)
+          scan t1
+            projection (hash_testing.identification_number::int -> identification_number, hash_testing.product_code::text -> product_code)
+              selection ((hash_testing.identification_number::int = 5::int and hash_testing.product_code::text = '123'::text))
                 scan hash_testing
-            motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
-              scan t2
-                projection (test_space.id::int -> id)
-                  scan test_space
           motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
-            scan t3
+            scan t2
               projection (test_space.id::int -> id)
-                scan test_space
+                selection (test_space.id::int = 5::int)
+                  scan test_space
+        motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
+          scan t3
+            projection (test_space.id::int -> id)
+              scan test_space
     ");
 }
 
@@ -193,7 +194,7 @@ fn cross_join() {
         FROM "t1_2" t1 CROSS JOIN "t3" t3"#;
     let plan = sql_to_optimized_ir(input, vec![]);
 
-    insta::assert_snapshot!(explain_logical(&plan).unwrap(), @"
+    insta::assert_snapshot!(explain_logical(&plan).unwrap(), @r"
     projection (t1.a::int -> a, t3.b::int -> b)
       join on (true::bool)
         scan t1_2 -> t1
@@ -210,7 +211,7 @@ fn cross_join_chain() {
         FROM "t1_2" t1 CROSS JOIN "global_t" g INNER JOIN "t3" t3 ON t3."b" = g."a""#;
     let plan = sql_to_optimized_ir(input, vec![]);
 
-    insta::assert_snapshot!(explain_logical(&plan).unwrap(), @"
+    insta::assert_snapshot!(explain_logical(&plan).unwrap(), @r"
     projection (t1.a::int -> a, t3.b::int -> b)
       join on (t3.b::int = g.a::int)
         join on (true::bool)

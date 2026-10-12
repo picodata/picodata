@@ -10,14 +10,14 @@ fn inner_join1() {
 
     let output = check_sql_with_snapshot(query, vec![], Snapshot::Latest);
     assert_yaml_snapshot!(output, @r#"
-    pattern: "SELECT \"hash_testing\".\"product_code\" FROM \"hash_testing\" INNER JOIN \"history\" ON \"hash_testing\".\"identification_number\" = \"history\".\"id\" WHERE \"hash_testing\".\"product_code\" = $1::text"
+    pattern: "SELECT \"hash_testing\".\"product_code\" FROM \"hash_testing\" INNER JOIN \"history\" ON \"hash_testing\".\"identification_number\" = \"history\".\"id\" and \"hash_testing\".\"product_code\" = $1::text"
     params:
       - String: a
     "#);
 
     let output = check_sql_with_snapshot(query, vec![], Snapshot::Oldest);
     assert_yaml_snapshot!(output, @r#"
-    pattern: "SELECT \"hash_testing\".\"product_code\" FROM \"hash_testing\" INNER JOIN \"history\" ON \"hash_testing\".\"identification_number\" = \"history\".\"id\" WHERE \"hash_testing\".\"product_code\" = $1::text"
+    pattern: "SELECT \"hash_testing\".\"product_code\" FROM \"hash_testing\" INNER JOIN \"history\" ON \"hash_testing\".\"identification_number\" = \"history\".\"id\" and \"hash_testing\".\"product_code\" = $1::text"
     params:
       - String: a
     "#);
@@ -32,16 +32,18 @@ fn inner_join2() {
 
     let output = check_sql_with_snapshot(query, vec![], Snapshot::Latest);
     assert_yaml_snapshot!(output, @r#"
-    pattern: "SELECT \"hash_testing\".\"product_code\" FROM \"hash_testing\" INNER JOIN (SELECT \"history\".\"id\" FROM \"history\" WHERE \"history\".\"id\" = $1::int) as \"t\" ON \"hash_testing\".\"identification_number\" = \"t\".\"id\" WHERE \"hash_testing\".\"product_code\" = $2::text"
+    pattern: "SELECT \"hash_testing\".\"product_code\" FROM \"hash_testing\" INNER JOIN (SELECT \"history\".\"id\" FROM \"history\" WHERE \"history\".\"id\" = $1::int) as \"t\" ON (\"hash_testing\".\"identification_number\", \"hash_testing\".\"product_code\") = ($2::int, $3::text)"
     params:
+      - Integer: 1
       - Integer: 1
       - String: a
     "#);
 
     let output = check_sql_with_snapshot(query, vec![], Snapshot::Oldest);
     assert_yaml_snapshot!(output, @r#"
-    pattern: "SELECT \"hash_testing\".\"product_code\" FROM \"hash_testing\" INNER JOIN (SELECT \"history\".\"id\" FROM \"history\" WHERE \"history\".\"id\" = $1::int) as \"t\" ON \"hash_testing\".\"identification_number\" = \"t\".\"id\" WHERE \"hash_testing\".\"product_code\" = $2::text"
+    pattern: "SELECT \"hash_testing\".\"product_code\" FROM \"hash_testing\" INNER JOIN (SELECT \"history\".\"id\" FROM \"history\" WHERE \"history\".\"id\" = $1::int) as \"t\" ON \"hash_testing\".\"identification_number\" = $2::int and \"hash_testing\".\"product_code\" = $3::text"
     params:
+      - Integer: 1
       - Integer: 1
       - String: a
     "#);

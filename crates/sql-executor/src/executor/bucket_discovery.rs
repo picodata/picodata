@@ -651,4 +651,4 @@ fn next_child(children: &mut impl Iterator<Item = Buckets>) -> Result<Buckets, S
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

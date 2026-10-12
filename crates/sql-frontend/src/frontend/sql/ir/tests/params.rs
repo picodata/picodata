@@ -86,11 +86,11 @@ fn front_params2() {
 
     let plan = sql_to_optimized_ir(pattern, vec![Value::Null, Value::from("hello")]);
 
-    insta::assert_snapshot!(explain_logical(&plan).unwrap(), @r#"
+    insta::assert_snapshot!(explain_logical(&plan).unwrap(), @r"
     projection (test_space.id::int -> id)
-      selection ((test_space.sys_op::int = NULL::unknown and test_space."FIRST_NAME"::text = 'hello'::text))
+      selection (false::bool)
         scan test_space
-    "#);
+    ");
 }
 
 // check cyrillic params support
@@ -101,11 +101,11 @@ fn front_params3() {
 
     let plan = sql_to_optimized_ir(pattern, vec![Value::Null, Value::from("кириллица")]);
 
-    insta::assert_snapshot!(explain_logical(&plan).unwrap(), @r#"
+    insta::assert_snapshot!(explain_logical(&plan).unwrap(), @r"
     projection (test_space.id::int -> id)
-      selection ((test_space.sys_op::int = NULL::unknown and test_space."FIRST_NAME"::text = 'кириллица'::text))
+      selection (false::bool)
         scan test_space
-    "#);
+    ");
 }
 
 // check symbols in values (grammar)

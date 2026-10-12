@@ -49,8 +49,7 @@ pub struct RestrictInfo {
     /// computes with a change of type (`a::double::int`): the distribution and
     /// the bucket walk take either for a copy of the key under the cast, which
     /// the rows are stored by.
-    /// Never set for a simple range (`a > 100`), which routes no bucket, nor
-    /// without the `enrich_restrictions` feature, whose passes alone read it.
+    /// Never set for a simple range (`a > 100`), which routes no bucket.
     reads_unstable_value: bool,
     /// The place of the clause in the order the local engine checks the
     /// conjuncts of the query as written, see `Plan::rank_restrictions`:
@@ -88,7 +87,6 @@ impl RestrictInfo {
     /// A clause built by a pass that knows what it reads: `slots`, no
     /// subquery, and whether it reads an unstable value. The same as
     /// [`Plan::restrict_infos`] gives, without a walk of the clause.
-    #[cfg_attr(not(feature = "enrich_restrictions"), allow(dead_code))]
     #[must_use]
     pub(super) fn derived(
         clause: NodeId,
@@ -112,7 +110,6 @@ impl RestrictInfo {
     }
 
     /// This clause with `rank`.
-    #[cfg_attr(not(feature = "enrich_restrictions"), allow(dead_code))]
     #[must_use]
     pub(super) fn with_rank(mut self, rank: u32) -> Self {
         self.rank = rank;
@@ -122,7 +119,6 @@ impl RestrictInfo {
     /// The info of `clause`, a copy of this one's clause reading each column
     /// `columns` maps it to: a walk of the copy finds the same columns in the
     /// same order, and one an unstable value stops from moving never moves.
-    #[cfg_attr(not(feature = "enrich_restrictions"), allow(dead_code))]
     #[must_use]
     pub(super) fn relocated(&self, clause: NodeId, columns: &AHashMap<Slot, Slot>) -> Self {
         let mut slots: SmallVec<[Slot; 2]> = SmallVec::with_capacity(self.slots.len());
@@ -218,14 +214,12 @@ impl Restrictions {
     }
 
     /// Append `infos` to the restriction of `rel_id`.
-    #[cfg_attr(not(feature = "enrich_restrictions"), allow(dead_code))]
     pub(super) fn extend(&mut self, rel_id: NodeId, infos: Vec<RestrictInfo>) {
         self.by_rel.entry(rel_id).or_default().clauses.extend(infos);
     }
 
     /// The clauses of `rel_id`, taken out to change them in place and
     /// [`Self::set`] them back.
-    #[cfg_attr(not(feature = "enrich_restrictions"), allow(dead_code))]
     pub(super) fn take(&mut self, rel_id: NodeId) -> Vec<RestrictInfo> {
         self.by_rel
             .get_mut(&rel_id)
@@ -234,19 +228,16 @@ impl Restrictions {
     }
 
     /// Forget the restriction of `rel_id`, a node gone from the tree.
-    #[cfg_attr(not(feature = "enrich_restrictions"), allow(dead_code))]
     pub(super) fn remove(&mut self, rel_id: NodeId) {
         self.by_rel.remove(&rel_id);
     }
 
     /// Make `infos` the whole restriction of `rel_id`.
-    #[cfg_attr(not(feature = "enrich_restrictions"), allow(dead_code))]
     pub(super) fn set(&mut self, rel_id: NodeId, infos: Vec<RestrictInfo>) {
         self.by_rel.insert(rel_id, Restriction { clauses: infos });
     }
 
     /// Give the clause `clause` of `rel_id` the rank `rank`.
-    #[cfg_attr(not(feature = "enrich_restrictions"), allow(dead_code))]
     pub(super) fn set_rank(&mut self, rel_id: NodeId, clause: NodeId, rank: u32) {
         if let Some(restriction) = self.by_rel.get_mut(&rel_id) {
             for info in &mut restriction.clauses {
@@ -259,7 +250,6 @@ impl Restrictions {
 
     /// Follow [`Plan::replace_target_in_relational`]`(rel_id, from, to)`: the
     /// clauses of `rel_id` reference `to` instead of `from`.
-    #[cfg_attr(not(feature = "enrich_restrictions"), allow(dead_code))]
     pub(super) fn retarget(&mut self, rel_id: NodeId, from: NodeId, to: NodeId) {
         if let Some(restriction) = self.by_rel.get_mut(&rel_id) {
             for info in &mut restriction.clauses {
@@ -275,6 +265,9 @@ pub(super) struct RestrictionBuilder<'p> {
     /// [`Self::cast_changes_type_below`] of each column asked: many clauses
     /// read one column, each down the same chain of subqueries.
     casts_below: RefCell<AHashMap<RelColumn, bool>>,
+    /// Tell [`RestrictInfo::reads_unstable_value`]: only predicate
+    /// propagation reads it.
+    check_types: bool,
 }
 
 impl<'p> RestrictionBuilder<'p> {
@@ -282,13 +275,19 @@ impl<'p> RestrictionBuilder<'p> {
         Self {
             plan,
             casts_below: RefCell::default(),
+            check_types: true,
         }
     }
 }
 
 impl<'p> RestrictionBuilder<'p> {
-    fn build(plan: &'p Plan, top_id: NodeId) -> Result<Restrictions, SbroadError> {
-        let builder = RestrictionBuilder::new(plan);
+    fn build(
+        plan: &'p Plan,
+        top_id: NodeId,
+        check_types: bool,
+    ) -> Result<Restrictions, SbroadError> {
+        let mut builder = RestrictionBuilder::new(plan);
+        builder.check_types = check_types;
         let ir_tree = PostOrder::new(&plan.nodes, |node| plan.nodes.rel_iter(node), top_id);
 
         let mut by_rel = AHashMap::new();
@@ -322,7 +321,7 @@ impl<'p> RestrictionBuilder<'p> {
 
     fn restrict_info(&self, clause: NodeId) -> Result<RestrictInfo, SbroadError> {
         // Only push-down and the transfer below a Motion read the flag.
-        let check_types = cfg!(feature = "enrich_restrictions") && !self.is_simple_range(clause)?;
+        let check_types = self.check_types && !self.is_simple_range(clause)?;
         let (slots, subqueries, reads_unstable_value) = self.clause_sources(clause, check_types)?;
         Ok(RestrictInfo {
             clause,
@@ -555,7 +554,8 @@ impl Plan {
         state: &mut PlanningState,
     ) -> Result<&mut Self, SbroadError> {
         // The ranks come with enrichment, if it has anything to do.
-        state.restrictions = Some(RestrictionBuilder::build(self, top_id)?);
+        let check_types = !state.propagation_off;
+        state.restrictions = Some(RestrictionBuilder::build(self, top_id, check_types)?);
         Ok(self)
     }
 
@@ -565,7 +565,6 @@ impl Plan {
     /// one, and each condition in its written order. Ranks start from 1:
     /// rank 0 is left for the clauses later passes add on their own. Return
     /// the order of the places, for the passes to come.
-    #[cfg(feature = "enrich_restrictions")]
     pub(super) fn rank_restrictions(
         &self,
         top_id: NodeId,
@@ -594,7 +593,6 @@ impl Plan {
     ///
     /// # Errors
     /// - Malformed expression node encountered while walking a clause.
-    #[cfg_attr(not(feature = "enrich_restrictions"), allow(dead_code))]
     pub(super) fn restrict_infos(
         &self,
         clauses: impl IntoIterator<Item = NodeId>,
@@ -612,7 +610,6 @@ impl Plan {
     ///
     /// # Errors
     /// - Malformed expression node encountered while walking the clause.
-    #[cfg_attr(not(feature = "enrich_restrictions"), allow(dead_code))]
     #[allow(clippy::type_complexity)]
     pub(super) fn clause_reads(
         &self,
@@ -627,12 +624,12 @@ impl Plan {
     /// full, independent rebuild gives. Entries outside the subtree are not
     /// checked, so a pass over part of the plan keeps them as they are.
     #[cfg(debug_assertions)]
-    #[cfg_attr(not(feature = "enrich_restrictions"), allow(dead_code))]
     pub(super) fn debug_assert_restrictions_fresh(&self, top_id: NodeId, state: &PlanningState) {
         let Some(stored) = state.restrictions.as_ref() else {
             return;
         };
-        let fresh = RestrictionBuilder::build(self, top_id).expect("restrictions rebuild");
+        let fresh = RestrictionBuilder::build(self, top_id, !state.propagation_off)
+            .expect("restrictions rebuild");
         for (rel_id, restriction) in &fresh.by_rel {
             debug_assert_eq!(
                 stored.for_rel(*rel_id),
@@ -697,8 +694,7 @@ mod tests {
             .iter()
             .map(RestrictInfo::reads_unstable_value)
             .collect();
-        let on = cfg!(feature = "enrich_restrictions");
-        assert_eq!(unstable, [on, on, false, false, on, on]);
+        assert_eq!(unstable, [true, true, false, false, true, true]);
         for (clause, info) in clauses.into_iter().zip(&one_go) {
             assert_eq!(
                 plan.restrict_infos([clause]).unwrap(),

@@ -21,7 +21,7 @@
 //! # Running
 //!
 //! ```sh
-//! taskset -c 2 cargo bench -p sql-planner --features enrich_restrictions --bench push_down
+//! taskset -c 2 cargo bench -p sql-planner --bench push_down
 //! ```
 
 use criterion::{black_box, criterion_group, criterion_main, BatchSize, BenchmarkId, Criterion};

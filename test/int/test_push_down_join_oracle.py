@@ -4,17 +4,15 @@ results against a sqlite oracle: the two tables share column names (`v`, `w`)
 and hold different data, so a reference moved to the wrong side of the join or
 to the wrong position changes the rows.
 
-The rows must match with and without `enrich_restrictions`; only a build with
-it (`--features sql-planner/enrich_restrictions`) moves the conjuncts. Without
-it the test checks the rows, then skips: the move was not exercised. With it,
-a push-down that moves nothing fails the test."""
+The rows must match with `sql_predicate_propagation` on and off. On, a
+push-down that moves nothing fails the test."""
 
 import sqlite3
 
 import pytest
 
 from conftest import Cluster
-from test_facts_bucket_proof import multiset, sql_literal, to_sqlite
+from test_facts_bucket_proof import multiset, set_propagation, sql_literal, to_sqlite
 
 TABLES = {
     "pa": ["k", "j", "v", "w"],
@@ -124,8 +122,7 @@ INSERT_CASES = [
     f"{SWAPPED_L} WHERE l.v IN (1, 5) OR r.v = 3",
 ]
 
-# Enrichment derives `r.j = 1` from `l.j = r.j AND l.j = 1`: it tells a build
-# with `enrich_restrictions` from one without, whatever the push-down does.
+# Enrichment derives `r.j = 1` from `l.j = r.j AND l.j = 1`.
 ENRICHED = f"EXPLAIN SELECT l.k {JOIN} WHERE l.j = 1"
 # Push-down moves `l.v > 1` into the `ON`; without it a filter stays.
 SENTINEL = f"EXPLAIN SELECT l.k {JOIN} WHERE l.v > 1"
@@ -157,12 +154,14 @@ def insert_select(router, body):
         router.sql("DELETE FROM pc")
 
 
-def test_push_down_join_oracle(cluster: Cluster):
+@pytest.mark.parametrize("propagation", [True, False])
+def test_push_down_join_oracle(cluster: Cluster, propagation: bool):
     for _ in range(2):
         cluster.add_instance(wait_online=False, init_replication_factor=1)
     cluster.wait_online()
     cluster.wait_until_buckets_balanced()
     i1 = cluster.instances[0]
+    set_propagation(cluster, propagation)
     for ddl in DDL:
         i1.sql(ddl)
     for table, rows in DATA.items():
@@ -182,7 +181,8 @@ def test_push_down_join_oracle(cluster: Cluster):
                 bad.append(f"router={router.pg_port}: {sql} {params}:\n  got {got}\n  oracle {exp}")
     print(f"\nMISMATCHES {len(bad)}\n" + "\n".join(bad))
     assert not bad
-    if not any("r.j::int = 1::int" in line for line in i1.sql(ENRICHED)):
-        pytest.skip("rows match, but enrich_restrictions is off: no conjunct moved")
-    kept = [line for line in i1.sql(SENTINEL) if line.lstrip().startswith("selection")]
-    assert not kept, f"enrich_restrictions is on, but the push-down moved nothing: {kept}"
+    # Off, every condition stays where the query states it.
+    enriched = i1.sql(ENRICHED)
+    assert any("r.j::int = 1::int" in line for line in enriched) == propagation, enriched
+    sentinel = i1.sql(SENTINEL)
+    assert any(line.lstrip().startswith("selection") for line in sentinel) != propagation, sentinel

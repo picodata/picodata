@@ -601,6 +601,37 @@ def test_alter_system_sql_parse_step_max(cluster: Cluster):
     assert step_max() == [[900000]]
 
 
+def test_alter_system_sql_predicate_propagation(cluster: Cluster):
+    instance = cluster.add_instance()
+    name = "sql_predicate_propagation"
+
+    def value():
+        return instance.sql(f"SELECT value FROM _pico_db_config WHERE key = '{name}'")
+
+    instance.sql("CREATE TABLE t (a INT PRIMARY KEY, b INT) DISTRIBUTED BY (a)")
+    # Propagation replaces `a = b` with `a = 1`. The router caches the plan of
+    # this text, so the same text tells that a change drops the cached plans.
+    query = "EXPLAIN SELECT a FROM t WHERE a = b AND b = 1"
+
+    def as_written():
+        return any("t.a::int = t.b::int" in line for line in instance.sql(query))
+
+    assert value() == [[True]]
+    assert not as_written()
+
+    instance.sql(f"ALTER SYSTEM SET {name} = false")
+    assert value() == [[False]]
+    assert as_written()
+    # The switch lives in the memory of the process: a restart sets it again.
+    instance.restart()
+    instance.wait_online()
+    assert as_written()
+
+    instance.sql(f"ALTER SYSTEM RESET {name}")
+    assert value() == [[True]]
+    assert not as_written()
+
+
 def test_alter_system_pg_params(cluster: Cluster):
     instance = cluster.add_instance()
     pg_portal_max = "pg_portal_max"

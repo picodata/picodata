@@ -251,7 +251,6 @@ fn bucket_id_number_of_no_bucket_keeps_left_join_rows() {
 
 /// Enrichment keeps `bucket_id = 42.5`: it is no `bucket_id = 42` for the
 /// storage, only for routing.
-#[cfg(feature = "enrich_restrictions")]
 #[test]
 fn enrichment_keeps_a_bucket_id_number_of_another_type() {
     let explain = explain("SELECT id FROM test_space WHERE bucket_id = 42.5");
@@ -260,7 +259,6 @@ fn enrichment_keeps_a_bucket_id_number_of_another_type() {
 
 /// Enrichment derives `key = pin` from no decimal class: the condition walk
 /// would pin the key by the form of the pin.
-#[cfg(feature = "enrich_restrictions")]
 #[test]
 fn enrichment_derives_no_pin_of_a_decimal_key() {
     insta::assert_snapshot!(
@@ -290,7 +288,6 @@ fn enrichment_derives_no_pin_of_a_decimal_key() {
 /// of decimals `1.0`: a subquery in the input has a value to route by, and a
 /// nested Motion adds one bucket only, so a filter that narrows the input
 /// shows.
-#[cfg(feature = "enrich_restrictions")]
 fn motion_input_buckets_of_scan(plan: &Plan, alias: &str, params: Vec<Value>) -> Buckets {
     use sql::ir::relation::ColumnRole;
     use sql_executor::executor::vtable::{VTableColumn, VirtualTable};
@@ -354,7 +351,6 @@ fn motion_input_buckets_of_scan(plan: &Plan, alias: &str, params: Vec<Value>) ->
 /// that reads it, and so does the filter of a subquery's key, which push-down
 /// would move into the subquery body. Neither is it copied below the motion:
 /// the motion input of `y` reads every bucket.
-#[cfg(feature = "enrich_restrictions")]
 #[test]
 fn filter_on_a_key_stored_in_several_forms_is_not_pushed_down() {
     // A table, the type of its columns, and per value its `x.b` and `y.a`
@@ -429,7 +425,6 @@ fn filter_on_a_key_stored_in_several_forms_is_not_pushed_down() {
 
 /// A range on such a key is no routing condition: it goes down below the
 /// motion of `y`, and the motion input still reads every bucket.
-#[cfg(feature = "enrich_restrictions")]
 #[test]
 fn range_on_a_key_stored_in_several_forms_is_pushed_down() {
     for (table, ty, bound, shown) in [
@@ -461,7 +456,6 @@ fn range_on_a_key_stored_in_several_forms_is_pushed_down() {
 
 /// An `OR` of ranges on such a key routes no bucket either: it goes down
 /// below the motion of `y` as a whole.
-#[cfg(feature = "enrich_restrictions")]
 #[test]
 fn or_of_ranges_on_a_key_stored_in_several_forms_is_pushed_down() {
     let query = "SELECT x.a, y.a FROM dec_pair x JOIN dec_pair y ON x.b = y.b \
@@ -483,7 +477,6 @@ fn or_of_ranges_on_a_key_stored_in_several_forms_is_pushed_down() {
 /// well: below the motion of `t2` the bucket walk would route it by the
 /// hash of `1.0`, not of the integer `1` the rows are stored by. So does a
 /// parameter of such a type.
-#[cfg(feature = "enrich_restrictions")]
 #[test]
 fn filter_on_an_int_key_by_a_value_stored_in_several_forms_is_not_pushed_down() {
     let join = r#"SELECT t1."id" FROM "test_space" AS t1
@@ -519,7 +512,6 @@ fn filter_on_an_int_key_by_a_value_stored_in_several_forms_is_not_pushed_down() 
 /// down below the Motion: the bucket walk routes the input by its key only,
 /// and the Motion sends each row by the hash of its own value. Push-down
 /// leaves it out of the subquery `y`, as a Motion there would reshard by it.
-#[cfg(feature = "enrich_restrictions")]
 #[test]
 fn equality_on_a_column_out_of_the_motion_input_key_goes_below_the_motion() {
     for query in [
@@ -545,7 +537,6 @@ fn equality_on_a_column_out_of_the_motion_input_key_goes_below_the_motion() {
 /// or the result type of a subquery: a filter equal to a value of
 /// such a type stays above the join, where the walk does not route the input
 /// by its form, and the input of the Motion that sends it reads every bucket.
-#[cfg(feature = "enrich_restrictions")]
 #[test]
 fn equality_on_a_motion_input_key_of_a_type_stored_in_several_forms_stays() {
     for (query, alias, filter) in [
@@ -587,7 +578,6 @@ fn equality_on_a_motion_input_key_of_a_type_stored_in_several_forms_stays() {
 /// folds `(y.a = 1.0) <> $1` to `y.a = 1.0`, an equality on the key of `y`.
 /// It stays above the join, and the Motion input of `y` reads every bucket
 /// once bound.
-#[cfg(feature = "enrich_restrictions")]
 #[test]
 fn equality_compared_with_a_parameter_is_not_pushed_down() {
     let query = "SELECT x.a, y.b FROM dec_pair x JOIN dec_pair y ON x.b = y.b \
@@ -608,7 +598,6 @@ fn equality_compared_with_a_parameter_is_not_pushed_down() {
 /// `k` for a copy of the key `a`, as on master, so a filter on it stays
 /// above the join and narrows no Motion input, so does a cast in the right
 /// branch of a `UNION ALL` only.
-#[cfg(feature = "enrich_restrictions")]
 #[test]
 fn filter_on_a_key_through_a_type_changing_cast_narrows_no_motion_input() {
     for query in [
@@ -637,7 +626,6 @@ fn filter_on_a_key_through_a_type_changing_cast_narrows_no_motion_input() {
 /// type of the condition: `y.a::int = 1` on the TEXT key `a` is merged with
 /// `y.b = 2` into `(y.b, y.a::int) = (2, 1)`, and the walk takes the cast for
 /// the key and routes by the hash of the integer `1`, missing the row `'01'`.
-#[cfg(feature = "enrich_restrictions")]
 #[test]
 fn equality_on_a_key_under_a_type_changing_cast_narrows_no_motion_input() {
     for query in [
@@ -656,7 +644,6 @@ fn equality_on_a_key_under_a_type_changing_cast_narrows_no_motion_input() {
 /// Enrichment derives no pin of a column computed by a type-changing cast
 /// either: one subquery deeper, `q.k = 9007199254740992` would land inside
 /// `y`, below its Motion.
-#[cfg(feature = "enrich_restrictions")]
 #[test]
 fn enrichment_derives_no_pin_of_a_column_through_a_type_changing_cast() {
     for (query, params) in [
@@ -704,7 +691,6 @@ fn enrichment_derives_no_pin_of_a_column_through_a_type_changing_cast() {
 /// A long chain of casts in a condition is planned as without the feature:
 /// telling whether it casts a column to another type does not hit the limit
 /// on the casts above a node.
-#[cfg(feature = "enrich_restrictions")]
 #[test]
 fn long_chain_of_casts_in_a_condition_is_planned() {
     let chain = "::int".repeat(13);
@@ -717,7 +703,6 @@ fn long_chain_of_casts_in_a_condition_is_planned() {
 
 /// NULL equals nothing, so its form routes no row: `IN (1, 2, NULL)` goes
 /// below the motion and narrows its input as `IN (1, 2)` does.
-#[cfg(feature = "enrich_restrictions")]
 #[test]
 fn null_in_a_list_does_not_keep_the_filter_above_the_motion() {
     let narrowed = |query| motion_input_buckets_of_scan(&optimized(query, &[]), "y", vec![]);

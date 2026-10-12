@@ -97,7 +97,7 @@ EXPLAIN SELECT count(*) FROM t1 WHERE a = 1 AND (a < 2 OR a > 3) AND b = 2 GROUP
 ''
 projection (count(*)::int -> col_1)
   group by (t1.a::int)
-    selection ((t1.a::int = 1::int and (t1.a::int < 2::int or t1.a::int > 3::int) and t1.b::int = 2::int))
+    selection ((t1.a::int = 1::int and t1.b::int = 2::int and (t1.a::int < 2::int or t1.a::int > 3::int)))
       scan t1
 ''
 ──────────────────────────────────────────────────────────────────────
@@ -122,7 +122,7 @@ EXPLAIN SELECT count(*) FROM t1 WHERE a = 1 AND a < 10 AND b = 2 GROUP BY a;
 ''
 projection (count(*)::int -> col_1)
   group by (t1.a::int)
-    selection ((t1.a::int = 1::int and t1.a::int < 10::int and t1.b::int = 2::int))
+    selection ((t1.a::int = 1::int and t1.b::int = 2::int and t1.a::int < 10::int))
       scan t1
 ''
 ──────────────────────────────────────────────────────────────────────
@@ -174,7 +174,7 @@ EXPLAIN SELECT count(*) FROM t1 WHERE a = 1 AND a < 10 AND a = 2 GROUP BY a;
 ''
 projection (count(*)::int -> col_1)
   group by (t1.a::int)
-    selection ((t1.a::int = 1::int and t1.a::int < 10::int and t1.a::int = 2::int))
+    selection (false::bool)
       scan t1
 ''
 ──────────────────────────────────────────────────────────────────────
@@ -488,11 +488,10 @@ limit 1
     order by (a::int)
       scan
         projection (s.id::int -> id, s.a::int -> a, s.b::int -> b)
-          selection (s.b::int = 5::int)
-            scan s
-              projection (t.id::int -> id, t.a::int -> a, t.b::int -> b)
-                selection (t.a::int = 4::int)
-                  scan t
+          scan s
+            projection (t.id::int -> id, t.a::int -> a, t.b::int -> b)
+              selection ((t.a::int = 4::int and t.b::int = 5::int))
+                scan t
 ''
 ──────────────────────────────────────────────────────────────────────
  # Buckets                                                            
@@ -752,11 +751,11 @@ limit 1
     order by (id::int)
       scan
         projection (t1.id::int -> id)
-          selection ((t1.a::int = 1::int and t2.a::int = 4::int))
-            join on (t1.b::int = t2.b::int)
-              scan t -> t1
-              motion [policy: full, program: ReshardIfNeeded]
-                projection (t2.id::int -> id, t2.bucket_id::int -> bucket_id, t2.a::int -> a, t2.b::int -> b)
+          join on ((t1.b::int = t2.b::int and t1.a::int = 1::int))
+            scan t -> t1
+            motion [policy: full, program: ReshardIfNeeded]
+              projection (t2.id::int -> id, t2.bucket_id::int -> bucket_id, t2.a::int -> a, t2.b::int -> b)
+                selection (t2.a::int = 4::int)
                   scan t -> t2
 ''
 ──────────────────────────────────────────────────────────────────────
@@ -841,7 +840,7 @@ EXPLAIN SELECT count(*) FROM t WHERE a = 1 AND a = 2;
 ──────────────────────────────────────────────────────────────────────
 ''
 projection (count(*)::int -> col_1)
-  selection ((t.a::int = 1::int and t.a::int = 2::int))
+  selection (false::bool)
     scan t
 ''
 ──────────────────────────────────────────────────────────────────────
@@ -865,7 +864,7 @@ EXPLAIN UPDATE t SET b = (SELECT count(*) FROM t WHERE a = 1) WHERE a = 1 AND a 
 update t (b = col_0)
   motion [policy: local, program: ReshardIfNeeded]
     projection (ROW($0) -> col_0, t.id::int -> col_1)
-      selection ((t.a::int = 1::int and t.a::int = 2::int))
+      selection (false::bool)
         scan t
 subquery $0:
   scan
@@ -925,7 +924,7 @@ insert into t on conflict: fail
   motion [policy: local segment([ref(a)]), program: ReshardIfNeeded]
     projection (t.a::int + 1000::int -> col_1, t.a::int -> a, count(*)::int -> col_2)
       group by (t.a::int)
-        selection ((t.a::int = 1::int and t.a::int = 2::int))
+        selection (false::bool)
           scan t
 ''
 ──────────────────────────────────────────────────────────────────────
@@ -1018,10 +1017,9 @@ SELECT sb_t.a FROM sb_t JOIN cte ON true WHERE sb_t.a = 5;
 ──────────────────────────────────────────────────────────────────────
 ''
 projection (sb_t.a::int -> a)
-  selection (sb_t.a::int = 5::int)
-    join on (true::bool)
-      scan sb_t
-      scan cte cte($0)
+  join on (sb_t.a::int = 5::int)
+    scan sb_t
+    scan cte cte($0)
 subquery $0:
   projection (1::int -> col_1)
     selection (sb_t2.a::int = 5::int)
@@ -1035,7 +1033,7 @@ subquery $0:
 │ 1. Query (CONST-FILTERED STORAGE, 1/2) │
 ╰────────────────────────────────────────╯
 ''
-SELECT "sb_t"."a" FROM "sb_t" INNER JOIN ( SELECT 1::int as "col_1" FROM "sb_t2" WHERE "sb_t2"."a" = 5::int ) as "cte" ON true::bool WHERE "sb_t"."a" = 5::int
+SELECT "sb_t"."a" FROM "sb_t" INNER JOIN ( SELECT 1::int as "col_1" FROM "sb_t2" WHERE "sb_t2"."a" = 5::int ) as "cte" ON "sb_t"."a" = 5::int
 ''
 plan:
     [0] SEARCH TABLE sb_t USING PRIMARY KEY (a=?) (~1 row)
@@ -1068,11 +1066,10 @@ SELECT sb_t.a FROM sb_t JOIN cte ON true WHERE sb_t.a = 7;
 ──────────────────────────────────────────────────────────────────────
 ''
 projection (sb_t.a::int -> a)
-  selection (sb_t.a::int = 7::int)
-    join on (true::bool)
-      scan sb_t
-      motion [policy: full, program: ReshardIfNeeded]
-        scan cte cte($0)
+  join on (sb_t.a::int = 7::int)
+    scan sb_t
+    motion [policy: full, program: ReshardIfNeeded]
+      scan cte cte($0)
 subquery $0:
   projection (1::int -> col_1)
     selection (sb_t2.a::int = 5::int)
@@ -1097,11 +1094,11 @@ buckets = [219]
 │ 2. Query (CONST-FILTERED STORAGE, 1/2) │
 ╰────────────────────────────────────────╯
 ''
-SELECT "sb_t"."a" FROM "sb_t" INNER JOIN "_tmp_7474690528864750291_0136" as "cte" ON true::bool WHERE "sb_t"."a" = 7::int
+SELECT "sb_t"."a" FROM "sb_t" INNER JOIN "_tmp_1388704753597224089_0136" as "cte" ON "sb_t"."a" = 7::int
 ''
 plan:
     [0] SEARCH TABLE sb_t USING PRIMARY KEY (a=?) (~1 row)
-        [0] SCAN TABLE _tmp_7474690528864750291_0136 AS cte (~1048576 rows)
+        [0] SCAN TABLE _tmp_1388704753597224089_0136 AS cte (~1048576 rows)
 ''
 buckets = [1860]
 ''

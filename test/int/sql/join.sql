@@ -240,26 +240,26 @@ EXPLAIN(RAW, BUCKETS) SELECT * FROM ct1 JOIN ct2 ON a = 1 AND b = 2;
  # Raw plan                                                           
 ──────────────────────────────────────────────────────────────────────
 ''
-╭──────────────────────────╮
-│ 1. Query (WHOLE STORAGE) │
-╰──────────────────────────╯
+╭────────────────────────────────────────╮
+│ 1. Query (CONST-FILTERED STORAGE, 1/1) │
+╰────────────────────────────────────────╯
 ''
-SELECT "ct2"."b", "ct2"."bucket_id" FROM "ct2"
+SELECT "ct2"."b", "ct2"."bucket_id" FROM "ct2" WHERE "ct2"."b" = 2::int
 ''
 plan:
-    [0] SCAN TABLE ct2 (~1048576 rows)
+    [0] SEARCH TABLE ct2 USING PRIMARY KEY (b=?) (~1 row)
 ''
-buckets <= [1-3000]
+buckets = [1410]
 ''
 ╭────────────────────────────────────────╮
 │ 2. Query (CONST-FILTERED STORAGE, 1/1) │
 ╰────────────────────────────────────────╯
 ''
-SELECT "ct1"."a", "ct2"."COL_0" as "b" FROM "ct1" INNER JOIN "_tmp_12226402949879420024_0136" as "ct2" ON "ct1"."a" = 1::int and "ct2"."COL_0" = 2::int
+SELECT "ct1"."a", "ct2"."COL_0" as "b" FROM "ct1" INNER JOIN "_tmp_9260326702641429176_0136" as "ct2" ON "ct1"."a" = 1::int
 ''
 plan:
     [0] SEARCH TABLE ct1 USING PRIMARY KEY (a=?) (~1 row)
-        [0] SEARCH TABLE _tmp_12226402949879420024_0136 AS ct2 USING PRIMARY KEY (COL_0=?) (~1 row)
+        [0] SCAN TABLE _tmp_9260326702641429176_0136 AS ct2 (~1048576 rows)
 ''
 buckets = [1934]
 ''
@@ -278,27 +278,27 @@ EXPLAIN(RAW, BUCKETS) SELECT * FROM ct1 JOIN ct2 ON a IN (1, 3) AND b = 2;
  # Raw plan                                                           
 ──────────────────────────────────────────────────────────────────────
 ''
-╭──────────────────────────╮
-│ 1. Query (WHOLE STORAGE) │
-╰──────────────────────────╯
+╭────────────────────────────────────────╮
+│ 1. Query (CONST-FILTERED STORAGE, 1/1) │
+╰────────────────────────────────────────╯
 ''
-SELECT "ct2"."b", "ct2"."bucket_id" FROM "ct2"
+SELECT "ct2"."b", "ct2"."bucket_id" FROM "ct2" WHERE "ct2"."b" = 2::int
 ''
 plan:
-    [0] SCAN TABLE ct2 (~1048576 rows)
+    [0] SEARCH TABLE ct2 USING PRIMARY KEY (b=?) (~1 row)
 ''
-buckets <= [1-3000]
+buckets = [1410]
 ''
 ╭────────────────────────────────────────╮
 │ 2. Query (CONST-FILTERED STORAGE, 1/1) │
 ╰────────────────────────────────────────╯
 ''
-SELECT "ct1"."a", "ct2"."COL_0" as "b" FROM "ct1" INNER JOIN "_tmp_9231012791442738364_0136" as "ct2" ON "ct1"."a" in (1::int, 3::int) and "ct2"."COL_0" = 2::int
+SELECT "ct1"."a", "ct2"."COL_0" as "b" FROM "ct1" INNER JOIN "_tmp_8765504289867309892_0136" as "ct2" ON "ct1"."a" in (1::int, 3::int)
 ''
 plan:
-    [0] SEARCH TABLE _tmp_9231012791442738364_0136 AS ct2 USING PRIMARY KEY (COL_0=?) (~1 row)
-        [0] SEARCH TABLE ct1 USING PRIMARY KEY (a=?) (~2 rows)
+    [0] SEARCH TABLE ct1 USING PRIMARY KEY (a=?) (~2 rows)
     [0] EXECUTE LIST SUBQUERY 1
+        [0] SCAN TABLE _tmp_8765504289867309892_0136 AS ct2 (~1048576 rows)
 ''
 buckets = [1934, 1958]
 ''
@@ -317,26 +317,26 @@ EXPLAIN(RAW, BUCKETS) SELECT * FROM ct2 JOIN ct1 ON a = 1 AND b = 2;
  # Raw plan                                                           
 ──────────────────────────────────────────────────────────────────────
 ''
-╭──────────────────────────╮
-│ 1. Query (WHOLE STORAGE) │
-╰──────────────────────────╯
+╭────────────────────────────────────────╮
+│ 1. Query (CONST-FILTERED STORAGE, 1/1) │
+╰────────────────────────────────────────╯
 ''
-SELECT "ct1"."a", "ct1"."bucket_id" FROM "ct1"
+SELECT "ct1"."a", "ct1"."bucket_id" FROM "ct1" WHERE "ct1"."a" = 1::int
 ''
 plan:
-    [0] SCAN TABLE ct1 (~1048576 rows)
+    [0] SEARCH TABLE ct1 USING PRIMARY KEY (a=?) (~1 row)
 ''
-buckets <= [1-3000]
+buckets = [1934]
 ''
 ╭────────────────────────────────────────╮
 │ 2. Query (CONST-FILTERED STORAGE, 1/1) │
 ╰────────────────────────────────────────╯
 ''
-SELECT "ct2"."b", "ct1"."COL_0" as "a" FROM "ct2" INNER JOIN "_tmp_13742965814562387472_0136" as "ct1" ON "ct1"."COL_0" = 1::int and "ct2"."b" = 2::int
+SELECT "ct2"."b", "ct1"."COL_0" as "a" FROM "ct2" INNER JOIN "_tmp_8097295257450257546_0136" as "ct1" ON "ct2"."b" = 2::int
 ''
 plan:
     [0] SEARCH TABLE ct2 USING PRIMARY KEY (b=?) (~1 row)
-        [0] SEARCH TABLE _tmp_13742965814562387472_0136 AS ct1 USING PRIMARY KEY (COL_0=?) (~1 row)
+        [0] SCAN TABLE _tmp_8097295257450257546_0136 AS ct1 (~1048576 rows)
 ''
 buckets = [1410]
 ''
@@ -355,26 +355,26 @@ EXPLAIN(RAW, BUCKETS) SELECT * FROM ct1 JOIN ct2 ON a = 1 AND b = 3;
  # Raw plan                                                           
 ──────────────────────────────────────────────────────────────────────
 ''
-╭──────────────────────────╮
-│ 1. Query (WHOLE STORAGE) │
-╰──────────────────────────╯
+╭────────────────────────────────────────╮
+│ 1. Query (CONST-FILTERED STORAGE, 1/1) │
+╰────────────────────────────────────────╯
 ''
-SELECT "ct2"."b", "ct2"."bucket_id" FROM "ct2"
+SELECT "ct2"."b", "ct2"."bucket_id" FROM "ct2" WHERE "ct2"."b" = 3::int
 ''
 plan:
-    [0] SCAN TABLE ct2 (~1048576 rows)
+    [0] SEARCH TABLE ct2 USING PRIMARY KEY (b=?) (~1 row)
 ''
-buckets <= [1-3000]
+buckets = [1958]
 ''
 ╭────────────────────────────────────────╮
 │ 2. Query (CONST-FILTERED STORAGE, 1/1) │
 ╰────────────────────────────────────────╯
 ''
-SELECT "ct1"."a", "ct2"."COL_0" as "b" FROM "ct1" INNER JOIN "_tmp_12226402949879420024_0136" as "ct2" ON "ct1"."a" = 1::int and "ct2"."COL_0" = 3::int
+SELECT "ct1"."a", "ct2"."COL_0" as "b" FROM "ct1" INNER JOIN "_tmp_9260326702641429176_0136" as "ct2" ON "ct1"."a" = 1::int
 ''
 plan:
     [0] SEARCH TABLE ct1 USING PRIMARY KEY (a=?) (~1 row)
-        [0] SEARCH TABLE _tmp_12226402949879420024_0136 AS ct2 USING PRIMARY KEY (COL_0=?) (~1 row)
+        [0] SCAN TABLE _tmp_9260326702641429176_0136 AS ct2 (~1048576 rows)
 ''
 buckets = [1934]
 ''

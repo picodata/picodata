@@ -166,7 +166,7 @@ fn test_bool_folding8() {
 
     insta::assert_snapshot!(query_explain, @r"
     projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d)
-      selection (NULL::unknown)
+      selection (false::bool)
         scan t
     ");
 
@@ -464,7 +464,7 @@ fn test_bool_folding22() {
     let plan = query.get_exec_plan().get_ir_plan();
     insta::assert_snapshot!(explain_logical(&plan).unwrap(), @r"
     projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d)
-      selection ((t.a::int in ROW($0) and t.c::int = t.d::int))
+      selection ((t.c::int = t.d::int and t.a::int in ROW($0)))
         scan t
     subquery $0:
       motion [policy: full, program: ReshardIfNeeded]

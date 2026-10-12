@@ -170,7 +170,6 @@ fn selection_long_not_in_list_at_top() {
     assert!(!output.pattern.contains(" or "), "{}", output.pattern);
 }
 
-#[cfg(feature = "enrich_restrictions")]
 #[test]
 fn selection_long_in_list_survives_rebuilt_condition() {
     // A moved or rebuilt condition must still render the `IN`: its 256-term
@@ -202,7 +201,6 @@ fn selection_long_in_list_survives_rebuilt_condition() {
     }
 }
 
-#[cfg(feature = "enrich_restrictions")]
 #[test]
 fn selection_tuple_inequality_survives_rebuilt_condition() {
     // Only `=` splits into an AND of columns: `a > 1 and b > 2` would drop

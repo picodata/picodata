@@ -181,15 +181,15 @@ FROM (SELECT "id", "FIRST_NAME" FROM "test_space" WHERE "id" = 3) as "t1"
 WHERE "t2"."product_code" = '123'"#;
     insta::assert_snapshot!(explain(sql), @r#"
     projection (t1."FIRST_NAME"::text -> "FIRST_NAME")
-      selection (t2.product_code::text = '123'::text)
-        join on (t1.id::int = t2.identification_number::int)
-          scan t1
-            projection (test_space.id::int -> id, test_space."FIRST_NAME"::text -> "FIRST_NAME")
-              selection (test_space.id::int = 3::int)
-                scan test_space
-          motion [policy: segment([ref(identification_number)]), program: [ReshardIfNeeded, TempTableKey(1, 0)]]
-            scan t2
-              projection (hash_testing.identification_number::int -> identification_number, hash_testing.product_code::text -> product_code)
+      join on (true::bool)
+        scan t1
+          projection (test_space.id::int -> id, test_space."FIRST_NAME"::text -> "FIRST_NAME")
+            selection (test_space.id::int = 3::int)
+              scan test_space
+        motion [policy: segment([ref(identification_number)]), program: [ReshardIfNeeded, TempTableKey(1, 0)]]
+          scan t2
+            projection (hash_testing.identification_number::int -> identification_number, hash_testing.product_code::text -> product_code)
+              selection ((hash_testing.identification_number::int = 3::int and hash_testing.product_code::text = '123'::text))
                 scan hash_testing
     "#);
 }
@@ -201,10 +201,10 @@ FROM (SELECT "id", "FIRST_NAME" FROM "test_space" WHERE "id" = 3) as "t1"
     JOIN "hash_testing" ON "t1"."id"=(SELECT "identification_number" FROM "hash_testing")"#;
     insta::assert_snapshot!(explain(sql), @r#"
     projection (t1."FIRST_NAME"::text -> "FIRST_NAME")
-      join on (t1.id::int = ROW($0))
+      join on (true::bool)
         scan t1
           projection (test_space.id::int -> id, test_space."FIRST_NAME"::text -> "FIRST_NAME")
-            selection (test_space.id::int = 3::int)
+            selection ((test_space.id::int = 3::int and test_space.id::int = ROW($0)))
               scan test_space
         motion [policy: full, program: [ReshardIfNeeded, TempTableKey(1, 0)]]
           projection (hash_testing.identification_number::int -> identification_number, hash_testing.product_code::text -> product_code, hash_testing.product_units::bool -> product_units, hash_testing.sys_op::int -> sys_op, hash_testing.bucket_id::int -> bucket_id)
@@ -301,7 +301,7 @@ fn insert_multiple_rows() {
 fn insert_select() {
     let sql = r#"explain (logical) INSERT INTO "test_space" ("id", "FIRST_NAME")
 SELECT "identification_number", "product_code" FROM "hash_testing""#;
-    insta::assert_snapshot!(explain(sql), @"
+    insta::assert_snapshot!(explain(sql), @r"
     insert into test_space on conflict: fail
       motion [policy: segment([ref(identification_number)]), program: [ReshardIfNeeded, TempTableKey(1, 0)]]
         projection (hash_testing.identification_number::int -> identification_number, hash_testing.product_code::text -> product_code)
@@ -318,7 +318,7 @@ fn delete_all() {
 #[test]
 fn delete_with_filter() {
     let sql = r#"explain (logical) DELETE FROM "t1" where "b" > 3"#;
-    insta::assert_snapshot!(explain(sql), @"
+    insta::assert_snapshot!(explain(sql), @r"
     delete from t1
       motion [policy: local, program: [PrimaryKey(0, 1), ReshardIfNeeded]]
         projection (t1.a::text -> pk_col_0, t1.b::int -> pk_col_1)
@@ -330,7 +330,7 @@ fn delete_with_filter() {
 #[test]
 fn delete_with_in_subquery() {
     let sql = r#"explain (logical) DELETE FROM "t1" where "a" in (SELECT "b"::text from "t1")"#;
-    insta::assert_snapshot!(explain(sql), @"
+    insta::assert_snapshot!(explain(sql), @r"
     delete from t1
       motion [policy: local, program: [PrimaryKey(0, 1), ReshardIfNeeded]]
         projection (t1.a::text -> pk_col_0, t1.b::int -> pk_col_1)
@@ -575,18 +575,19 @@ fn aggregate_in_between() {
     ");
 }
 
-/// The passes that rewrite boolean expressions reach the operands of `BETWEEN`.
+/// The passes that rewrite boolean expressions reach the operands of `BETWEEN`,
+/// which enrichment splits into two comparisons.
 #[test]
 fn rewritten_operands_of_between() {
     let sql = r#"explain (logical) SELECT t1."a" FROM "t" t1 JOIN "t" t2
         ON (t1."a" IN (1, 2)) BETWEEN false AND (t1."a" = 1 AND t1."b" = 2)"#;
     let explain = explain(sql);
     assert!(
-        explain.contains("(t1.a::int = 1::int or t1.a::int = 2::int) between"),
+        explain.contains("(t1.a::int = 1::int or t1.a::int = 2::int) >= false::bool"),
         "{explain}"
     );
     assert!(
-        explain.contains("and (ROW(t1.a::int, t1.b::int) = ROW(1::int, 2::int))"),
+        explain.contains("<= (ROW(t1.a::int, t1.b::int) = ROW(1::int, 2::int))"),
         "{explain}"
     );
 }

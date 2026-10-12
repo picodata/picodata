@@ -192,40 +192,6 @@ test-rs-sql:
 		$(if $(NEXTEST_THREADS),--test-threads $(NEXTEST_THREADS)) \
 		$(subst --profile,--cargo-profile,$(CARGO_FLAGS_EXTRA)) \
 		$(SQL_CRATES)
-	# The `enrich_restrictions` pass is off by default (turning it on crate-wide
-	# would leak into every SQL test's plan via feature unification), so its
-	# whitebox tests (and those of `push_down_restrictions` and `split_between`,
-	# gated with it) run in a second invocation: the feature on, filtered to just
-	# those tests, under their own nextest profile so the report is separate.
-	# Also test bucket discovery and exec plans with enrichment enabled.
-	cargo nextest run \
-		$(if $(NEXTEST_THREADS),--test-threads $(NEXTEST_THREADS)) \
-		$(subst --profile,--cargo-profile,$(CARGO_FLAGS_EXTRA)) \
-		--profile sql-enrich \
-		--features enrich_restrictions \
-		-p sql-ir -p sql-frontend -p sql-planner -p sql-executor \
-		-E 'package(sql-ir) & test(/transformation::push_down_restrictions::tests/)' \
-		-E 'package(sql-ir) & test(/transformation::split_between::tests/)' \
-		-E 'package(sql-ir) & test(/transformation::restriction::tests/)' \
-		-E 'package(sql-frontend) & test(/block_query_union_all_false_branch_has_no_motions/)' \
-		-E 'package(sql-planner) & test(/redistribution::scalar_aggregate_(on_single_shard_join|over_false)_under_union_all/)' \
-		-E 'package(sql-planner) & test(/transformation::(enrich|push_down)_restrictions/)' \
-		-E 'package(sql-planner) & test(/transformation::conjunct_order/)' \
-		-E 'package(sql-planner) & test(/prepared_sharding_key_pushed_below_global_join_stays_single_node/)' \
-		-E 'package(sql-planner) & test(/redistribution::conjunct_proof/)' \
-		-E 'package(sql-planner) & test(/redistribution::value_forms/)' \
-		-E 'package(sql-planner) & test(/redistribution::single_bucket::colocated_subquery_in_update_and_delete/)' \
-		-E 'package(sql-planner) & test(/redistribution::sharding_key_decimal_parameter_is_not_a_pin/)' \
-		-E 'package(sql-planner) & test(/redistribution::operand_filters/)' \
-		-E 'package(sql-planner) & test(/redistribution::sq_in_list_of_joined_keys_takes_segment/)' \
-		-E 'package(sql-planner) & test(/redistribution::left_join_global/)' \
-		-E 'package(sql-executor) & test(/executor::bucket_discovery/)' \
-		-E 'package(sql-executor) & test(/executor::tests::facts_proof/)' \
-		-E 'package(sql-executor) & test(/executor::tests::exec_plan::exec_plan_motion_input/)' \
-		-E 'package(sql-executor) & test(/executor::tests::exec_plan::value_lists_keep_their_route_after_push_down/)' \
-		-E 'package(sql-executor) & test(/selection_long_in_list_survives_rebuilt_condition/)' \
-		-E 'package(sql-executor) & test(/nested_between_keeps_the_text_linear/)' \
-		-E 'package(sql-executor) & test(/selection_tuple_inequality_survives_rebuilt_condition/)'
 
 .PHONY: bench-sql-check
 bench-sql-check:

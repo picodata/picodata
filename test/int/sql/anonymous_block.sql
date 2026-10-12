@@ -1260,10 +1260,10 @@ DO $$ BEGIN RETURN QUERY SELECT * FROM t WHERE pk = 1 AND pk = 2; END $$;
 │ 1. Return query (ROUTER) │
 ╰──────────────────────────╯
 ''
-SELECT "t"."pk", "t"."a", "t"."b" FROM "t" WHERE "t"."pk" = 1::int and "t"."pk" = 2::int
+SELECT "t"."pk", "t"."a", "t"."b" FROM "t" WHERE false::bool
 ''
 plan:
-    [0] SEARCH TABLE t USING PRIMARY KEY (pk=?) (~1 row)
+    [0] SCAN TABLE t (~1048576 rows)
 ''
 buckets = []
 ''

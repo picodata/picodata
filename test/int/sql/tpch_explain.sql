@@ -336,12 +336,17 @@ limit 10
                       customer.c_mktsegment::text = 'BUILDING'::text
                       and customer.c_custkey::int = orders.o_custkey::int
                       and lineitem.l_orderkey::int = orders.o_orderkey::int
-                      and orders.o_orderdate::datetime < '1995-03-15 0:00:00.0 +00:00:00'::datetime
-                      and lineitem.l_shipdate::datetime > '1995-03-15 0:00:00.0 +00:00:00'::datetime
                     )
                   )
-                    join on (true::bool)
-                      join on (true::bool)
+                    join on (
+                      orders.o_orderkey::int = lineitem.l_orderkey::int
+                    )
+                      join on (
+                        (
+                          customer.c_custkey::int = orders.o_custkey::int
+                          and customer.c_mktsegment::text = 'BUILDING'::text
+                        )
+                      )
                         scan customer
                         motion [policy: segment([ref(o_custkey)]), program: [ReshardIfNeeded, TempTableKey(0)]]
                           projection (
@@ -356,7 +361,10 @@ limit 10
                             orders.o_shippriority::int -> o_shippriority,
                             orders.o_comment::text -> o_comment
                           )
-                            scan orders
+                            selection (
+                              orders.o_orderdate::datetime < '1995-03-15 0:00:00.0 +00:00:00'::datetime
+                            )
+                              scan orders
                       motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0, 3)]]
                         projection (
                           lineitem.l_orderkey::int -> l_orderkey,
@@ -377,7 +385,10 @@ limit 10
                           lineitem.l_shipmode::text -> l_shipmode,
                           lineitem.l_comment::text -> l_comment
                         )
-                          scan lineitem
+                          selection (
+                            lineitem.l_shipdate::datetime > '1995-03-15 0:00:00.0 +00:00:00'::datetime
+                          )
+                            scan lineitem
 ''
 ──────────────────────────────────────────────────────────────────────
  # Raw plan                                                           
@@ -400,9 +411,11 @@ SELECT
   "orders"."o_comment"
 FROM
   "orders"
+WHERE
+  "orders"."o_orderdate" < '1995-03-15 0:00:00.0 +00:00:00'::datetime
 ''
 plan:
-    [0] SCAN TABLE orders (~1048576 rows)
+    [0] SCAN TABLE orders (~983040 rows)
 ''
 buckets <= [1-3000]
 ''
@@ -430,9 +443,11 @@ SELECT
   "lineitem"."l_comment"
 FROM
   "lineitem"
+WHERE
+  "lineitem"."l_shipdate" > '1995-03-15 0:00:00.0 +00:00:00'::datetime
 ''
 plan:
-    [0] SCAN TABLE lineitem (~1048576 rows)
+    [0] SCAN TABLE lineitem (~983040 rows)
 ''
 buckets <= [1-3000]
 ''
@@ -451,22 +466,21 @@ SELECT
   ) as "sum_1"
 FROM
   "customer"
-  INNER JOIN "_tmp_1155725496580552950_0136" as "orders" ON true::bool
-  INNER JOIN "_tmp_1155725496580552950_1136" as "lineitem" ON true::bool
+  INNER JOIN "_tmp_15730678719689382047_0136" as "orders" ON "customer"."c_mktsegment" = 'BUILDING'::text
+  and "customer"."c_custkey" = "orders"."COL_2"
+  INNER JOIN "_tmp_15730678719689382047_1136" as "lineitem" ON "orders"."COL_0" = "lineitem"."COL_0"
 WHERE
   "customer"."c_mktsegment" = 'BUILDING'::text
   and "customer"."c_custkey" = "orders"."COL_2"
   and "lineitem"."COL_0" = "orders"."COL_0"
-  and "orders"."COL_5" < '1995-03-15 0:00:00.0 +00:00:00'::datetime
-  and "lineitem"."COL_11" > '1995-03-15 0:00:00.0 +00:00:00'::datetime
 GROUP BY
   "lineitem"."COL_0",
   "orders"."COL_5",
   "orders"."COL_8"
 ''
 plan:
-    [0] SCAN TABLE _tmp_1155725496580552950_1136 AS lineitem (~983040 rows)
-        [0] SEARCH TABLE _tmp_1155725496580552950_0136 AS orders 
+    [0] SCAN TABLE _tmp_15730678719689382047_1136 AS lineitem (~1048576 rows)
+        [0] SEARCH TABLE _tmp_15730678719689382047_0136 AS orders 
              USING PRIMARY KEY 
              (COL_0=?) 
              (~1 row)
@@ -571,20 +585,35 @@ projection (n_name::text, revenue::double)
                   (
                     customer.c_custkey::int = orders.o_custkey::int
                     and lineitem.l_orderkey::int = orders.o_orderkey::int
-                    and lineitem.l_suppkey::int = supplier.s_suppkey::int
-                    and customer.c_nationkey::int = supplier.s_nationkey::int
-                    and supplier.s_nationkey::int = nation.n_nationkey::int
-                    and nation.n_regionkey::int = region.r_regionkey::int
-                    and region.r_name::text = 'ASIA'::text
-                    and orders.o_orderdate::datetime >= '1994-01-01 0:00:00.0 +00:00:00'::datetime
-                    and orders.o_orderdate::datetime < '1995-01-01 0:00:00.0 +00:00:00'::datetime
                   )
                 )
-                  join on (true::bool)
-                    join on (true::bool)
-                      join on (true::bool)
-                        join on (true::bool)
-                          join on (true::bool)
+                  join on (
+                    nation.n_regionkey::int = region.r_regionkey::int
+                  )
+                    join on (
+                      ROW(
+                        customer.c_nationkey::int,
+                        supplier.s_nationkey::int
+                      ) = ROW(
+                        nation.n_nationkey::int,
+                        nation.n_nationkey::int
+                      )
+                    )
+                      join on (
+                        ROW(
+                          lineitem.l_suppkey::int,
+                          customer.c_nationkey::int
+                        ) = ROW(
+                          supplier.s_suppkey::int,
+                          supplier.s_nationkey::int
+                        )
+                      )
+                        join on (
+                          orders.o_orderkey::int = lineitem.l_orderkey::int
+                        )
+                          join on (
+                            customer.c_custkey::int = orders.o_custkey::int
+                          )
                             scan customer
                             motion [policy: segment([ref(o_custkey)]), program: [ReshardIfNeeded, TempTableKey(0)]]
                               projection (
@@ -599,7 +628,13 @@ projection (n_name::text, revenue::double)
                                 orders.o_shippriority::int -> o_shippriority,
                                 orders.o_comment::text -> o_comment
                               )
-                                scan orders
+                                selection (
+                                  (
+                                    orders.o_orderdate::datetime >= '1994-01-01 0:00:00.0 +00:00:00'::datetime
+                                    and orders.o_orderdate::datetime < '1995-01-01 0:00:00.0 +00:00:00'::datetime
+                                  )
+                                )
+                                  scan orders
                           motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0, 3)]]
                             projection (
                               lineitem.l_orderkey::int -> l_orderkey,
@@ -649,7 +684,8 @@ projection (n_name::text, revenue::double)
                         region.r_name::text -> r_name,
                         region.r_comment::text -> r_comment
                       )
-                        scan region
+                        selection (region.r_name::text = 'ASIA'::text)
+                          scan region
 ''
 ──────────────────────────────────────────────────────────────────────
  # Raw plan                                                           
@@ -672,9 +708,12 @@ SELECT
   "orders"."o_comment"
 FROM
   "orders"
+WHERE
+  "orders"."o_orderdate" >= '1994-01-01 0:00:00.0 +00:00:00'::datetime
+  and "orders"."o_orderdate" < '1995-01-01 0:00:00.0 +00:00:00'::datetime
 ''
 plan:
-    [0] SCAN TABLE orders (~1048576 rows)
+    [0] SCAN TABLE orders (~917504 rows)
 ''
 buckets <= [1-3000]
 ''
@@ -758,9 +797,11 @@ SELECT
   "region"."r_comment"
 FROM
   "region"
+WHERE
+  "region"."r_name" = 'ASIA'::text
 ''
 plan:
-    [0] SCAN TABLE region (~1048576 rows)
+    [0] SCAN TABLE region (~262144 rows)
 ''
 buckets <= [1-3000]
 ''
@@ -777,40 +818,35 @@ SELECT
   ) as "sum_1"
 FROM
   "customer"
-  INNER JOIN "_tmp_8718644814859744111_0136" as "orders" ON true::bool
-  INNER JOIN "_tmp_8718644814859744111_1136" as "lineitem" ON true::bool
-  INNER JOIN "_tmp_8718644814859744111_2136" as "supplier" ON true::bool
-  INNER JOIN "_tmp_8718644814859744111_3136" as "nation" ON true::bool
-  INNER JOIN "_tmp_8718644814859744111_4136" as "region" ON true::bool
+  INNER JOIN "_tmp_9585394332637399338_0136" as "orders" ON "customer"."c_custkey" = "orders"."COL_2"
+  INNER JOIN "_tmp_9585394332637399338_1136" as "lineitem" ON "orders"."COL_0" = "lineitem"."COL_0"
+  INNER JOIN "_tmp_9585394332637399338_2136" as "supplier" ON "lineitem"."COL_2" = "supplier"."COL_0"
+  and "customer"."c_nationkey" = "supplier"."COL_4"
+  INNER JOIN "_tmp_9585394332637399338_3136" as "nation" ON "customer"."c_nationkey" = "nation"."COL_0"
+  and "supplier"."COL_4" = "nation"."COL_0"
+  INNER JOIN "_tmp_9585394332637399338_4136" as "region" ON "nation"."COL_3" = "region"."COL_0"
 WHERE
   "customer"."c_custkey" = "orders"."COL_2"
   and "lineitem"."COL_0" = "orders"."COL_0"
-  and "lineitem"."COL_2" = "supplier"."COL_0"
-  and "customer"."c_nationkey" = "supplier"."COL_4"
-  and "supplier"."COL_4" = "nation"."COL_0"
-  and "nation"."COL_3" = "region"."COL_0"
-  and "region"."COL_2" = 'ASIA'::text
-  and "orders"."COL_5" >= '1994-01-01 0:00:00.0 +00:00:00'::datetime
-  and "orders"."COL_5" < '1995-01-01 0:00:00.0 +00:00:00'::datetime
 GROUP BY
   "nation"."COL_2"
 ''
 plan:
-    [0] SCAN TABLE _tmp_8718644814859744111_1136 AS lineitem (~1048576 rows)
-        [0] SEARCH TABLE _tmp_8718644814859744111_0136 AS orders 
+    [0] SCAN TABLE _tmp_9585394332637399338_1136 AS lineitem (~1048576 rows)
+        [0] SEARCH TABLE _tmp_9585394332637399338_0136 AS orders 
              USING PRIMARY KEY 
              (COL_0=?) 
              (~1 row)
             [0] SEARCH TABLE customer USING PRIMARY KEY (c_custkey=?) (~1 row)
-                [0] SEARCH TABLE _tmp_8718644814859744111_2136 AS supplier 
+                [0] SEARCH TABLE _tmp_9585394332637399338_3136 AS nation 
                      USING PRIMARY KEY 
                      (COL_0=?) 
                      (~1 row)
-                    [0] SEARCH TABLE _tmp_8718644814859744111_3136 AS nation 
+                    [0] SEARCH TABLE _tmp_9585394332637399338_2136 AS supplier 
                          USING PRIMARY KEY 
                          (COL_0=?) 
                          (~1 row)
-                        [0] SEARCH TABLE _tmp_8718644814859744111_4136 AS region 
+                        [0] SEARCH TABLE _tmp_9585394332637399338_4136 AS region 
                              USING PRIMARY KEY 
                              (COL_0=?) 
                              (~1 row)
@@ -959,14 +995,23 @@ projection (
                             and n2.n_name::text = 'FRANCE'::text
                           )
                         )
-                        and lineitem.l_shipdate::datetime between '1995-01-01 0:00:00.0 +00:00:00'::datetime and '1996-12-31 0:00:00.0 +00:00:00'::datetime
                       )
                     )
-                      join on (true::bool)
-                        join on (true::bool)
-                          join on (true::bool)
-                            join on (true::bool)
-                              join on (true::bool)
+                      join on (
+                        customer.c_nationkey::int = n2.n_nationkey::int
+                      )
+                        join on (
+                          supplier.s_nationkey::int = n1.n_nationkey::int
+                        )
+                          join on (
+                            orders.o_custkey::int = customer.c_custkey::int
+                          )
+                            join on (
+                              lineitem.l_orderkey::int = orders.o_orderkey::int
+                            )
+                              join on (
+                                supplier.s_suppkey::int = lineitem.l_suppkey::int
+                              )
                                 scan supplier
                                 motion [policy: segment([ref(l_suppkey)]), program: [ReshardIfNeeded, TempTableKey(0, 3)]]
                                   projection (
@@ -988,7 +1033,10 @@ projection (
                                     lineitem.l_shipmode::text -> l_shipmode,
                                     lineitem.l_comment::text -> l_comment
                                   )
-                                    scan lineitem
+                                    selection (
+                                      lineitem.l_shipdate::datetime between '1995-01-01 0:00:00.0 +00:00:00'::datetime and '1996-12-31 0:00:00.0 +00:00:00'::datetime
+                                    )
+                                      scan lineitem
                               motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
                                 projection (
                                   orders.o_orderkey::int -> o_orderkey,
@@ -1063,9 +1111,14 @@ SELECT
   "lineitem"."l_comment"
 FROM
   "lineitem"
+WHERE
+  (
+    "lineitem"."l_shipdate" >= '1995-01-01 0:00:00.0 +00:00:00'::datetime
+    and "lineitem"."l_shipdate" <= '1996-12-31 0:00:00.0 +00:00:00'::datetime
+  )
 ''
 plan:
-    [0] SCAN TABLE lineitem (~1048576 rows)
+    [0] SCAN TABLE lineitem (~917504 rows)
 ''
 buckets <= [1-3000]
 ''
@@ -1168,11 +1221,11 @@ FROM
       "lineitem"."COL_6" * (1::int - "lineitem"."COL_7") as "volume"
     FROM
       "supplier"
-      INNER JOIN "_tmp_10175656026183861644_0136" as "lineitem" ON true::bool
-      INNER JOIN "_tmp_10175656026183861644_1136" as "orders" ON true::bool
-      INNER JOIN "_tmp_10175656026183861644_2136" as "customer" ON true::bool
-      INNER JOIN "_tmp_10175656026183861644_3136" as "n1" ON true::bool
-      INNER JOIN "_tmp_10175656026183861644_4136" as "n2" ON true::bool
+      INNER JOIN "_tmp_12517646901233899075_0136" as "lineitem" ON "supplier"."s_suppkey" = "lineitem"."COL_2"
+      INNER JOIN "_tmp_12517646901233899075_1136" as "orders" ON "lineitem"."COL_0" = "orders"."COL_0"
+      INNER JOIN "_tmp_12517646901233899075_2136" as "customer" ON "orders"."COL_2" = "customer"."COL_0"
+      INNER JOIN "_tmp_12517646901233899075_3136" as "n1" ON "supplier"."s_nationkey" = "n1"."COL_0"
+      INNER JOIN "_tmp_12517646901233899075_4136" as "n2" ON "customer"."COL_4" = "n2"."COL_0"
     WHERE
       "supplier"."s_suppkey" = "lineitem"."COL_2"
       and "orders"."COL_0" = "lineitem"."COL_0"
@@ -1185,10 +1238,6 @@ FROM
         or "n1"."COL_2" = 'GERMANY'::text
         and "n2"."COL_2" = 'FRANCE'::text
       )
-      and (
-        "lineitem"."COL_11" >= '1995-01-01 0:00:00.0 +00:00:00'::datetime
-        and "lineitem"."COL_11" <= '1996-12-31 0:00:00.0 +00:00:00'::datetime
-      )
   ) as "shipping"
 GROUP BY
   "shipping"."supp_nation",
@@ -1196,21 +1245,21 @@ GROUP BY
   "shipping"."l_year"
 ''
 plan:
-    [0] SCAN TABLE _tmp_10175656026183861644_0136 AS lineitem (~917504 rows)
+    [0] SCAN TABLE _tmp_12517646901233899075_0136 AS lineitem (~1048576 rows)
         [0] SEARCH TABLE supplier USING PRIMARY KEY (s_suppkey=?) (~1 row)
-            [0] SEARCH TABLE _tmp_10175656026183861644_1136 AS orders 
+            [0] SEARCH TABLE _tmp_12517646901233899075_1136 AS orders 
                  USING PRIMARY KEY 
                  (COL_0=?) 
                  (~1 row)
-                [0] SEARCH TABLE _tmp_10175656026183861644_2136 AS customer 
+                [0] SEARCH TABLE _tmp_12517646901233899075_2136 AS customer 
                      USING PRIMARY KEY 
                      (COL_0=?) 
                      (~1 row)
-                    [0] SEARCH TABLE _tmp_10175656026183861644_3136 AS n1 
+                    [0] SEARCH TABLE _tmp_12517646901233899075_3136 AS n1 
                          USING PRIMARY KEY 
                          (COL_0=?) 
                          (~1 row)
-                        [0] SEARCH TABLE _tmp_10175656026183861644_4136 AS n2 
+                        [0] SEARCH TABLE _tmp_12517646901233899075_4136 AS n2 
                              USING PRIMARY KEY 
                              (COL_0=?) 
                              (~1 row)
@@ -1338,21 +1387,30 @@ projection (o_year::text, mkt_share::double)
                         and supplier.s_suppkey::int = lineitem.l_suppkey::int
                         and lineitem.l_orderkey::int = orders.o_orderkey::int
                         and orders.o_custkey::int = customer.c_custkey::int
-                        and customer.c_nationkey::int = n1.n_nationkey::int
-                        and n1.n_regionkey::int = region.r_regionkey::int
-                        and region.r_name::text = 'AMERICA'::text
-                        and supplier.s_nationkey::int = n2.n_nationkey::int
-                        and orders.o_orderdate::datetime between '1995-01-01 0:00:00.0 +00:00:00'::datetime and '1996-12-31 0:00:00.0 +00:00:00'::datetime
-                        and part.p_type::text = 'ECONOMY ANODIZED STEEL'::text
                       )
                     )
-                      join on (true::bool)
-                        join on (true::bool)
-                          join on (true::bool)
-                            join on (true::bool)
-                              join on (true::bool)
-                                join on (true::bool)
-                                  join on (true::bool)
+                      join on (n1.n_regionkey::int = region.r_regionkey::int)
+                        join on (
+                          supplier.s_nationkey::int = n2.n_nationkey::int
+                        )
+                          join on (
+                            customer.c_nationkey::int = n1.n_nationkey::int
+                          )
+                            join on (
+                              orders.o_custkey::int = customer.c_custkey::int
+                            )
+                              join on (
+                                lineitem.l_orderkey::int = orders.o_orderkey::int
+                              )
+                                join on (
+                                  ROW(part.p_partkey::int, supplier.s_suppkey::int) = ROW(
+                                    lineitem.l_partkey::int,
+                                    lineitem.l_suppkey::int
+                                  )
+                                )
+                                  join on (
+                                    part.p_type::text = 'ECONOMY ANODIZED STEEL'::text
+                                  )
                                     scan part
                                     motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
                                       projection (
@@ -1400,7 +1458,10 @@ projection (o_year::text, mkt_share::double)
                                     orders.o_shippriority::int -> o_shippriority,
                                     orders.o_comment::text -> o_comment
                                   )
-                                    scan orders
+                                    selection (
+                                      orders.o_orderdate::datetime between '1995-01-01 0:00:00.0 +00:00:00'::datetime and '1996-12-31 0:00:00.0 +00:00:00'::datetime
+                                    )
+                                      scan orders
                               motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
                                 projection (
                                   customer.c_custkey::int -> c_custkey,
@@ -1439,7 +1500,8 @@ projection (o_year::text, mkt_share::double)
                             region.r_name::text -> r_name,
                             region.r_comment::text -> r_comment
                           )
-                            scan region
+                            selection (region.r_name::text = 'AMERICA'::text)
+                              scan region
 ''
 ──────────────────────────────────────────────────────────────────────
  # Raw plan                                                           
@@ -1513,9 +1575,14 @@ SELECT
   "orders"."o_comment"
 FROM
   "orders"
+WHERE
+  (
+    "orders"."o_orderdate" >= '1995-01-01 0:00:00.0 +00:00:00'::datetime
+    and "orders"."o_orderdate" <= '1996-12-31 0:00:00.0 +00:00:00'::datetime
+  )
 ''
 plan:
-    [0] SCAN TABLE orders (~1048576 rows)
+    [0] SCAN TABLE orders (~917504 rows)
 ''
 buckets <= [1-3000]
 ''
@@ -1588,9 +1655,11 @@ SELECT
   "region"."r_comment"
 FROM
   "region"
+WHERE
+  "region"."r_name" = 'AMERICA'::text
 ''
 plan:
-    [0] SCAN TABLE region (~1048576 rows)
+    [0] SCAN TABLE region (~262144 rows)
 ''
 buckets <= [1-3000]
 ''
@@ -1615,55 +1684,47 @@ FROM
       "n2"."COL_2" as "nation"
     FROM
       "part"
-      INNER JOIN "_tmp_9527044025065171819_0136" as "supplier" ON true::bool
-      INNER JOIN "_tmp_9527044025065171819_1136" as "lineitem" ON true::bool
-      INNER JOIN "_tmp_9527044025065171819_2136" as "orders" ON true::bool
-      INNER JOIN "_tmp_9527044025065171819_3136" as "customer" ON true::bool
-      INNER JOIN "_tmp_9527044025065171819_4136" as "n1" ON true::bool
-      INNER JOIN "_tmp_9527044025065171819_5136" as "n2" ON true::bool
-      INNER JOIN "_tmp_9527044025065171819_6136" as "region" ON true::bool
+      INNER JOIN "_tmp_6479233228479535564_0136" as "supplier" ON "part"."p_type" = 'ECONOMY ANODIZED STEEL'::text
+      INNER JOIN "_tmp_6479233228479535564_1136" as "lineitem" ON "part"."p_partkey" = "lineitem"."COL_1"
+      and "supplier"."COL_0" = "lineitem"."COL_2"
+      INNER JOIN "_tmp_6479233228479535564_2136" as "orders" ON "lineitem"."COL_0" = "orders"."COL_0"
+      INNER JOIN "_tmp_6479233228479535564_3136" as "customer" ON "orders"."COL_2" = "customer"."COL_0"
+      INNER JOIN "_tmp_6479233228479535564_4136" as "n1" ON "customer"."COL_4" = "n1"."COL_0"
+      INNER JOIN "_tmp_6479233228479535564_5136" as "n2" ON "supplier"."COL_4" = "n2"."COL_0"
+      INNER JOIN "_tmp_6479233228479535564_6136" as "region" ON "n1"."COL_3" = "region"."COL_0"
     WHERE
       "part"."p_partkey" = "lineitem"."COL_1"
       and "supplier"."COL_0" = "lineitem"."COL_2"
       and "lineitem"."COL_0" = "orders"."COL_0"
       and "orders"."COL_2" = "customer"."COL_0"
-      and "customer"."COL_4" = "n1"."COL_0"
-      and "n1"."COL_3" = "region"."COL_0"
-      and "region"."COL_2" = 'AMERICA'::text
-      and "supplier"."COL_4" = "n2"."COL_0"
-      and (
-        "orders"."COL_5" >= '1995-01-01 0:00:00.0 +00:00:00'::datetime
-        and "orders"."COL_5" <= '1996-12-31 0:00:00.0 +00:00:00'::datetime
-      )
-      and "part"."p_type" = 'ECONOMY ANODIZED STEEL'::text
   ) as "all_nations"
 GROUP BY
   "all_nations"."o_year"
 ''
 plan:
-    [0] SCAN TABLE _tmp_9527044025065171819_1136 AS lineitem (~1048576 rows)
+    [0] SCAN TABLE _tmp_6479233228479535564_1136 AS lineitem (~1048576 rows)
         [0] SEARCH TABLE part USING PRIMARY KEY (p_partkey=?) (~1 row)
-            [0] SEARCH TABLE _tmp_9527044025065171819_0136 AS supplier 
+            [0] SEARCH TABLE _tmp_6479233228479535564_0136 AS supplier 
                  USING PRIMARY KEY 
                  (COL_0=?) 
                  (~1 row)
-                [0] SEARCH TABLE _tmp_9527044025065171819_2136 AS orders 
+                [0] SEARCH TABLE _tmp_6479233228479535564_2136 AS orders 
                      USING PRIMARY KEY 
                      (COL_0=?) 
                      (~1 row)
-                    [0] SEARCH TABLE _tmp_9527044025065171819_3136 AS customer 
+                    [0] SEARCH TABLE _tmp_6479233228479535564_3136 AS customer 
                          USING PRIMARY KEY 
                          (COL_0=?) 
                          (~1 row)
-                        [0] SEARCH TABLE _tmp_9527044025065171819_4136 AS n1 
+                        [0] SEARCH TABLE _tmp_6479233228479535564_4136 AS n1 
                              USING PRIMARY KEY 
                              (COL_0=?) 
                              (~1 row)
-                            [0] SEARCH TABLE _tmp_9527044025065171819_5136 AS n2 
+                            [0] SEARCH TABLE _tmp_6479233228479535564_5136 AS n2 
                                  USING PRIMARY KEY 
                                  (COL_0=?) 
                                  (~1 row)
-                                [0] SEARCH TABLE _tmp_9527044025065171819_6136 AS region 
+                                [0] SEARCH TABLE _tmp_6479233228479535564_6136 AS region 
                                      USING PRIMARY KEY 
                                      (COL_0=?) 
                                      (~1 row)
@@ -1803,15 +1864,17 @@ limit 20
                     (
                       customer.c_custkey::int = orders.o_custkey::int
                       and lineitem.l_orderkey::int = orders.o_orderkey::int
-                      and orders.o_orderdate::datetime >= '1993-10-01 0:00:00.0 +00:00:00'::datetime
-                      and orders.o_orderdate::datetime < '1994-01-01 0:00:00.0 +00:00:00'::datetime
-                      and lineitem.l_returnflag::text = 'R'::text
-                      and customer.c_nationkey::int = nation.n_nationkey::int
                     )
                   )
-                    join on (true::bool)
-                      join on (true::bool)
-                        join on (true::bool)
+                    join on (
+                      customer.c_nationkey::int = nation.n_nationkey::int
+                    )
+                      join on (
+                        orders.o_orderkey::int = lineitem.l_orderkey::int
+                      )
+                        join on (
+                          customer.c_custkey::int = orders.o_custkey::int
+                        )
                           scan customer
                           motion [policy: segment([ref(o_custkey)]), program: [ReshardIfNeeded, TempTableKey(0)]]
                             projection (
@@ -1826,7 +1889,13 @@ limit 20
                               orders.o_shippriority::int -> o_shippriority,
                               orders.o_comment::text -> o_comment
                             )
-                              scan orders
+                              selection (
+                                (
+                                  orders.o_orderdate::datetime >= '1993-10-01 0:00:00.0 +00:00:00'::datetime
+                                  and orders.o_orderdate::datetime < '1994-01-01 0:00:00.0 +00:00:00'::datetime
+                                )
+                              )
+                                scan orders
                         motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0, 3)]]
                           projection (
                             lineitem.l_orderkey::int -> l_orderkey,
@@ -1847,7 +1916,8 @@ limit 20
                             lineitem.l_shipmode::text -> l_shipmode,
                             lineitem.l_comment::text -> l_comment
                           )
-                            scan lineitem
+                            selection (lineitem.l_returnflag::text = 'R'::text)
+                              scan lineitem
                       motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
                         projection (
                           nation.n_nationkey::int -> n_nationkey,
@@ -1879,9 +1949,12 @@ SELECT
   "orders"."o_comment"
 FROM
   "orders"
+WHERE
+  "orders"."o_orderdate" >= '1993-10-01 0:00:00.0 +00:00:00'::datetime
+  and "orders"."o_orderdate" < '1994-01-01 0:00:00.0 +00:00:00'::datetime
 ''
 plan:
-    [0] SCAN TABLE orders (~1048576 rows)
+    [0] SCAN TABLE orders (~917504 rows)
 ''
 buckets <= [1-3000]
 ''
@@ -1909,9 +1982,11 @@ SELECT
   "lineitem"."l_comment"
 FROM
   "lineitem"
+WHERE
+  "lineitem"."l_returnflag" = 'R'::text
 ''
 plan:
-    [0] SCAN TABLE lineitem (~1048576 rows)
+    [0] SCAN TABLE lineitem (~262144 rows)
 ''
 buckets <= [1-3000]
 ''
@@ -1952,16 +2027,12 @@ SELECT
   ) as "sum_1"
 FROM
   "customer"
-  INNER JOIN "_tmp_17108244726541108354_0136" as "orders" ON true::bool
-  INNER JOIN "_tmp_17108244726541108354_1136" as "lineitem" ON true::bool
-  INNER JOIN "_tmp_17108244726541108354_2136" as "nation" ON true::bool
+  INNER JOIN "_tmp_2846367929316074957_0136" as "orders" ON "customer"."c_custkey" = "orders"."COL_2"
+  INNER JOIN "_tmp_2846367929316074957_1136" as "lineitem" ON "orders"."COL_0" = "lineitem"."COL_0"
+  INNER JOIN "_tmp_2846367929316074957_2136" as "nation" ON "customer"."c_nationkey" = "nation"."COL_0"
 WHERE
   "customer"."c_custkey" = "orders"."COL_2"
   and "lineitem"."COL_0" = "orders"."COL_0"
-  and "orders"."COL_5" >= '1993-10-01 0:00:00.0 +00:00:00'::datetime
-  and "orders"."COL_5" < '1994-01-01 0:00:00.0 +00:00:00'::datetime
-  and "lineitem"."COL_9" = 'R'::text
-  and "customer"."c_nationkey" = "nation"."COL_0"
 GROUP BY
   "customer"."c_custkey",
   "customer"."c_name",
@@ -1972,13 +2043,13 @@ GROUP BY
   "customer"."c_comment"
 ''
 plan:
-    [0] SCAN TABLE _tmp_17108244726541108354_1136 AS lineitem (~262144 rows)
-        [0] SEARCH TABLE _tmp_17108244726541108354_0136 AS orders 
+    [0] SCAN TABLE _tmp_2846367929316074957_1136 AS lineitem (~1048576 rows)
+        [0] SEARCH TABLE _tmp_2846367929316074957_0136 AS orders 
              USING PRIMARY KEY 
              (COL_0=?) 
              (~1 row)
             [0] SEARCH TABLE customer USING PRIMARY KEY (c_custkey=?) (~1 row)
-                [0] SEARCH TABLE _tmp_17108244726541108354_2136 AS nation 
+                [0] SEARCH TABLE _tmp_2846367929316074957_2136 AS nation 
                      USING PRIMARY KEY 
                      (COL_0=?) 
                      (~1 row)
@@ -2093,36 +2164,34 @@ projection (ps_partkey::int, value::double)
                 )::double -> sum_1
               )
                 group by (partsupp.ps_partkey::int)
-                  selection (
-                    (
-                      partsupp.ps_suppkey::int = supplier.s_suppkey::int
-                      and supplier.s_nationkey::int = nation.n_nationkey::int
-                      and nation.n_name::text = 'GERMANY'::text
-                    )
+                  join on (
+                    supplier.s_nationkey::int = nation.n_nationkey::int
                   )
-                    join on (true::bool)
-                      join on (true::bool)
-                        scan partsupp
-                        motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
-                          projection (
-                            supplier.s_suppkey::int -> s_suppkey,
-                            supplier.bucket_id::int -> bucket_id,
-                            supplier.s_name::text -> s_name,
-                            supplier.s_address::text -> s_address,
-                            supplier.s_nationkey::int -> s_nationkey,
-                            supplier.s_phone::text -> s_phone,
-                            supplier.s_acctbal::double -> s_acctbal,
-                            supplier.s_comment::text -> s_comment
-                          )
-                            scan supplier
+                    join on (
+                      partsupp.ps_suppkey::int = supplier.s_suppkey::int
+                    )
+                      scan partsupp
                       motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
                         projection (
-                          nation.n_nationkey::int -> n_nationkey,
-                          nation.bucket_id::int -> bucket_id,
-                          nation.n_name::text -> n_name,
-                          nation.n_regionkey::int -> n_regionkey,
-                          nation.n_comment::text -> n_comment
+                          supplier.s_suppkey::int -> s_suppkey,
+                          supplier.bucket_id::int -> bucket_id,
+                          supplier.s_name::text -> s_name,
+                          supplier.s_address::text -> s_address,
+                          supplier.s_nationkey::int -> s_nationkey,
+                          supplier.s_phone::text -> s_phone,
+                          supplier.s_acctbal::double -> s_acctbal,
+                          supplier.s_comment::text -> s_comment
                         )
+                          scan supplier
+                    motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
+                      projection (
+                        nation.n_nationkey::int -> n_nationkey,
+                        nation.bucket_id::int -> bucket_id,
+                        nation.n_name::text -> n_name,
+                        nation.n_regionkey::int -> n_regionkey,
+                        nation.n_comment::text -> n_comment
+                      )
+                        selection (nation.n_name::text = 'GERMANY'::text)
                           scan nation
 subquery $0:
   motion [policy: full, program: ReshardIfNeeded]
@@ -2138,36 +2207,34 @@ subquery $0:
               )::double
             )::double -> sum_1
           )
-            selection (
-              (
-                partsupp.ps_suppkey::int = supplier.s_suppkey::int
-                and supplier.s_nationkey::int = nation.n_nationkey::int
-                and nation.n_name::text = 'GERMANY'::text
-              )
+            join on (
+              supplier.s_nationkey::int = nation.n_nationkey::int
             )
-              join on (true::bool)
-                join on (true::bool)
-                  scan partsupp
-                  motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
-                    projection (
-                      supplier.s_suppkey::int -> s_suppkey,
-                      supplier.bucket_id::int -> bucket_id,
-                      supplier.s_name::text -> s_name,
-                      supplier.s_address::text -> s_address,
-                      supplier.s_nationkey::int -> s_nationkey,
-                      supplier.s_phone::text -> s_phone,
-                      supplier.s_acctbal::double -> s_acctbal,
-                      supplier.s_comment::text -> s_comment
-                    )
-                      scan supplier
+              join on (
+                partsupp.ps_suppkey::int = supplier.s_suppkey::int
+              )
+                scan partsupp
                 motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
                   projection (
-                    nation.n_nationkey::int -> n_nationkey,
-                    nation.bucket_id::int -> bucket_id,
-                    nation.n_name::text -> n_name,
-                    nation.n_regionkey::int -> n_regionkey,
-                    nation.n_comment::text -> n_comment
+                    supplier.s_suppkey::int -> s_suppkey,
+                    supplier.bucket_id::int -> bucket_id,
+                    supplier.s_name::text -> s_name,
+                    supplier.s_address::text -> s_address,
+                    supplier.s_nationkey::int -> s_nationkey,
+                    supplier.s_phone::text -> s_phone,
+                    supplier.s_acctbal::double -> s_acctbal,
+                    supplier.s_comment::text -> s_comment
                   )
+                    scan supplier
+              motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
+                projection (
+                  nation.n_nationkey::int -> n_nationkey,
+                  nation.bucket_id::int -> bucket_id,
+                  nation.n_name::text -> n_name,
+                  nation.n_regionkey::int -> n_regionkey,
+                  nation.n_comment::text -> n_comment
+                )
+                  selection (nation.n_name::text = 'GERMANY'::text)
                     scan nation
 ''
 ──────────────────────────────────────────────────────────────────────
@@ -2207,9 +2274,11 @@ SELECT
   "nation"."n_comment"
 FROM
   "nation"
+WHERE
+  "nation"."n_name" = 'GERMANY'::text
 ''
 plan:
-    [0] SCAN TABLE nation (~1048576 rows)
+    [0] SCAN TABLE nation (~262144 rows)
 ''
 buckets <= [1-3000]
 ''
@@ -2246,9 +2315,11 @@ SELECT
   "nation"."n_comment"
 FROM
   "nation"
+WHERE
+  "nation"."n_name" = 'GERMANY'::text
 ''
 plan:
-    [0] SCAN TABLE nation (~1048576 rows)
+    [0] SCAN TABLE nation (~262144 rows)
 ''
 buckets <= [1-3000]
 ''
@@ -2265,22 +2336,18 @@ SELECT
   ) as "sum_1"
 FROM
   "partsupp"
-  INNER JOIN "_tmp_11454736393657391711_0136" as "supplier" ON true::bool
-  INNER JOIN "_tmp_11454736393657391711_1136" as "nation" ON true::bool
-WHERE
-  "partsupp"."ps_suppkey" = "supplier"."COL_0"
-  and "supplier"."COL_4" = "nation"."COL_0"
-  and "nation"."COL_2" = 'GERMANY'::text
+  INNER JOIN "_tmp_7545596248282936146_0136" as "supplier" ON "partsupp"."ps_suppkey" = "supplier"."COL_0"
+  INNER JOIN "_tmp_7545596248282936146_1136" as "nation" ON "supplier"."COL_4" = "nation"."COL_0"
 GROUP BY
   "partsupp"."ps_partkey"
 ''
 plan:
     [0] SCAN TABLE partsupp (~1048576 rows)
-        [0] SEARCH TABLE _tmp_11454736393657391711_0136 AS supplier 
+        [0] SEARCH TABLE _tmp_7545596248282936146_0136 AS supplier 
              USING PRIMARY KEY 
              (COL_0=?) 
              (~1 row)
-            [0] SEARCH TABLE _tmp_11454736393657391711_1136 AS nation 
+            [0] SEARCH TABLE _tmp_7545596248282936146_1136 AS nation 
                  USING PRIMARY KEY 
                  (COL_0=?) 
                  (~1 row)
@@ -2299,20 +2366,16 @@ SELECT
   ) as "sum_1"
 FROM
   "partsupp"
-  INNER JOIN "_tmp_14483108792138654364_2136" as "supplier" ON true::bool
-  INNER JOIN "_tmp_14483108792138654364_3136" as "nation" ON true::bool
-WHERE
-  "partsupp"."ps_suppkey" = "supplier"."COL_0"
-  and "supplier"."COL_4" = "nation"."COL_0"
-  and "nation"."COL_2" = 'GERMANY'::text
+  INNER JOIN "_tmp_3430598410448378333_2136" as "supplier" ON "partsupp"."ps_suppkey" = "supplier"."COL_0"
+  INNER JOIN "_tmp_3430598410448378333_3136" as "nation" ON "supplier"."COL_4" = "nation"."COL_0"
 ''
 plan:
     [0] SCAN TABLE partsupp (~1048576 rows)
-        [0] SEARCH TABLE _tmp_14483108792138654364_2136 AS supplier 
+        [0] SEARCH TABLE _tmp_3430598410448378333_2136 AS supplier 
              USING PRIMARY KEY 
              (COL_0=?) 
              (~1 row)
-            [0] SEARCH TABLE _tmp_14483108792138654364_3136 AS nation 
+            [0] SEARCH TABLE _tmp_3430598410448378333_3136 AS nation 
                  USING PRIMARY KEY 
                  (COL_0=?) 
                  (~1 row)
@@ -2447,16 +2510,16 @@ projection (
             )
               group by (lineitem.l_shipmode::text)
                 selection (
-                  (
-                    lineitem.l_shipmode::text in ROW('MAIL'::text, 'SHIP'::text)
-                    and lineitem.l_commitdate::datetime < lineitem.l_receiptdate::datetime
-                    and lineitem.l_shipdate::datetime < lineitem.l_commitdate::datetime
-                    and lineitem.l_receiptdate::datetime >= '1994-01-01 0:00:00.0 +00:00:00'::datetime
-                    and lineitem.l_receiptdate::datetime < '1995-01-01 0:00:00.0 +00:00:00'::datetime
-                  )
+                  lineitem.l_shipmode::text in ROW('MAIL'::text, 'SHIP'::text)
                 )
                   join on (
-                    lineitem.l_orderkey::int = orders.o_orderkey::int
+                    (
+                      lineitem.l_orderkey::int = orders.o_orderkey::int
+                      and lineitem.l_commitdate::datetime < lineitem.l_receiptdate::datetime
+                      and lineitem.l_shipdate::datetime < lineitem.l_commitdate::datetime
+                      and lineitem.l_receiptdate::datetime >= '1994-01-01 0:00:00.0 +00:00:00'::datetime
+                      and lineitem.l_receiptdate::datetime < '1995-01-01 0:00:00.0 +00:00:00'::datetime
+                    )
                   )
                     scan lineitem
                     motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
@@ -2523,19 +2586,19 @@ SELECT
   ) as "sum_2"
 FROM
   "lineitem"
-  INNER JOIN "_tmp_12162738803629619834_0136" as "orders" ON "lineitem"."l_orderkey" = "orders"."COL_0"
-WHERE
-  "lineitem"."l_shipmode" in ('MAIL'::text, 'SHIP'::text)
+  INNER JOIN "_tmp_4948208605298645089_0136" as "orders" ON "lineitem"."l_orderkey" = "orders"."COL_0"
   and "lineitem"."l_commitdate" < "lineitem"."l_receiptdate"
   and "lineitem"."l_shipdate" < "lineitem"."l_commitdate"
   and "lineitem"."l_receiptdate" >= '1994-01-01 0:00:00.0 +00:00:00'::datetime
   and "lineitem"."l_receiptdate" < '1995-01-01 0:00:00.0 +00:00:00'::datetime
+WHERE
+  "lineitem"."l_shipmode" in ('MAIL'::text, 'SHIP'::text)
 GROUP BY
   "lineitem"."l_shipmode"
 ''
 plan:
     [0] SCAN TABLE lineitem (~720896 rows)
-        [0] SEARCH TABLE _tmp_12162738803629619834_0136 AS orders 
+        [0] SEARCH TABLE _tmp_4948208605298645089_0136 AS orders 
              USING PRIMARY KEY 
              (COL_0=?) 
              (~1 row)
@@ -2778,29 +2841,28 @@ projection (
         end::double
       )::double -> sum_1
     )
-      selection (
+      join on (
         (
           lineitem.l_partkey::int = part.p_partkey::int
           and lineitem.l_shipdate::datetime >= '1995-09-01 0:00:00.0 +00:00:00'::datetime
           and lineitem.l_shipdate::datetime < '1995-10-01 0:00:00.0 +00:00:00'::datetime
         )
       )
-        join on (true::bool)
-          scan lineitem
-          motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
-            projection (
-              part.p_partkey::int -> p_partkey,
-              part.bucket_id::int -> bucket_id,
-              part.p_name::text -> p_name,
-              part.p_mfgr::text -> p_mfgr,
-              part.p_brand::text -> p_brand,
-              part.p_type::text -> p_type,
-              part.p_size::int -> p_size,
-              part.p_container::text -> p_container,
-              part.p_retailprice::double -> p_retailprice,
-              part.p_comment::text -> p_comment
-            )
-              scan part
+        scan lineitem
+        motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
+          projection (
+            part.p_partkey::int -> p_partkey,
+            part.bucket_id::int -> bucket_id,
+            part.p_name::text -> p_name,
+            part.p_mfgr::text -> p_mfgr,
+            part.p_brand::text -> p_brand,
+            part.p_type::text -> p_type,
+            part.p_size::int -> p_size,
+            part.p_container::text -> p_container,
+            part.p_retailprice::double -> p_retailprice,
+            part.p_comment::text -> p_comment
+          )
+            scan part
 ''
 ──────────────────────────────────────────────────────────────────────
  # Raw plan                                                           
@@ -2847,15 +2909,13 @@ SELECT
   ) as "sum_1"
 FROM
   "lineitem"
-  INNER JOIN "_tmp_10247631033522705680_0136" as "part" ON true::bool
-WHERE
-  "lineitem"."l_partkey" = "part"."COL_0"
+  INNER JOIN "_tmp_18231693720107428154_0136" as "part" ON "lineitem"."l_partkey" = "part"."COL_0"
   and "lineitem"."l_shipdate" >= '1995-09-01 0:00:00.0 +00:00:00'::datetime
   and "lineitem"."l_shipdate" < '1995-10-01 0:00:00.0 +00:00:00'::datetime
 ''
 plan:
     [0] SCAN TABLE lineitem (~917504 rows)
-        [0] SEARCH TABLE _tmp_10247631033522705680_0136 AS part 
+        [0] SEARCH TABLE _tmp_18231693720107428154_0136 AS part 
              USING PRIMARY KEY 
              (COL_0=?) 
              (~1 row)
@@ -2960,8 +3020,6 @@ projection (
                 selection (
                   (
                     part.p_partkey::int = partsupp.ps_partkey::int
-                    and part.p_brand::text <> 'Brand#45'::text
-                    and not part.p_type::text::text LIKE 'MEDIUM POLISHED%'::text ESCAPE '\'::text
                     and part.p_size::int in ROW(
                       49::int,
                       14::int,
@@ -2972,10 +3030,14 @@ projection (
                       36::int,
                       9::int
                     )
-                    and not partsupp.ps_suppkey::int in ROW($0)
                   )
                 )
-                  join on (true::bool)
+                  join on (
+                    (
+                      partsupp.ps_partkey::int = part.p_partkey::int
+                      and not partsupp.ps_suppkey::int in ROW($0)
+                    )
+                  )
                     scan partsupp
                     motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
                       projection (
@@ -2990,7 +3052,13 @@ projection (
                         part.p_retailprice::double -> p_retailprice,
                         part.p_comment::text -> p_comment
                       )
-                        scan part
+                        selection (
+                          (
+                            part.p_brand::text <> 'Brand#45'::text
+                            and not part.p_type::text::text LIKE 'MEDIUM POLISHED%'::text ESCAPE '\'::text
+                          )
+                        )
+                          scan part
 subquery $0:
   motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
     scan
@@ -3021,9 +3089,12 @@ SELECT
   "part"."p_comment"
 FROM
   "part"
+WHERE
+  "part"."p_brand" <> 'Brand#45'::text
+  and not "part"."p_type"::text LIKE 'MEDIUM POLISHED%'::text ESCAPE '\'::text
 ''
 plan:
-    [0] SCAN TABLE part (~1048576 rows)
+    [0] SCAN TABLE part (~917504 rows)
 ''
 buckets <= [1-3000]
 ''
@@ -3054,11 +3125,15 @@ SELECT
   "partsupp"."ps_suppkey"::int as "gr_expr_4"
 FROM
   "partsupp"
-  INNER JOIN "_tmp_16453675948498719279_0136" as "part" ON true::bool
+  INNER JOIN "_tmp_9440236594718993605_0136" as "part" ON "partsupp"."ps_partkey" = "part"."COL_0"
+  and not "partsupp"."ps_suppkey" in (
+    SELECT
+      "COL_0"
+    FROM
+      "_tmp_9440236594718993605_1136"
+  )
 WHERE
   "part"."COL_0" = "partsupp"."ps_partkey"
-  and "part"."COL_4" <> 'Brand#45'::text
-  and not "part"."COL_5"::text LIKE 'MEDIUM POLISHED%'::text ESCAPE '\'::text
   and "part"."COL_6" in (
     49::int,
     14::int,
@@ -3069,12 +3144,6 @@ WHERE
     36::int,
     9::int
   )
-  and not "partsupp"."ps_suppkey" in (
-    SELECT
-      "COL_0"
-    FROM
-      "_tmp_16453675948498719279_1136"
-  )
 GROUP BY
   "part"."COL_4",
   "part"."COL_5",
@@ -3083,8 +3152,8 @@ GROUP BY
 ''
 plan:
     [0] SCAN TABLE partsupp (~983040 rows)
-    [0] USING INDEX PK_16453675948498719279_1136 FOR IN-OPERATOR
-        [0] SEARCH TABLE _tmp_16453675948498719279_0136 AS part 
+    [0] USING INDEX PK_9440236594718993605_1136 FOR IN-OPERATOR
+        [0] SEARCH TABLE _tmp_9440236594718993605_0136 AS part 
              USING PRIMARY KEY 
              (COL_0=?) 
              (~1 row)
@@ -3221,51 +3290,51 @@ limit 100
                   orders.o_orderdate::datetime,
                   orders.o_totalprice::double
                 )
-                  selection (
-                    (
-                      orders.o_orderkey::int in ROW($0)
-                      and customer.c_custkey::int = orders.o_custkey::int
-                      and orders.o_orderkey::int = lineitem.l_orderkey::int
-                    )
+                  join on (
+                    orders.o_orderkey::int = lineitem.l_orderkey::int
                   )
-                    join on (true::bool)
-                      join on (true::bool)
-                        scan customer
-                        motion [policy: segment([ref(o_custkey)]), program: [ReshardIfNeeded, TempTableKey(0)]]
-                          projection (
-                            orders.o_orderkey::int -> o_orderkey,
-                            orders.bucket_id::int -> bucket_id,
-                            orders.o_custkey::int -> o_custkey,
-                            orders.o_orderstatus::text -> o_orderstatus,
-                            orders.o_totalprice::double -> o_totalprice,
-                            orders.o_orderdate::datetime -> o_orderdate,
-                            orders.o_orderpriority::text -> o_orderpriority,
-                            orders.o_clerk::text -> o_clerk,
-                            orders.o_shippriority::int -> o_shippriority,
-                            orders.o_comment::text -> o_comment
-                          )
-                            scan orders
-                      motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0, 3)]]
+                    join on (
+                      (
+                        customer.c_custkey::int = orders.o_custkey::int
+                        and orders.o_orderkey::int in ROW($0)
+                      )
+                    )
+                      scan customer
+                      motion [policy: segment([ref(o_custkey)]), program: [ReshardIfNeeded, TempTableKey(0)]]
                         projection (
-                          lineitem.l_orderkey::int -> l_orderkey,
-                          lineitem.l_partkey::int -> l_partkey,
-                          lineitem.l_suppkey::int -> l_suppkey,
-                          lineitem.l_linenumber::int -> l_linenumber,
-                          lineitem.bucket_id::int -> bucket_id,
-                          lineitem.l_quantity::double -> l_quantity,
-                          lineitem.l_extendedprice::double -> l_extendedprice,
-                          lineitem.l_discount::double -> l_discount,
-                          lineitem.l_tax::double -> l_tax,
-                          lineitem.l_returnflag::text -> l_returnflag,
-                          lineitem.l_linestatus::text -> l_linestatus,
-                          lineitem.l_shipdate::datetime -> l_shipdate,
-                          lineitem.l_commitdate::datetime -> l_commitdate,
-                          lineitem.l_receiptdate::datetime -> l_receiptdate,
-                          lineitem.l_shipinstruct::text -> l_shipinstruct,
-                          lineitem.l_shipmode::text -> l_shipmode,
-                          lineitem.l_comment::text -> l_comment
+                          orders.o_orderkey::int -> o_orderkey,
+                          orders.bucket_id::int -> bucket_id,
+                          orders.o_custkey::int -> o_custkey,
+                          orders.o_orderstatus::text -> o_orderstatus,
+                          orders.o_totalprice::double -> o_totalprice,
+                          orders.o_orderdate::datetime -> o_orderdate,
+                          orders.o_orderpriority::text -> o_orderpriority,
+                          orders.o_clerk::text -> o_clerk,
+                          orders.o_shippriority::int -> o_shippriority,
+                          orders.o_comment::text -> o_comment
                         )
-                          scan lineitem
+                          scan orders
+                    motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0, 3)]]
+                      projection (
+                        lineitem.l_orderkey::int -> l_orderkey,
+                        lineitem.l_partkey::int -> l_partkey,
+                        lineitem.l_suppkey::int -> l_suppkey,
+                        lineitem.l_linenumber::int -> l_linenumber,
+                        lineitem.bucket_id::int -> bucket_id,
+                        lineitem.l_quantity::double -> l_quantity,
+                        lineitem.l_extendedprice::double -> l_extendedprice,
+                        lineitem.l_discount::double -> l_discount,
+                        lineitem.l_tax::double -> l_tax,
+                        lineitem.l_returnflag::text -> l_returnflag,
+                        lineitem.l_linestatus::text -> l_linestatus,
+                        lineitem.l_shipdate::datetime -> l_shipdate,
+                        lineitem.l_commitdate::datetime -> l_commitdate,
+                        lineitem.l_receiptdate::datetime -> l_receiptdate,
+                        lineitem.l_shipinstruct::text -> l_shipinstruct,
+                        lineitem.l_shipmode::text -> l_shipmode,
+                        lineitem.l_comment::text -> l_comment
+                      )
+                        scan lineitem
 subquery $0:
   motion [policy: full, program: ReshardIfNeeded]
     scan
@@ -3312,6 +3381,23 @@ buckets <= [1-3000]
 ╰──────────────────────────╯
 ''
 SELECT
+  "lineitem"."l_orderkey" as "gr_expr_1",
+  sum ("lineitem"."l_quantity"::double) as "sum_1"
+FROM
+  "lineitem"
+GROUP BY
+  "lineitem"."l_orderkey"
+''
+plan:
+    [0] SCAN TABLE lineitem (~1048576 rows)
+''
+buckets <= [1-3000]
+''
+╭──────────────────────────╮
+│ 3. Query (WHOLE STORAGE) │
+╰──────────────────────────╯
+''
+SELECT
   "lineitem"."l_orderkey",
   "lineitem"."l_partkey",
   "lineitem"."l_suppkey",
@@ -3337,23 +3423,6 @@ plan:
 ''
 buckets <= [1-3000]
 ''
-╭──────────────────────────╮
-│ 3. Query (WHOLE STORAGE) │
-╰──────────────────────────╯
-''
-SELECT
-  "lineitem"."l_orderkey" as "gr_expr_1",
-  sum ("lineitem"."l_quantity"::double) as "sum_1"
-FROM
-  "lineitem"
-GROUP BY
-  "lineitem"."l_orderkey"
-''
-plan:
-    [0] SCAN TABLE lineitem (~1048576 rows)
-''
-buckets <= [1-3000]
-''
 ╭───────────────────╮
 │ 4. Query (ROUTER) │
 ╰───────────────────╯
@@ -3361,14 +3430,14 @@ buckets <= [1-3000]
 SELECT
   "COL_0" as "l_orderkey"
 FROM
-  "_tmp_15108368380501431275_2136"
+  "_tmp_15677599603915259799_0136"
 GROUP BY
   "COL_0"
 HAVING
   sum ("COL_1"::double) > 300::int
 ''
 plan:
-    [0] SCAN TABLE _tmp_15108368380501431275_2136 (~1048576 rows)
+    [0] SCAN TABLE _tmp_15677599603915259799_0136 (~1048576 rows)
     [0] USE TEMP B-TREE FOR GROUP BY
 ''
 buckets = any
@@ -3386,17 +3455,14 @@ SELECT
   sum ("lineitem"."COL_5"::double) as "sum_1"
 FROM
   "customer"
-  INNER JOIN "_tmp_4426625699077302140_0136" as "orders" ON true::bool
-  INNER JOIN "_tmp_4426625699077302140_1136" as "lineitem" ON true::bool
-WHERE
-  "orders"."COL_0" in (
+  INNER JOIN "_tmp_9172959397454499625_1136" as "orders" ON "orders"."COL_0" in (
     SELECT
       "COL_0"
     FROM
-      "_tmp_4426625699077302140_3136"
+      "_tmp_9172959397454499625_2136"
   )
   and "customer"."c_custkey" = "orders"."COL_2"
-  and "orders"."COL_0" = "lineitem"."COL_0"
+  INNER JOIN "_tmp_9172959397454499625_3136" as "lineitem" ON "orders"."COL_0" = "lineitem"."COL_0"
 GROUP BY
   "customer"."c_name",
   "customer"."c_custkey",
@@ -3405,14 +3471,14 @@ GROUP BY
   "orders"."COL_4"
 ''
 plan:
-    [0] SEARCH TABLE _tmp_4426625699077302140_0136 AS orders 
+    [0] SEARCH TABLE _tmp_9172959397454499625_1136 AS orders 
          USING PRIMARY KEY 
          (COL_0=?) 
          (~24 rows)
     [0] EXECUTE LIST SUBQUERY 1
-    [1] SCAN TABLE _tmp_4426625699077302140_3136 (~1048576 rows)
+    [1] SCAN TABLE _tmp_9172959397454499625_2136 (~1048576 rows)
         [0] SEARCH TABLE customer USING PRIMARY KEY (c_custkey=?) (~1 row)
-            [0] SEARCH TABLE _tmp_4426625699077302140_1136 AS lineitem 
+            [0] SEARCH TABLE _tmp_9172959397454499625_3136 AS lineitem 
                  USING PRIMARY KEY 
                  (COL_0=?) 
                  (~10 rows)
@@ -3564,7 +3630,12 @@ projection (sum(sum_1::double::double)::double -> revenue)
           and lineitem.l_shipinstruct::text = 'DELIVER IN PERSON'::text
         )
       )
-        join on (true::bool)
+        join on (
+          (
+            lineitem.l_partkey::int = part.p_partkey::int
+            and lineitem.l_shipinstruct::text = 'DELIVER IN PERSON'::text
+          )
+        )
           scan lineitem
           motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
             projection (
@@ -3620,7 +3691,8 @@ SELECT
   ) as "sum_1"
 FROM
   "lineitem"
-  INNER JOIN "_tmp_1624903088870193813_0136" as "part" ON true::bool
+  INNER JOIN "_tmp_13227941172717063546_0136" as "part" ON "lineitem"."l_shipinstruct" = 'DELIVER IN PERSON'::text
+  and "lineitem"."l_partkey" = "part"."COL_0"
 WHERE
   "part"."COL_0" = "lineitem"."l_partkey"
   and "part"."COL_4" = 'Brand#12'::text
@@ -3657,22 +3729,14 @@ WHERE
   and "lineitem"."l_shipinstruct" = 'DELIVER IN PERSON'::text
 ''
 plan:
-    [0] SCAN TABLE lineitem (~1048576 rows)
-    [0] EXECUTE LIST SUBQUERY 1
-        [0] SEARCH TABLE _tmp_1624903088870193813_0136 AS part 
+    [0] SCAN TABLE lineitem (~262144 rows)
+        [0] SEARCH TABLE _tmp_13227941172717063546_0136 AS part 
              USING PRIMARY KEY 
              (COL_0=?) 
              (~1 row)
     [0] EXECUTE LIST SUBQUERY 1
-        [0] SEARCH TABLE _tmp_1624903088870193813_0136 AS part 
-             USING PRIMARY KEY 
-             (COL_0=?) 
-             (~1 row)
     [0] EXECUTE LIST SUBQUERY 1
-        [0] SEARCH TABLE _tmp_1624903088870193813_0136 AS part 
-             USING PRIMARY KEY 
-             (COL_0=?) 
-             (~1 row)
+    [0] EXECUTE LIST SUBQUERY 1
 ''
 buckets <= [1-3000]
 ''

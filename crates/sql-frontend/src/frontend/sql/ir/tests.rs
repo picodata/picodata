@@ -151,12 +151,12 @@ fn front_sql6() {
 
     insta::assert_snapshot!(explain_logical(&plan).unwrap(), @r"
     projection (t.id::int -> id, hash_testing.product_units::bool -> product_units)
-      selection ((hash_testing.identification_number::int = 5::int and hash_testing.product_code::text = '123'::text))
-        join on (hash_testing.identification_number::int = t.id::int)
-          scan hash_testing
-          motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
-            scan t
-              projection (test_space.id::int -> id)
+      join on (ROW(hash_testing.identification_number::int, hash_testing.product_code::text) = ROW(5::int, '123'::text))
+        scan hash_testing
+        motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
+          scan t
+            projection (test_space.id::int -> id)
+              selection (test_space.id::int = 5::int)
                 scan test_space
     ");
 }
@@ -202,25 +202,26 @@ fn front_sql9() {
 
     insta::assert_snapshot!(explain_logical(&plan).unwrap(), @r#"
     projection (t3.id::int -> id, t3."FIRST_NAME"::text -> "FIRST_NAME", t8.identification_number::int -> identification_number, t8.product_code::text -> product_code)
-      selection ((t3.id::int = 1::int and t8.identification_number::int = 1::int and t8.product_code::text = '123'::text))
-        join on (t3.id::int = t8.identification_number::int)
-          scan t3
-            union all
-              projection (test_space.id::int -> id, test_space."FIRST_NAME"::text -> "FIRST_NAME")
-                selection ((test_space.sys_op::int < 0::int and test_space."sysFrom"::int >= 0::int))
-                  scan test_space
-              projection (test_space_hist.id::int -> id, test_space_hist."FIRST_NAME"::text -> "FIRST_NAME")
-                selection (test_space_hist."sysFrom"::int <= 0::int)
-                  scan test_space_hist
-          motion [policy: segment([ref(identification_number)]), program: ReshardIfNeeded]
-            scan t8
-              union all
-                projection (hash_testing_hist.identification_number::int -> identification_number, hash_testing_hist.product_code::text -> product_code)
-                  selection (hash_testing_hist.sys_op::int > 0::int)
-                    scan hash_testing_hist
-                projection (hash_single_testing_hist.identification_number::int -> identification_number, hash_single_testing_hist.product_code::text -> product_code)
-                  selection (hash_single_testing_hist.sys_op::int <= 0::int)
-                    scan hash_single_testing_hist
+      join on (t3.id::int = 1::int)
+        scan t3
+          union all
+            projection (test_space.id::int -> id, test_space."FIRST_NAME"::text -> "FIRST_NAME")
+              selection ((test_space.sys_op::int < 0::int and test_space."sysFrom"::int >= 0::int))
+                scan test_space
+            projection (test_space_hist.id::int -> id, test_space_hist."FIRST_NAME"::text -> "FIRST_NAME")
+              selection (test_space_hist."sysFrom"::int <= 0::int)
+                scan test_space_hist
+        motion [policy: segment([ref(identification_number)]), program: ReshardIfNeeded]
+          projection (t8.identification_number::int -> identification_number, t8.product_code::text -> product_code)
+            selection ((t8.identification_number::int = 1::int and t8.product_code::text = '123'::text))
+              scan t8
+                union all
+                  projection (hash_testing_hist.identification_number::int -> identification_number, hash_testing_hist.product_code::text -> product_code)
+                    selection (hash_testing_hist.sys_op::int > 0::int)
+                      scan hash_testing_hist
+                  projection (hash_single_testing_hist.identification_number::int -> identification_number, hash_single_testing_hist.product_code::text -> product_code)
+                    selection (hash_single_testing_hist.sys_op::int <= 0::int)
+                      scan hash_single_testing_hist
     "#);
 }
 
@@ -1080,9 +1081,9 @@ fn front_sql_sq_on_bucket_id() {
 
     insta::assert_snapshot!(explain_logical(&plan).unwrap(), @r"
     projection (t.b::int -> b, t.e::int -> e)
-      selection (ROW(t.b::int, t.e::int) in ROW($0, $0))
-        scan t
-          projection (t2.bucket_id::int -> b, t2.e::int -> e)
+      scan t
+        projection (t2.bucket_id::int -> b, t2.e::int -> e)
+          selection (ROW(t2.bucket_id::int, t2.e::int) in ROW($0, $0))
             scan t2
     subquery $0:
       scan
@@ -1302,14 +1303,15 @@ fn front_sql_join() {
 
     insta::assert_snapshot!(explain_logical(&plan).unwrap(), @r"
     projection (t2.product_code::text -> product_code, t2.product_units::bool -> product_units)
-      join on ((t2.identification_number::int = t.id::int and not t.id::int is null))
+      join on (t2.identification_number::int = t.id::int)
         scan t2
           projection (hash_testing.product_units::bool -> product_units, hash_testing.product_code::text -> product_code, hash_testing.identification_number::int -> identification_number)
             scan hash_testing
         motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
           scan t
             projection (test_space.id::int -> id)
-              scan test_space
+              selection (not test_space.id::int is null)
+                scan test_space
     ");
 
     // here hash_single_testing is sharded by "identification_number", so it is a local join
@@ -1323,13 +1325,14 @@ fn front_sql_join() {
 
     insta::assert_snapshot!(explain_logical(&plan).unwrap(), @r"
     projection (t1.product_code::text -> product_code, t1.product_units::bool -> product_units)
-      join on ((t1.identification_number::int = t2.id::int and not t2.id::int is null))
+      join on (t1.identification_number::int = t2.id::int)
         scan t1
           projection (hash_single_testing.product_units::bool -> product_units, hash_single_testing.product_code::text -> product_code, hash_single_testing.identification_number::int -> identification_number)
             scan hash_single_testing
         scan t2
           projection (test_space.id::int -> id)
-            scan test_space
+            selection (not test_space.id::int is null)
+              scan test_space
     ");
 
     // check we have no error, in case one of the join children has Distribution::Single
@@ -1341,18 +1344,20 @@ fn front_sql_join() {
 
     let plan = sql_to_optimized_ir(input, vec![]);
 
-    insta::assert_snapshot!(explain_logical(&plan).unwrap(), @"
+    insta::assert_snapshot!(explain_logical(&plan).unwrap(), @r"
     projection (t1.product_code::text -> product_code, t1.product_units::bool -> product_units)
-      join on ((t1.identification_number::int = t2.id::decimal and not t2.id::decimal is null))
+      join on (t1.identification_number::int = t2.id::decimal)
         scan t1
           projection (hash_single_testing.product_units::bool -> product_units, hash_single_testing.product_code::text -> product_code, hash_single_testing.identification_number::int -> identification_number)
             scan hash_single_testing
         motion [policy: full, program: ReshardIfNeeded]
-          scan t2
-            projection (sum(sum_1::decimal::decimal)::decimal -> id)
-              motion [policy: full, program: ReshardIfNeeded]
-                projection (sum(test_space.id::int::int)::decimal -> sum_1)
-                  scan test_space
+          projection (t2.id::decimal -> id)
+            selection (not t2.id::decimal is null)
+              scan t2
+                projection (sum(sum_1::decimal::decimal)::decimal -> id)
+                  motion [policy: full, program: ReshardIfNeeded]
+                    projection (sum(test_space.id::int::int)::decimal -> sum_1)
+                      scan test_space
     ");
 }
 
@@ -3527,7 +3532,7 @@ fn front_sql_left_join_single_left() {
 
     let plan = sql_to_optimized_ir(input, vec![]);
 
-    insta::assert_snapshot!(explain_logical(&plan).unwrap(), @"
+    insta::assert_snapshot!(explain_logical(&plan).unwrap(), @r"
     projection (t1.a::decimal -> a, t2.b::int -> b)
       left join on (t1.a::decimal = t2.b::int)
         motion [policy: segment([ref(a)]), program: ReshardIfNeeded]
@@ -3554,7 +3559,7 @@ fn front_sql_left_join_single_left2() {
     let plan = sql_to_optimized_ir(input, vec![]);
 
     // full motion should be under outer child
-    insta::assert_snapshot!(explain_logical(&plan).unwrap(), @"
+    insta::assert_snapshot!(explain_logical(&plan).unwrap(), @r"
     projection (t1.a::decimal -> a, t2.b::int -> b)
       left join on (t1.a::decimal + 3::int <> t2.b::int)
         motion [policy: segment([ref(a)]), program: ReshardIfNeeded]
@@ -4466,7 +4471,7 @@ fn front_sql_not_true() {
     let plan = sql_to_optimized_ir(input, vec![]);
     insta::assert_snapshot!(explain_logical(&plan).unwrap(), @r"
     projection (t.a::int -> a)
-      selection (not true::bool)
+      selection (false::bool)
         scan t
     ");
 }

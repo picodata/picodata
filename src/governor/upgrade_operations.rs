@@ -210,6 +210,8 @@ pub const CATALOG_UPGRADE_LIST: &'static [(
             // Resharder internals
             ("proc_name", "proc_resharding_confirm_active"),
             ("proc_name", "proc_resharding_confirm_no_read_refs"),
+            // Whether the planner derives and moves conditions.
+            ("sql", "ALTER SYSTEM RESET sql_predicate_propagation"),
         ],
     ),
 ];

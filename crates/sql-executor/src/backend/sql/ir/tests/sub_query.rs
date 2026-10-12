@@ -12,7 +12,7 @@ fn sub_query1() {
 
     let output = check_sql_with_snapshot(query, vec![], Snapshot::Latest);
     assert_yaml_snapshot!(output, @r#"
-    pattern: "SELECT \"t1\".\"product_code\" FROM (SELECT \"hash_testing\".\"product_code\" FROM \"hash_testing\" WHERE \"hash_testing\".\"identification_number\" = $1::int) as \"t1\" WHERE \"t1\".\"product_code\" = $2::text"
+    pattern: "SELECT \"t1\".\"product_code\" FROM (SELECT \"hash_testing\".\"product_code\" FROM \"hash_testing\" WHERE (\"hash_testing\".\"identification_number\", \"hash_testing\".\"product_code\") = ($1::int, $2::text)) as \"t1\""
     params:
       - Integer: 1
       - String: a
@@ -20,7 +20,7 @@ fn sub_query1() {
 
     let output = check_sql_with_snapshot(query, vec![], Snapshot::Oldest);
     assert_yaml_snapshot!(output, @r#"
-    pattern: "SELECT \"t1\".\"product_code\" FROM (SELECT \"hash_testing\".\"product_code\" FROM \"hash_testing\" WHERE \"hash_testing\".\"identification_number\" = $1::int) as \"t1\" WHERE \"t1\".\"product_code\" = $2::text"
+    pattern: "SELECT \"t1\".\"product_code\" FROM (SELECT \"hash_testing\".\"product_code\" FROM \"hash_testing\" WHERE \"hash_testing\".\"identification_number\" = $1::int and \"hash_testing\".\"product_code\" = $2::text) as \"t1\""
     params:
       - Integer: 1
       - String: a
