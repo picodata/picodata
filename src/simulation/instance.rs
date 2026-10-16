@@ -565,6 +565,15 @@ impl Platform for PretendInstance {
         Ok(self.local_buckets.borrow().get(&bucket_id).cloned())
     }
 
+    fn any_local_bucket_in_state(&self, state: VshardBucketState) -> Result<Option<Tuple>> {
+        Ok(self
+            .local_buckets
+            .borrow()
+            .values()
+            .find(|b| b.state == state)
+            .map(|b| Tuple::new(b).unwrap()))
+    }
+
     fn write_local_buckets(
         &self,
         buckets: Vec<VshardBucketRecord>,

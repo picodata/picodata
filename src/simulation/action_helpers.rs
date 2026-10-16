@@ -1,7 +1,10 @@
+use crate::catalog::pico_bucket::BucketIdRange;
+use crate::catalog::pico_bucket::BucketState;
 use crate::column_name;
 use crate::instance::InstanceName;
 use crate::replicaset::Replicaset;
 use crate::resharder::action::ReshardingActionKind;
+use crate::resharder::bucket_version::make_version_bump_dml;
 use crate::resharder::ReshardingStatus;
 use crate::simulation::action::PretendAction;
 use crate::simulation::cluster::PretendCluster;
@@ -13,9 +16,14 @@ use crate::simulation::fiber::FiberState;
 use crate::simulation::raft::CasOutcomeSlot;
 use crate::simulation::raft::PretendCasOutcome;
 use crate::simulation::raft::PretendCasRequest;
+use crate::simulation::sharded_wal::apply_sharded_statement;
+use crate::simulation::sharded_wal::commit_sharded_entry;
+use crate::simulation::sharded_wal::ShardedEntry;
 use crate::storage::Replicasets;
 use crate::storage::SystemTable;
 use crate::traft::op::Dml;
+use crate::vshard::VshardBucketRecord;
+use crate::vshard::VshardBucketState;
 use ::tarantool::space::UpdateOps;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -152,6 +160,126 @@ pub fn commit_master_switchover(cluster: &PretendCluster, replicaset_name: &str,
     );
 }
 
+/// World action: puts the transfer of bucket range `range` from `from_name` to
+/// `to_name` into the state it is in right after the sender has handed over
+/// the last chunk of the range's data: `_pico_bucket` says the range is "sent",
+/// while the sender's `_bucket` still says "sending" and the receiver's says
+/// "receiving". What's left of the transfer from there is its cleanup — the
+/// receiver activating its copy, the sender collecting its own — which is the
+/// resharder's job.
+///
+/// Gets there the way the transfer itself would, as far as the global and the
+/// sharded state are concerned:
+/// - the governor bumps both replicasets' `target_bucket_state_version`;
+/// - both masters write their `_bucket` stamped with that version, which their
+///   replicas get through the sharded replication stream;
+/// - one global batch bumps both replicasets' `current_bucket_state_version`
+///   and marks the range "sent".
+///
+/// Neither master holds the storage move lock afterwards, like after a
+/// restart: taking it is part of what the loop is supposed to figure out.
+pub fn commit_sent_bucket_range(
+    cluster: &PretendCluster,
+    tier_name: &str,
+    from_name: &str,
+    to_name: &str,
+    range: BucketIdRange,
+) {
+    let replicaset_by_name = |name: &str| -> Replicaset {
+        cluster
+            .most_applied_instance()
+            .topology
+            .get()
+            .replicaset_by_name(name)
+            .expect("must exist")
+            .clone()
+    };
+
+    let (from_replicaset, to_replicaset) =
+        (replicaset_by_name(from_name), replicaset_by_name(to_name));
+    commit_governor_dmls(
+        cluster,
+        &format!("the rebalance from {from_name} to {to_name}"),
+        vec![
+            Replicasets::dml_update(
+                &[&from_replicaset.name],
+                UpdateOps::new()
+                    .into_assign(
+                        column_name!(Replicaset, target_bucket_state_version),
+                        from_replicaset.target_bucket_state_version + 1,
+                    )
+                    .expect("valid update op"),
+            ),
+            Replicasets::dml_update(
+                &[&to_replicaset.name],
+                UpdateOps::new()
+                    .into_assign(
+                        column_name!(Replicaset, target_bucket_state_version),
+                        to_replicaset.target_bucket_state_version + 1,
+                    )
+                    .expect("valid update op"),
+            ),
+        ],
+    );
+    catch_up_on_raft_log(cluster);
+
+    let (from_replicaset, to_replicaset) =
+        (replicaset_by_name(from_name), replicaset_by_name(to_name));
+    for (replicaset, state, peer) in [
+        (&from_replicaset, VshardBucketState::Sending, &to_replicaset),
+        (
+            &to_replicaset,
+            VshardBucketState::Receiving,
+            &from_replicaset,
+        ),
+    ] {
+        let master = cluster.instance(&replicaset.current_master_name);
+        let entry = ShardedEntry::WriteBuckets {
+            buckets: range
+                .clone()
+                .map(|bucket_id| VshardBucketRecord::new(bucket_id, state, Some(peer.uuid.clone())))
+                .collect(),
+            bucket_state_version: replicaset.target_bucket_state_version,
+        };
+        apply_sharded_statement(&master, &entry);
+        commit_sharded_entry(&master, entry);
+    }
+
+    let mut bucket_ranges = cluster
+        .most_applied_instance()
+        .topology
+        .get()
+        .buckets_info(tier_name)
+        .expect("tier must exist")
+        .ranges
+        .clone();
+    let mut dmls = vec![];
+    for replicaset in [&from_replicaset, &to_replicaset] {
+        let (_, dml) = make_version_bump_dml(replicaset).expect("valid update op");
+        dmls.push(dml);
+    }
+    // Through "sending", like the transfer itself.
+    for state in [BucketState::Sending, BucketState::Sent] {
+        bucket_ranges
+            .change_range_state(
+                &range,
+                state,
+                &from_replicaset.name.0,
+                &to_replicaset.name.0,
+                &mut dmls,
+            )
+            .expect("range must belong to the sender");
+    }
+    bucket_ranges
+        .normalize_ranges(&mut dmls)
+        .expect("ranges are valid");
+    commit_governor_dmls(
+        cluster,
+        &format!("the transfer of {range:?} from {from_name} to {to_name}"),
+        dmls,
+    );
+}
+
 /// World action: explicitly drops `instance`'s first CAS request in the queue.
 pub fn drop_next_cas_request(cluster: &PretendCluster, instance_name: &str) {
     let instance = cluster.instance(instance_name);
@@ -172,6 +300,24 @@ pub fn timeout_cas_wait(cluster: &PretendCluster, instance_name: &str) {
     assert!(
         matches!(state, FiberState::WaitCasOutcome { .. }),
         "[{instance_name}] isn't waiting on a CAS proposal, it's {state:?}"
+    );
+    do_action(
+        cluster,
+        PretendAction::TimeoutWait {
+            fiber: fiber.id.clone(),
+            state: state.snapshot(),
+        },
+    );
+    cluster.run_to_next_park();
+}
+
+pub fn timeout_move_wait(cluster: &PretendCluster, instance_name: &str) {
+    let instance = cluster.instance(instance_name);
+    let fiber = instance.resharder_fiber();
+    let state = fiber.state();
+    assert!(
+        matches!(state, FiberState::WaitStorageRefsDrained { .. }),
+        "[{instance_name}] isn't waiting for storage refs to drain, it's {state:?}"
     );
     do_action(
         cluster,
@@ -215,8 +361,26 @@ pub fn run_until_last_action(
     );
 }
 
-/// Applies every committed global entry to every instance's applied index
-/// *without* waking anyone.
+/// Drives the scheduler until `instance_name`'s loop is inside
+/// `sched_move_start` waiting for the storage refs which are out to be
+/// dropped.
+pub fn run_until_move_waits_for_storage_refs(cluster: &PretendCluster, instance_name: &str) {
+    let instance = cluster.instance(instance_name);
+    run_until(
+        cluster,
+        || {
+            matches!(
+                instance.resharder_fiber().state(),
+                FiberState::WaitStorageRefsDrained { .. }
+            )
+        },
+        "simulation converged before a move queued up behind the storage ref",
+    )
+}
+
+/// Applies the whole raft log to every instance in the cluster.
+///
+/// Doesn't wake anybody up.
 pub fn catch_up_on_raft_log(cluster: &PretendCluster) {
     for instance in cluster.instances() {
         while instance.applied_index.get() < cluster.raft_log.last_index() {
@@ -343,4 +507,30 @@ pub fn assert_bucket_partition(cluster: &PretendCluster, tier_name: &str, bucket
         "bucket ids must partition tier '{tier_name}''s full range exactly once each; trace: {:#?}",
         cluster.trace.borrow()
     );
+}
+
+/// World action: takes a vshard storage ref on `instance` by hand, the way
+/// a test takes an ro ref — see [`PretendAction::RequestStorageRef`]. The
+/// caller owes it a [`drop_storage_ref`]: a ref left out is a move nobody
+/// can ever start.
+pub fn request_storage_ref(cluster: &PretendCluster, instance_name: &str) {
+    let instance = cluster.instance(instance_name);
+    do_action(
+        cluster,
+        PretendAction::RequestStorageRef {
+            instance: instance.name.clone(),
+        },
+    );
+    cluster.run_to_next_park();
+}
+
+pub fn drop_storage_ref(cluster: &PretendCluster, instance_name: &str) {
+    let instance = cluster.instance(instance_name);
+    do_action(
+        cluster,
+        PretendAction::DropStorageRef {
+            instance: instance.name.clone(),
+        },
+    );
+    cluster.run_to_next_park();
 }

@@ -3,6 +3,7 @@
 
 use crate::catalog::pico_bucket::BucketIdRange;
 use crate::catalog::pico_bucket::BucketRecord;
+use crate::catalog::pico_bucket::BUCKET_ID_MIN;
 use crate::instance::Instance;
 use crate::replicaset::Replicaset;
 use crate::resharder::action::ReshardingActionKind;
@@ -12,19 +13,25 @@ use crate::simulation::action_helpers::assert_bucket_partition;
 use crate::simulation::action_helpers::catch_up_on_raft_log;
 use crate::simulation::action_helpers::catch_up_on_sharded_wal;
 use crate::simulation::action_helpers::commit_master_switchover;
+use crate::simulation::action_helpers::commit_sent_bucket_range;
 use crate::simulation::action_helpers::crash_instance;
 use crate::simulation::action_helpers::drop_next_cas_request;
+use crate::simulation::action_helpers::drop_storage_ref;
 use crate::simulation::action_helpers::request_resharding_status;
+use crate::simulation::action_helpers::request_storage_ref;
 use crate::simulation::action_helpers::restart_instance;
 use crate::simulation::action_helpers::run_until_cas_request_is_outstanding;
 use crate::simulation::action_helpers::run_until_last_action;
+use crate::simulation::action_helpers::run_until_move_waits_for_storage_refs;
 use crate::simulation::action_helpers::set_sharded_replication_paused;
 use crate::simulation::action_helpers::timeout_cas_wait;
+use crate::simulation::action_helpers::timeout_move_wait;
 use crate::simulation::cluster::PretendCluster;
 use crate::simulation::engine::run_until;
 use crate::simulation::engine::run_until_converged;
 use crate::simulation::engine::step_once;
 use crate::simulation::engine::MAX_SAFE_ITERATIONS;
+use crate::simulation::platform::Platform;
 use crate::simulation::raft::PretendCasOutcome;
 use crate::simulation::sharding::first_half;
 use crate::simulation::sharding::full_range;
@@ -34,6 +41,8 @@ use crate::tier::Tier;
 use crate::tlog;
 use crate::traft::RaftId;
 use crate::util::test_rng_seed;
+use crate::vshard::MoveState;
+use crate::vshard::VshardBucketState;
 use rand::rngs::StdRng;
 use rand::seq::IndexedRandom;
 use rand::SeedableRng;
@@ -159,6 +168,328 @@ pub fn pretend_tier_info(name: impl AsRef<str>, tier_bucket_count: u64) -> Tier 
     tier.name = name.as_ref().into();
     tier.bucket_count = tier_bucket_count;
     tier
+}
+
+////////////////////////////////////////////////////////////////////////////////
+// activation of a sent bucket range
+////////////////////////////////////////////////////////////////////////////////
+
+/// How many buckets the transfers in these tests move. Small next to the tier's
+/// bucket count on purpose: the interesting part is the transfer machinery, and
+/// every moved bucket costs scheduler steps.
+const SENT_RANGE_COUNT: u64 = 120;
+
+/// The bucket range which the transfers in these tests move: the first
+/// [`SENT_RANGE_COUNT`] buckets of the tier.
+fn sent_range() -> BucketIdRange {
+    BUCKET_ID_MIN..=(BUCKET_ID_MIN + SENT_RANGE_COUNT - 1)
+}
+
+/// Sets up the topology most of the tests below share and runs the initial
+/// distribution on it: `storage_1` owning all of tier `storage`'s
+/// `bucket_count` buckets, `storage_2` owning none, each with a master and
+/// optionally a replica.
+fn setup_sender_and_receiver(
+    seed: u64,
+    bucket_count: u64,
+    sender_replica: Option<PretendInstanceSpec<'_>>,
+    receiver_replica: Option<PretendInstanceSpec<'_>>,
+) -> Rc<PretendCluster> {
+    let sender_replicas: Vec<_> = sender_replica.into_iter().collect();
+    let receiver_replicas: Vec<_> = receiver_replica.into_iter().collect();
+    let cluster = setup_by_spec(
+        seed,
+        &[(
+            "storage",
+            bucket_count,
+            &[
+                (
+                    "storage_1",
+                    (2, "storage_1_1"),
+                    sender_replicas.as_slice(),
+                    full_range(bucket_count),
+                ),
+                (
+                    "storage_2",
+                    (4, "storage_2_1"),
+                    receiver_replicas.as_slice(),
+                    no_buckets(),
+                ),
+            ],
+        )],
+    );
+
+    for name in cluster.instance_names() {
+        request_resharding_status(&cluster, &name, ReshardingStatus::Initialize);
+    }
+    run_until_converged(&cluster);
+
+    cluster
+}
+
+/// Whether every bucket of `range` is in `state` in `instance_name`'s `_bucket`.
+fn local_buckets_are_in_state(
+    cluster: &PretendCluster,
+    instance_name: &str,
+    range: BucketIdRange,
+    state: VshardBucketState,
+) -> bool {
+    let instance = cluster.instance(instance_name);
+    let local_buckets = instance.local_buckets.borrow();
+    range.into_iter().all(|bucket_id| {
+        local_buckets
+            .get(&bucket_id)
+            .is_some_and(|bucket| bucket.state == state)
+    })
+}
+
+/// Drives the scheduler until the receiver has activated its copy of
+/// [`sent_range`], on its master and its replica, and has given the storage move
+/// lock back.
+///
+/// That's as far as a transfer gets without a sender to collect its own copy
+/// and hand the range over in `_pico_bucket`, so the cluster never converges
+/// here: the receiver keeps waiting for that.
+fn run_until_sent_range_is_activated(
+    cluster: &PretendCluster,
+    receiver: &str,
+    receiver_replica: &str,
+) {
+    run_until(
+        cluster,
+        || {
+            local_buckets_are_in_state(cluster, receiver, sent_range(), VshardBucketState::Active)
+                && local_buckets_are_in_state(
+                    cluster,
+                    receiver_replica,
+                    sent_range(),
+                    VshardBucketState::Active,
+                )
+                && !cluster.instance(receiver).move_started.get()
+                && !cluster.instance(receiver).move_queued.get()
+        },
+        &format!("[{receiver}] never activated the sent range"),
+    );
+}
+
+/// The receiving half of the cleanup phase of a bucket range transfer:
+/// `storage_1` has handed over the data of [`sent_range`] to `storage_2` =
+/// {`storage_2_1` master, `storage_2_2` replica} and the range is "sent" (see
+/// [`commit_sent_bucket_range`]). The receiver must activate its copy of the
+/// range, under the storage move lock, and give the lock back once it's done:
+/// collecting the sender's copy is none of its business.
+fn do_simulation_sent_bucket_range_activation(params: ReshardingTestParameters) {
+    tlog!(Info, "random seed: {}", params.seed);
+
+    let bucket_count = 300;
+    let tier = "storage";
+    let (sender_replicaset, receiver_replicaset) = ("storage_1", "storage_2");
+    let (sender, receiver, receiver_replica) = ("storage_1_1", "storage_2_1", "storage_2_2");
+    let cluster =
+        setup_sender_and_receiver(params.seed, bucket_count, None, Some((5, receiver_replica)));
+    // The sender is left out of this: collecting its own copy of the range
+    // is a story of its own.
+    request_resharding_status(&cluster, sender, ReshardingStatus::Idle);
+
+    // The initial distribution isn't a transfer.
+    for instance in cluster.instances() {
+        assert_eq!(instance.move_lock_acquired_count.get(), 0);
+    }
+
+    commit_sent_bucket_range(
+        &cluster,
+        tier,
+        sender_replicaset,
+        receiver_replicaset,
+        sent_range(),
+    );
+    request_resharding_status(&cluster, receiver, ReshardingStatus::Resharding);
+    run_until_sent_range_is_activated(&cluster, receiver, receiver_replica);
+
+    assert_eq!(
+        cluster.instance(receiver).move_lock_acquired_count.get(),
+        1,
+        "[{receiver}] didn't bracket the activation with the storage move lock\n{}",
+        cluster.dump_state(),
+    );
+    assert_eq!(
+        cluster.instance(receiver).local_buckets.borrow().len() as u64,
+        SENT_RANGE_COUNT
+    );
+
+    // The sender's copy of the range is untouched.
+    assert!(local_buckets_are_in_state(
+        &cluster,
+        sender,
+        sent_range(),
+        VshardBucketState::Sending,
+    ));
+    assert_eq!(cluster.instance(sender).move_lock_acquired_count.get(), 0);
+}
+
+#[::tarantool::test]
+fn simulation_sent_bucket_range_activation_fixed() {
+    let params = ReshardingTestParameters::with_seed(1770229753053180);
+    do_simulation_sent_bucket_range_activation(params);
+}
+
+#[::tarantool::test]
+fn simulation_sent_bucket_range_activation_random() {
+    do_simulation_sent_bucket_range_activation(ReshardingTestParameters::with_fresh_seed());
+}
+
+/// [`do_simulation_sent_bucket_range_activation`] with the receiver crashing
+/// while it's activating the range: whatever it was in the middle of is lost
+/// (the WAL entry which never persisted, the storage move lock) and it has to
+/// pick the activation back up from what it committed before it died.
+fn do_simulation_crash_restart_during_activation(params: ReshardingTestParameters) {
+    tlog!(Info, "random seed: {}", params.seed);
+
+    let bucket_count = 300;
+    let tier = "storage";
+    let (sender_replicaset, receiver_replicaset) = ("storage_1", "storage_2");
+    let (sender, receiver, receiver_replica) = ("storage_1_1", "storage_2_1", "storage_2_2");
+    let cluster =
+        setup_sender_and_receiver(params.seed, bucket_count, None, Some((5, receiver_replica)));
+    // The sender is left out of this: collecting its own copy of the range
+    // is a story of its own.
+    request_resharding_status(&cluster, sender, ReshardingStatus::Idle);
+
+    commit_sent_bucket_range(
+        &cluster,
+        tier,
+        sender_replicaset,
+        receiver_replicaset,
+        sent_range(),
+    );
+    request_resharding_status(&cluster, receiver, ReshardingStatus::Resharding);
+    run_until_last_action(
+        &cluster,
+        receiver,
+        ReshardingActionKind::UpdateLocalBucketState,
+    );
+
+    crash_instance(&cluster, receiver);
+    restart_instance(&cluster, receiver);
+    // A restarted instance has no memory of what was requested of it.
+    request_resharding_status(&cluster, receiver, ReshardingStatus::Resharding);
+    run_until_sent_range_is_activated(&cluster, receiver, receiver_replica);
+}
+
+#[::tarantool::test]
+fn simulation_crash_restart_during_activation_fixed() {
+    let params = ReshardingTestParameters::with_seed(1770229753053184);
+    do_simulation_crash_restart_during_activation(params);
+}
+
+#[::tarantool::test]
+fn simulation_crash_restart_during_activation_random() {
+    do_simulation_crash_restart_during_activation(ReshardingTestParameters::with_fresh_seed());
+}
+
+////////////////////////////////////////////////////////////////////////////////
+// a reader holds up the activation without deadlocking it
+////////////////////////////////////////////////////////////////////////////////
+
+/// # What this pins: a move which doesn't get its turn keeps its place in line
+///
+/// The receiver can't touch its `_bucket` before it has the storage move lock,
+/// and it can't have the lock while a reader holds a storage ref on it. That is
+/// by design and it is fine, as long as it ends.
+///
+/// What made it not end was `sched.lua`'s `sched_move_start`, which drops out of
+/// the queue when its timeout expires (`::fail:: M.move_queue = M.move_queue - 1`).
+/// `resharder_loop` decides afresh every round, so it asked, waited its
+/// `Duration::from_secs(10)`, gave up, and asked again 300ms later — telling
+/// vshard "no move pending" thirty times a minute, which is exactly the
+/// condition `sched_ref_start` reads to decide whether to yield to a move
+/// (`M.move_queue > 0 and M.ref_strike >= M.ref_quota`). A production run of
+/// `test_resharding_sql_reads_during_rebalancing` showed one instance doing this
+/// for five straight minutes, 31 move starts and 0 ends, while a broadcast read
+/// sat blocked on it.
+///
+/// So the wait is split from the enqueue: timing out leaves us
+/// [`MoveState::Enqueued`], asking again is a no-op which waits another slice,
+/// and only [`MoveState::None`] means we've given up. This test holds a reader's
+/// ref across several such slices and checks that the receiver stays in line,
+/// keeps asking, and gets its turn the moment the ref goes.
+fn do_simulation_storage_ref_holds_up_activation(params: ReshardingTestParameters) {
+    tlog!(Info, "random seed: {}", params.seed);
+
+    let bucket_count = 300;
+    let tier = "storage";
+    let (sender_replicaset, receiver_replicaset) = ("storage_1", "storage_2");
+    let (sender, receiver, receiver_replica) = ("storage_1_1", "storage_2_1", "storage_2_2");
+    let cluster =
+        setup_sender_and_receiver(params.seed, bucket_count, None, Some((5, receiver_replica)));
+    // The sender is left out of this: collecting its own copy of the range
+    // is a story of its own.
+    request_resharding_status(&cluster, sender, ReshardingStatus::Idle);
+
+    // A broadcast read arrives on the receiver before it gets to the
+    // activation, so it is granted on vshard's fast path — nothing is moving
+    // yet — and is still out when the receiver comes to want its move lock.
+    request_storage_ref(&cluster, receiver);
+
+    commit_sent_bucket_range(
+        &cluster,
+        tier,
+        sender_replicaset,
+        receiver_replicaset,
+        sent_range(),
+    );
+    request_resharding_status(&cluster, receiver, ReshardingStatus::Resharding);
+
+    // The receiver gets as far as asking for the move and no further.
+    run_until_move_waits_for_storage_refs(&cluster, receiver);
+    assert_eq!(
+        cluster.instance(receiver).sched_move_state().unwrap(),
+        MoveState::Enqueued,
+    );
+
+    // Several slices go by without its turn coming. Each one is an ordinary
+    // outcome the loop comes back from — not an error, and not a lost place in
+    // the queue.
+    for _ in 0..3 {
+        timeout_move_wait(&cluster, receiver);
+        assert_eq!(
+            cluster.instance(receiver).sched_move_state().unwrap(),
+            MoveState::Enqueued,
+            "[{receiver}] gave up its place in the move queue on a timeout\n{}",
+            cluster.dump_state(),
+        );
+        // ... and it asks again rather than sitting idle, which is what
+        // re-parking on the same wait shows.
+        run_until_move_waits_for_storage_refs(&cluster, receiver);
+    }
+
+    // Nothing has changed in the receiver's `_bucket` in the meantime.
+    assert!(
+        local_buckets_are_in_state(
+            &cluster,
+            receiver,
+            sent_range(),
+            VshardBucketState::Receiving
+        ),
+        "[{receiver}] changed its `_bucket` while it was still queued\n{}",
+        cluster.dump_state(),
+    );
+
+    // The read finishes. Now the receiver's turn comes and the whole thing
+    // unwinds — which is the part that never happened before.
+    drop_storage_ref(&cluster, receiver);
+    run_until_sent_range_is_activated(&cluster, receiver, receiver_replica);
+}
+
+#[::tarantool::test]
+fn simulation_storage_ref_holds_up_activation_fixed() {
+    let params = ReshardingTestParameters::with_seed(1770229753053194);
+    do_simulation_storage_ref_holds_up_activation(params);
+}
+
+#[::tarantool::test]
+fn simulation_storage_ref_holds_up_activation_random() {
+    do_simulation_storage_ref_holds_up_activation(ReshardingTestParameters::with_fresh_seed());
 }
 
 ////////////////////////////////////////////////////////////////////////////////

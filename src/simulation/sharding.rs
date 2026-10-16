@@ -59,7 +59,12 @@ pub fn spawn_resharder_fiber(instance: &Rc<PretendInstance>) {
                 .await;
 
                 match res {
-                    Ok(()) => {}
+                    Ok(None) => {}
+                    Ok(Some(_timeout)) => {
+                        if fiber.park(FiberState::WaitIdle) == WaitOutcome::Cancelled {
+                            break;
+                        }
+                    }
                     Err(e) => {
                         tlog!(Warning, "[{}] unhandled error: {e}", instance.name);
                         instance.loop_state.borrow_mut().last_error = Some(e.into_box_error());
@@ -113,7 +118,7 @@ pub fn is_governor_poke_enabled(instance: &PretendInstance) -> bool {
     this_replicaset.current_bucket_state_version != this_replicaset.target_bucket_state_version
 }
 
-// We specifically want an empty range for test purposes
+/// This is a convencience function which intentionally returns an empty range.
 #[allow(clippy::reversed_empty_ranges)]
 pub fn no_buckets() -> BucketIdRange {
     BUCKET_ID_MIN..=(BUCKET_ID_MIN - 1)

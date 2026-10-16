@@ -96,19 +96,27 @@ pub fn inspect_vshard_bucket_range(
     Ok(())
 }
 
-pub fn assert_all_buckets_rw(platform: &impl Platform) -> Result<()> {
-    const NON_RW_STATUSES: &[VshardBucketState] = &[
+/// Checks if shard-local _bucket space contains any buckets with states other
+/// than "active".
+///
+/// Returns `Ok(false)` if at least one non-active bucket was found, `Ok(true)`
+/// if there's no buckets or all of them are active.
+pub fn check_all_buckets_active(platform: &impl Platform) -> Result<bool> {
+    let mut found = false;
+    const NOT_ACTIVE: &'static [VshardBucketState] = &[
         VshardBucketState::Pinned,
         VshardBucketState::Sending,
         VshardBucketState::Sent,
         VshardBucketState::Receiving,
         VshardBucketState::Garbage,
     ];
-    for bucket in read_all_local_buckets(platform)? {
-        if NON_RW_STATUSES.contains(&bucket.state) {
-            panic!("non rw tuple {bucket:?}");
+    for state in NOT_ACTIVE {
+        if let Some(tuple) = platform.any_local_bucket_in_state(*state)? {
+            let bucket: VshardBucketRecord = tuple.decode()?;
+            tlog!(Warning, "non ACTIVE bucket {bucket:?}");
+            found = true;
         }
     }
 
-    Ok(())
+    Ok(!found)
 }

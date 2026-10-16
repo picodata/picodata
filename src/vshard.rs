@@ -27,6 +27,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 use tarantool::define_str_enum;
 use tarantool::error::BoxError;
+use tarantool::index::Index;
 use tarantool::space::Space;
 use tarantool::space::SpaceId;
 use tarantool::tlua;
@@ -479,6 +480,9 @@ impl VshardConfig {
 ////////////////////////////////////////////////////////////////////////////////
 
 pub const SPACE_BUCKET: Space = unsafe { Space::from_id_unchecked(TABLE_ID_BUCKET) };
+
+/// The non-unique `status` index of `_bucket`, see `vshard/storage/schema.lua`.
+pub const INDEX_BUCKET_STATUS: Index = unsafe { Index::from_ids_unchecked(TABLE_ID_BUCKET, 1) };
 
 ////////////////////////////////////////////////////////////////////////////////
 // VshardBucketRecord

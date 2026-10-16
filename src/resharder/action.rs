@@ -34,12 +34,26 @@ crate::define_ReshardingAction! {
         pub timeout: Duration,
     }
 
+    pub struct SleepDueToBackoff {
+        pub timeout: Duration,
+    }
+
+    pub struct AcquireVshardMoveLock {
+    }
+
     pub struct UpdateLocalBucketState {
         pub from_state: Option<VshardBucketState>,
         pub to_state: VshardBucketState,
         pub range: BucketIdRange,
         pub changes: Vec<VshardBucketRecord>,
         pub local_bucket_state_version: u64,
+    }
+
+    pub struct ConfirmNoReceivingInProgress {
+        pub target_bucket_state_version: u64,
+    }
+
+    pub struct ReleaseVshardMoveLock {
     }
 
     pub struct FinalizeLocalBucketStateVersion {

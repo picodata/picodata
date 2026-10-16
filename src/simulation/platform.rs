@@ -17,6 +17,7 @@ use crate::vshard;
 use crate::vshard::BucketRef;
 use crate::vshard::MoveState;
 use crate::vshard::VshardBucketRecord;
+use crate::vshard::VshardBucketState;
 use crate::Result;
 use ::tarantool::fiber::r#async::watch;
 use std::time::Duration;
@@ -113,6 +114,11 @@ pub trait Platform {
     ///
     /// Real implementation redirects to [`local_bucket::lookup_local_bucket`].
     fn lookup_local_bucket(&self, bucket_id: u64) -> Result<Option<VshardBucketRecord>>;
+
+    /// Whether any local `_bucket` record is in the given `state`.
+    ///
+    /// Real implementation redirects to [`local_bucket::any_local_bucket_in_state`].
+    fn any_local_bucket_in_state(&self, state: VshardBucketState) -> Result<Option<Tuple>>;
 
     /// Write records into the local `_bucket` space in a transaction.
     /// Update `local_bucket_state_version` in the same transaction.
@@ -287,6 +293,10 @@ impl Platform for node::Node {
 
     fn lookup_local_bucket(&self, bucket_id: u64) -> Result<Option<VshardBucketRecord>> {
         local_bucket::lookup_local_bucket(bucket_id)
+    }
+
+    fn any_local_bucket_in_state(&self, state: VshardBucketState) -> Result<Option<Tuple>> {
+        local_bucket::any_local_bucket_in_state(state)
     }
 
     fn write_local_buckets(&self, buckets: Vec<VshardBucketRecord>, version: u64) -> Result<()> {

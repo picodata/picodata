@@ -5,11 +5,14 @@ use crate::resharder::ResharderLoopState;
 use crate::resharder::ReshardingStatus;
 use crate::simulation::platform::Platform;
 use crate::tlog;
+use crate::tlog_ratelimited;
 use crate::traft::RaftIndex;
 use crate::util::NoYieldsRefCell;
+use crate::vshard::MoveState;
 use crate::Result;
 use ::tarantool::fiber::r#async::watch;
 use std::rc::Rc;
+use std::time::Duration;
 use tarantool::fiber;
 
 pub async fn do_action(
@@ -19,7 +22,7 @@ pub async fn do_action(
     actual_status: &mut watch::Sender<(ReshardingStatus, u64)>,
     applied: RaftIndex,
     action: ReshardingAction,
-) -> Result<()> {
+) -> Result<Option<Duration>> {
     let (_, next_version) = requested_status.get();
 
     // XXX Maybe let's have a separate parameter for resharding timeouts?
@@ -49,6 +52,30 @@ pub async fn do_action(
             _ = platform.wait_until_master(timeout);
         }
 
+        Action::SleepDueToBackoff(SleepDueToBackoff { timeout }) => {
+            actual_status.send_modify(|(status, _)| *status = ReshardingStatus::ReshardingEnqueued);
+            tlog!(Debug, "resharder_status = '{action_kind}' ({timeout:?})");
+
+            return Ok(Some(timeout));
+        }
+
+        Action::AcquireVshardMoveLock(AcquireVshardMoveLock {}) => {
+            actual_status.send_modify(|(status, _)| *status = ReshardingStatus::ReshardingEnqueued);
+            tlog!(Debug, "resharder_status = '{action_kind}' (move_start)");
+            platform.sched_move_enqueue_and_wait(Duration::from_secs(10))?;
+        }
+
+        Action::ReleaseVshardMoveLock(ReleaseVshardMoveLock {}) => {
+            tlog!(Debug, "resharder_status = '{action_kind}' (move_end)");
+            match platform.sched_move_state()? {
+                MoveState::Started => platform.sched_move_end()?,
+                MoveState::Enqueued => platform.sched_move_dequeue()?,
+                MoveState::None => {
+                    debug_assert!(false, "nothing to release");
+                }
+            }
+        }
+
         Action::UpdateLocalBucketState(UpdateLocalBucketState {
             from_state,
             to_state,
@@ -65,6 +92,20 @@ pub async fn do_action(
             platform.write_local_buckets(changes, local_bucket_state_version)?;
 
             debug::inspect_space_bucket(platform)?; // TODO(resharding): remove from final implementation
+        }
+
+        Action::ConfirmNoReceivingInProgress(ConfirmNoReceivingInProgress {
+            target_bucket_state_version,
+        }) => {
+            actual_status.send_modify(|(status, _)| *status = ReshardingStatus::Resharding);
+            tlog_ratelimited!(
+                Debug,
+                "resharder_status = '{action_kind}' (no 'receiving' in _pico_bucket)"
+            );
+
+            state
+                .borrow_mut()
+                .confirmed_no_receiving_in_progress_at_version = target_bucket_state_version;
         }
 
         Action::FinalizeLocalBucketStateVersion(FinalizeLocalBucketStateVersion { version }) => {
@@ -98,9 +139,14 @@ pub async fn do_action(
         Action::GoIdle(GoIdle { did_something }) => {
             tlog!(Debug, "resharder_status = '{action_kind}'");
 
+            debug_assert_eq!(platform.sched_move_state()?, MoveState::None);
+
             if did_something {
                 debug::inspect_space_bucket(platform)?; // TODO(resharding): remove from final implementation
-                debug::assert_all_buckets_rw(platform)?; // TODO(resharding): remove from final implementation
+                if !debug::check_all_buckets_active(platform)? {
+                    // TODO(resharding): remove from final implementation
+                    debug_assert_eq!(next_version, 0);
+                }
             }
 
             _ = actual_status.send((ReshardingStatus::Idle, next_version));
@@ -114,5 +160,5 @@ pub async fn do_action(
 
     tlog!(Debug, "done action");
 
-    Ok(())
+    Ok(None)
 }

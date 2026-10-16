@@ -28,7 +28,8 @@ mod find_sharded_bucket_updates;
 mod initialize;
 pub mod local_bucket;
 mod plan;
-mod sharded_tables;
+pub mod receiver;
+pub mod sharded_tables;
 pub mod test;
 mod walk_sharded_data;
 
@@ -61,6 +62,9 @@ pub struct ResharderLoop {
 /// unhandled error before going on another loop iteration.
 const RESHARDER_SHORT_RETRY: Duration = Duration::from_millis(300);
 pub const RESHARDER_LONG_SLEEP: Duration = Duration::from_secs(10);
+
+/// When doing an exponential backoff this is the base value.
+const RESHARDER_BACKOFF_BASE_DURATION: Duration = Duration::from_secs(1);
 
 impl ResharderLoop {
     pub fn start() -> Self {
@@ -103,8 +107,9 @@ impl ResharderLoop {
                     )
                     .await;
                     match res {
-                        Ok(()) => {
-                            // TODO backoff
+                        Ok(None) => {}
+                        Ok(Some(timeout)) => {
+                            _ = requested_status_rx.changed().timeout(timeout).await;
                         }
                         Err(e) => {
                             tlog!(Warning, "unhandled error: {e}");
@@ -237,6 +242,8 @@ impl ReshardingStatus {
 
 #[derive(Default, Debug)]
 pub struct ResharderLoopState {
+    pub confirmed_no_receiving_in_progress_at_version: u64,
+
     /// A pair: kind of last action performed and the value of fiber::csw when
     /// that action was planned. CSW is used for debugging to avoid infinite loops.
     pub last_action: Option<(ReshardingActionKind, u64)>,
@@ -261,12 +268,14 @@ pub struct ResharderLoopState {
 ///
 /// `state` is the mutable state with information about the inner goings on of
 /// the resharder mainly for debugging purposes.
+///
+/// Returns `Some(timeout) if the fiber should sleep due to rate limiting.`
 pub(crate) async fn resharder_loop(
     platform: &impl Platform,
     state: &Rc<NoYieldsRefCell<ResharderLoopState>>,
     requested_status: &mut watch::Receiver<(ReshardingStatus, u64)>,
     actual_status: &mut watch::Sender<(ReshardingStatus, u64)>,
-) -> Result<()> {
+) -> Result<Option<Duration>> {
     let (_curr_status, _curr_version) = actual_status.get();
     // Is updated in `ResharderLoop::do_resharding`
     let (want_status, next_version) = requested_status.get();
