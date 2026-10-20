@@ -61,6 +61,12 @@
 - `Index::meta` return value now states `'static` instead of `'_`
   which now allows more correct usage code to compile.
 
+### Fixed (picodata)
+
+- Dropping a `cbus::sync::tokio::Sender` no longer deadlocks the tokio runtime
+  when another task of the same runtime is suspended in `Sender::send`. With
+  tokio 1.54.0 and later this happened regularly with several producers.
+
 ### Breaking
 
 - `index::Metadata::to_key_def`, `index::Metadata::to_key_def_for_key`, and
