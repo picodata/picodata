@@ -629,6 +629,12 @@ test-py-not-sql-linux:
   needs:
     - job: build-linux
       artifacts: true
+      parallel:
+        matrix:
+          - BUILD_PROFILE: $[[ matrix.BUILD_PROFILE ]]
+            TARGET: $[[ matrix.TARGET ]]
+    # Rolling binaries come only from this artifact, the
+    # rolling_binaries_cache would be overwritten by it anyway.
     - job: install-rolling-binaries
       artifacts: true
   before_script:
@@ -637,8 +643,6 @@ test-py-not-sql-linux:
     - <<: *cache_git
       policy: pull
     - <<: *py_cache
-      policy: pull
-    - <<: *rolling_binaries_cache
       policy: pull
   script:
     - *uv-sync
@@ -1026,6 +1030,7 @@ examples:
 
 publish-picodata-plugin:
   stage: pack
+  dependencies: []
   variables:
     GIT_SUBMODULE_STRATEGY: recursive
   rules:
