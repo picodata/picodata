@@ -317,7 +317,7 @@ fn subquery_expr_multiple_columns() {
 #[test]
 fn scalar_subquery_arity_error() {
     let query = "SELECT (SELECT 1,2) = (SELECT 1)";
-    insta::assert_snapshot!(analyze_error(query, &[]), @"semantic error: subquery must return only one column");
+    insta::assert_snapshot!(analyze_error(query, &[]), @"subquery returns 2 columns, expected 1");
 }
 
 #[test]
@@ -892,8 +892,91 @@ fn in_subquery_coerced_pins_rhs_cast() {
 fn in_subquery_multi_column_error() {
     insta::assert_snapshot!(
         analyze_error("SELECT 1 IN (SELECT a, b FROM t3)", &[]),
-        @"semantic error: subquery must return only one column"
+        @"subquery must return only one column"
     );
+}
+
+/// PostgreSQL compares a row with every column of a subquery.
+#[test]
+fn row_compared_with_multi_column_subquery() {
+    insta::assert_snapshot!(
+        analyzed("SELECT a FROM t1 WHERE (a, b) IN (SELECT a, a FROM t3)", &[]),
+        @"SELECT t1.a::int FROM t1 WHERE ((t1.a::int, t1.b::int) IN (SELECT t3.a::int, t3.a::int FROM t3))::bool"
+    );
+    insta::assert_snapshot!(
+        analyzed("SELECT a FROM t1 WHERE (a, b) NOT IN (SELECT a, a FROM t3)", &[]),
+        @"SELECT t1.a::int FROM t1 WHERE ((t1.a::int, t1.b::int) NOT IN (SELECT t3.a::int, t3.a::int FROM t3))::bool"
+    );
+    insta::assert_snapshot!(
+        analyzed("SELECT a FROM t1 WHERE (a, b) = (SELECT a, a FROM t3)", &[]),
+        @"SELECT t1.a::int FROM t1 WHERE ((t1.a::int, t1.b::int) = (SELECT t3.a::int, t3.a::int FROM t3))::bool"
+    );
+    insta::assert_snapshot!(
+        analyzed("SELECT a FROM t1 WHERE (a, b) < (SELECT a, a FROM t3)", &[]),
+        @"SELECT t1.a::int FROM t1 WHERE ((t1.a::int, t1.b::int) < (SELECT t3.a::int, t3.a::int FROM t3))::bool"
+    );
+    // int and double compare as is.
+    insta::assert_snapshot!(
+        analyzed("SELECT a FROM t1 WHERE (a, c) IN (SELECT a, a FROM t3)", &[]),
+        @"SELECT t1.a::int FROM t1 WHERE ((t1.a::int, t1.c::double) IN (SELECT t3.a::int, t3.a::int FROM t3))::bool"
+    );
+    // The row reads the grouping keys.
+    insta::assert_snapshot!(
+        analyzed("SELECT (a, b) IN (SELECT a, a FROM t3) FROM t1 GROUP BY a, b", &[]),
+        @"SELECT ((t1.a::int, t1.b::int) IN (SELECT t3.a::int, t3.a::int FROM t3))::bool FROM t1 GROUP BY t1.a::int, t1.b::int"
+    );
+}
+
+/// The type system matches the row with the subquery columns.
+#[test]
+fn row_compared_with_subquery_mismatch_error() {
+    insta::assert_snapshot!(
+        analyze_error("SELECT a FROM t1 WHERE (a, b) IN (SELECT a FROM t3)", &[]),
+        @"subquery returns 1 columns, expected 2"
+    );
+    insta::assert_snapshot!(
+        analyze_error("SELECT a FROM t1 WHERE (a, b) = (SELECT a, a, a FROM t3)", &[]),
+        @"subquery returns 3 columns, expected 2"
+    );
+    insta::assert_snapshot!(
+        analyze_error("SELECT a FROM t1 WHERE (a, e) IN (SELECT a, a FROM t3)", &[]),
+        @"could not resolve operator overload for =(text, int)"
+    );
+}
+
+/// Unlike PostgreSQL, but as the old pipeline, a multi-column subquery may be
+/// the left operand of a comparison or IN, or be compared with a subquery.
+#[test]
+fn multi_column_subquery_left_operand() {
+    insta::assert_snapshot!(
+        analyzed("SELECT a FROM t1 WHERE (SELECT a, a FROM t3) = (a, b)", &[]),
+        @"SELECT t1.a::int FROM t1 WHERE ((SELECT t3.a::int, t3.a::int FROM t3) = (t1.a::int, t1.b::int))::bool"
+    );
+    insta::assert_snapshot!(
+        analyzed("SELECT a FROM t1 WHERE (SELECT a, a FROM t3) IN (SELECT a, a FROM t3)", &[]),
+        @"SELECT t1.a::int FROM t1 WHERE ((SELECT t3.a::int, t3.a::int FROM t3) IN (SELECT t3.a::int, t3.a::int FROM t3))::bool"
+    );
+    insta::assert_snapshot!(
+        analyze_error("SELECT a FROM t1 WHERE (SELECT a, a FROM t3) = (SELECT a FROM t3)", &[]),
+        @"subquery returns 2 columns, expected 1"
+    );
+}
+
+/// Outside a comparison or IN operand, a subquery returns one column.
+#[test]
+fn multi_column_subquery_outside_row_comparison_error() {
+    for query in [
+        "SELECT (a, b) + (SELECT a, a FROM t3) FROM t1",
+        // A subquery inside the row or inside the compared subquery is scalar.
+        "SELECT a FROM t1 WHERE (a, b) = ((SELECT a, a FROM t3), 1)",
+        "SELECT a FROM t1 WHERE (a, b) IN (SELECT (SELECT 1, 2), 3)",
+    ] {
+        assert_eq!(
+            analyze_error(query, &[]),
+            "semantic error: subquery must return only one column",
+            "{query}"
+        );
+    }
 }
 
 #[test]
@@ -1172,19 +1255,22 @@ fn localtimestamp_type() {
 }
 
 #[test]
-fn current_time_not_implemented() {
+fn time_of_day_functions_not_implemented() {
     // Old-pipeline parity: picodata has no time-of-day type.
+    let catalog = catalog();
+    for query in [
+        "SELECT current_time",
+        "SELECT current_time(7)",
+        "SELECT localtime",
+        "SELECT localtime(7)",
+    ] {
+        let old = sql_frontend::frontend::sql::transform_into_plan_old(query, &[], &catalog)
+            .expect_err("old pipeline accepts a time-of-day function");
+        assert_eq!(analyze_error(query, &[]), old.to_string(), "{query}");
+    }
     insta::assert_snapshot!(
-        analyze_error("SELECT CURRENT_TIME", &[]),
-        @"semantic error: CURRENT_TIME is not supported yet"
-    );
-}
-
-#[test]
-fn localtime_not_implemented() {
-    insta::assert_snapshot!(
-        analyze_error("SELECT LOCALTIME", &[]),
-        @"semantic error: LOCALTIME is not supported yet"
+        analyze_error("SELECT localtime", &[]),
+        @"SQL function `LOCALTIME` not implemented"
     );
 }
 

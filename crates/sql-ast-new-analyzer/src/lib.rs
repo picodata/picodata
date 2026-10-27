@@ -183,6 +183,9 @@ pub(crate) struct AnalyzerCtx<'q, M> {
     metadata: &'q M,
     pub(crate) type_system: TypeSystem,
     pub(crate) binder: BinderCtx<'q>,
+    /// Set by `bind_operand` for the subquery it binds next: a comparison or
+    /// IN operand may return several columns.
+    pub(crate) multi_column_subquery: bool,
 }
 
 impl<'q, M: Metadata> AnalyzerCtx<'q, M> {
@@ -202,6 +205,7 @@ impl<'q, M: Metadata> AnalyzerCtx<'q, M> {
                 },
             },
             binder: BinderCtx::default(),
+            multi_column_subquery: false,
         }
     }
 

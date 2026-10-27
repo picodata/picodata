@@ -23,8 +23,9 @@ use smol_str::{format_smolstr, SmolStr, ToSmolStr};
 
 use sql_ast_new_nodes::error::{ast_err, ast_invariant_err, AstErr, AstResult};
 use sql_ast_new_nodes::expr::{
-    BinaryOp, BinaryOperation, BooleanOp, Cast, CmpOp, Exists, Expr, ExprInner, FunctionCall,
-    FunctionCallArgs, InExpr, Literal, ResolvedFn, UnaryOp, UnaryOperation,
+    Between, BinaryOp, BinaryOperation, BooleanOp, Case, Cast, CmpOp, Exists, Expr, ExprInner,
+    FunctionCall, FunctionCallArgs, InExpr, IsExpr, IsValue, Literal, ResolvedFn, TimeFunction,
+    UnaryOp, UnaryOperation, ValuesRow,
 };
 use sql_ast_new_nodes::multiset::{
     Cte, MultisetInner, MultisetStmt, OpDupElimination, Operation, OperationKind,
@@ -42,7 +43,8 @@ use sql_ir::ir::aliases::AliasGenerator;
 use sql_ir::ir::index::Index;
 use sql_ir::ir::node::expression::MutExpression;
 use sql_ir::ir::node::{
-    BoolExpr, CountAsterisk, NodeId, ReferenceAsteriskSource, ReferenceTarget, ScalarFunction,
+    ArrayLiteral, BoolExpr, CountAsterisk, IndexExpr, NodeId, ReferenceAsteriskSource,
+    ReferenceTarget, ScalarFunction, TimeParameters, Timestamp,
 };
 use sql_ir::ir::operator::{Bool, JoinKind as IrJoinKind, Unary};
 use sql_ir::ir::subtree_cloner::SubtreeCloner;
@@ -736,19 +738,25 @@ impl<'q> NodeTranslator<'q> for Expr<'q, Analyzed> {
             ExprInner::SubQuery(sq) => ExprSubQuery(sq).translate(ir, ctx),
             ExprInner::Exists(exists) => translate_exists(exists, ir, ctx),
             ExprInner::In(in_expr) => translate_in(in_expr, ir, ctx),
-            // ExprInner::Row(_) => "Row",
-            // ExprInner::Array(_) => "Array",
-            // ExprInner::WindowFunction(_) => "WindowFunction",
-            // ExprInner::Parameter(_) => "Parameter",
-            // ExprInner::Like(_) => "Like",
-            // ExprInner::Similar(_) => "Similar",
-            // ExprInner::Between(_) => "Between",
-            // ExprInner::Is(_) => "Is",
-            // ExprInner::Index(_) => "Index",
-            // ExprInner::Trim(_) => "Trim",
-            // ExprInner::Substring(_) => "Substring",
-            // ExprInner::Case(_) => "Case",
-            // ExprInner::TimeFunction(_) => "TimeFunction",
+            ExprInner::Row(row) => translate_row(row, ir, ctx),
+            ExprInner::Array(array) => translate_array(array, meta.data_type, ir, ctx),
+            ExprInner::Index(index) => translate_index(index, meta.data_type, ir, ctx),
+            ExprInner::Parameter(param) => Ok(ir.add_param(param.0, meta.data_type)),
+            ExprInner::Case(case) => translate_case(case, ir, ctx),
+            ExprInner::Is(is_expr) => translate_is(is_expr, ir, ctx),
+            ExprInner::Between(between) => translate_between(between, ir, ctx),
+            ExprInner::TimeFunction(time_fn) => translate_time_function(time_fn, ir),
+            // Not translated yet:
+            // - Scalar FunctionCall, Trim, Like, Similar: old casts each argument to its own
+            //   type (`explicit_cast_func_args`), reuse the aggregate target loop.
+            //   - The own type of a cast operand is unknown (the analyzer clears it), so
+            //     `func_type` would be unknown; aggregates already have this gap.
+            //   - Old rejects volatile functions only in filters, DISTINCT is aggregate-only.
+            //   - LIKE without ESCAPE gets a `'\'` constant from `add_like`, its target is text.
+            //   - Standalone SIMILAR: old builds LIKE (wrong semantics), reject it.
+            // - ILIKE: needs catalog `lower`, to be resolved by the analyzer.
+            // - Substring: needs catalog `substring`/`substr`, to be resolved by the analyzer.
+            // - WindowFunction: separate milestone (Projection windows, Over/Window nodes).
             other => todo!("{}", other.kind_name()),
         }
     }
@@ -803,7 +811,12 @@ fn translate_binary_operation<'q>(
             Ok(right)
         }
         BinaryOp::Boolean(BooleanOp::And) => Ok(ir.add_cond(left, Bool::And, right)?),
-        BinaryOp::Concat => todo!(),
+        BinaryOp::Concat => {
+            let concat_id = ir.add_concat(left, right);
+            // Tarantool concats only strings.
+            ir.cast_fn_args(concat_id, &[Some(CastType::String); 2])?;
+            Ok(concat_id)
+        }
     }
 }
 
@@ -819,7 +832,10 @@ fn translate_unary_operation<'q>(
             let child = operand.translate(ir, ctx)?;
             Ok(ir.add_unary(Unary::Not, child)?)
         }
-        UnaryOp::Plus | UnaryOp::Minus => todo!(),
+        // IR has no unary sign, the old pipeline does not parse it.
+        UnaryOp::Plus | UnaryOp::Minus => Err(unsupported_err(format_smolstr!(
+            "unary plus and minus are not supported"
+        ))),
     }
 }
 
@@ -902,11 +918,7 @@ fn translate_exists<'q>(
     let (is_not, sq) = exists.into_parts();
     let row = ExprSubQuery(sq).translate(ir, ctx)?;
     let exists_id = ir.add_unary(Unary::Exists, row)?;
-    Ok(if is_not {
-        ir.add_unary(Unary::Not, exists_id)?
-    } else {
-        exists_id
-    })
+    negate(ir, is_not, exists_id)
 }
 
 #[inline(never)]
@@ -925,10 +937,155 @@ fn translate_in<'q>(
     let left = left.translate(ir, ctx)?;
     let rhs = rhs.translate(ir, ctx)?;
     let in_id = ir.add_cond(left, Bool::In, rhs)?;
+    negate(ir, is_not, in_id)
+}
+
+#[inline(never)]
+fn translate_row<'q>(
+    row: ValuesRow<'q, Analyzed>,
+    ir: &mut Plan,
+    ctx: &mut Ctx<'q>,
+) -> AstResult<NodeId> {
+    let list = row
+        .into_parts()
+        .into_iter()
+        .map(|expr| expr.translate(ir, ctx))
+        .collect::<AstResult<_>>()?;
+    Ok(ir.nodes.add_row(list))
+}
+
+#[inline(never)]
+fn translate_array<'q>(
+    array: sql_ast_new_nodes::expr::ArrayLiteral<'q, Analyzed>,
+    col_type: DerivedType,
+    ir: &mut Plan,
+    ctx: &mut Ctx<'q>,
+) -> AstResult<NodeId> {
+    let list = array
+        .into_parts()
+        .into_iter()
+        .map(|expr| expr.translate(ir, ctx))
+        .collect::<AstResult<_>>()?;
+    let array_id = ir.nodes.add_array_literal(list);
+    if let MutExpression::ArrayLiteral(ArrayLiteral { col_type: ty, .. }) =
+        ir.get_mut_expression_node(array_id)?
+    {
+        *ty = col_type;
+    }
+    Ok(array_id)
+}
+
+#[inline(never)]
+fn translate_index<'q>(
+    index: sql_ast_new_nodes::expr::IndexExpr<'q, Analyzed>,
+    cast_to: DerivedType,
+    ir: &mut Plan,
+    ctx: &mut Ctx<'q>,
+) -> AstResult<NodeId> {
+    // The parser nests a node per bracket, IR keeps the whole chain in one.
+    let (mut source, which) = index.into_parts();
+    let mut keys = vec![which];
+    while matches!(source.inner_ref(), ExprInner::Index(_)) {
+        let ExprInner::Index(index) = source.into_inner() else {
+            return Err(internal_err(format_smolstr!("expected index chain")));
+        };
+        let (child, which) = index.into_parts();
+        keys.push(which);
+        source = child;
+    }
+    let source = source.translate(ir, ctx)?;
+    let keys = keys
+        .into_iter()
+        .rev()
+        .map(|key| key.translate(ir, ctx))
+        .collect::<AstResult<_>>()?;
+    let index_id = ir.add_index(source, keys)?;
+    if let MutExpression::Index(IndexExpr { cast_to: ty, .. }) =
+        ir.get_mut_expression_node(index_id)?
+    {
+        *ty = cast_to;
+    }
+    Ok(index_id)
+}
+
+#[inline(never)]
+fn translate_case<'q>(
+    case: Case<'q, Analyzed>,
+    ir: &mut Plan,
+    ctx: &mut Ctx<'q>,
+) -> AstResult<NodeId> {
+    let Case {
+        search,
+        when_blocks,
+        else_expr,
+    } = case;
+    let search = search.map(|expr| expr.translate(ir, ctx)).transpose()?;
+    let when_blocks = when_blocks
+        .into_iter()
+        .map(|(cond, res)| Ok((cond.translate(ir, ctx)?, res.translate(ir, ctx)?)))
+        .collect::<AstResult<_>>()?;
+    let else_expr = else_expr.map(|expr| expr.translate(ir, ctx)).transpose()?;
+    Ok(ir.add_case(search, when_blocks, else_expr))
+}
+
+#[inline(never)]
+fn translate_is<'q>(
+    is_expr: IsExpr<'q, Analyzed>,
+    ir: &mut Plan,
+    ctx: &mut Ctx<'q>,
+) -> AstResult<NodeId> {
+    let (is_not, child, value) = is_expr.into_parts();
+    let child = child.translate(ir, ctx)?;
+    let op = match value {
+        IsValue::Null | IsValue::Unknown => Unary::IsNull,
+        IsValue::Bool(true) => Unary::IsTrue,
+        IsValue::Bool(false) => Unary::IsFalse,
+    };
+    let is_id = ir.add_unary(op, child)?;
+    negate(ir, is_not, is_id)
+}
+
+#[inline(never)]
+fn translate_between<'q>(
+    between: Between<'q, Analyzed>,
+    ir: &mut Plan,
+    ctx: &mut Ctx<'q>,
+) -> AstResult<NodeId> {
+    let (is_not, left, center, right) = between.into_parts();
+    let left = left.translate(ir, ctx)?;
+    let center = center.translate(ir, ctx)?;
+    let right = right.translate(ir, ctx)?;
+    let between_id = ir.add_between(left, center, right);
+    negate(ir, is_not, between_id)
+}
+
+#[inline(never)]
+fn translate_time_function(time_fn: TimeFunction, ir: &mut Plan) -> AstResult<NodeId> {
+    let datetime = |precision: Option<u32>, include_timezone| {
+        Timestamp::DateTime(TimeParameters {
+            // The default precision is also the maximum one.
+            precision: precision.map_or(6, |precision| precision.min(6) as usize),
+            include_timezone,
+        })
+    };
+    let timestamp = match time_fn {
+        TimeFunction::CurrentDate => Timestamp::Date,
+        TimeFunction::CurrentTimestamp(precision) => datetime(precision, true),
+        TimeFunction::LocalTimestamp(precision) => datetime(precision, false),
+        TimeFunction::CurrentTime(_) | TimeFunction::LocalTime(_) => {
+            return Err(internal_err(format_smolstr!(
+                "expected the analyzer to reject time-of-day functions"
+            )))
+        }
+    };
+    Ok(ir.nodes.push(timestamp.into()))
+}
+
+fn negate(ir: &mut Plan, is_not: bool, id: NodeId) -> AstResult<NodeId> {
     Ok(if is_not {
-        ir.add_unary(Unary::Not, in_id)?
+        ir.add_unary(Unary::Not, id)?
     } else {
-        in_id
+        id
     })
 }
 

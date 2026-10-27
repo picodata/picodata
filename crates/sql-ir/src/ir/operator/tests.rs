@@ -163,6 +163,36 @@ fn set_subqueries_keeps_columns_len_memo() {
 }
 
 #[test]
+fn expression_mutation_keeps_columns_len_memo() {
+    let mut plan = Plan::default();
+    let t = Table::new_sharded(
+        random(),
+        "t",
+        vec![column_user_non_null(
+            SmolStr::from("a"),
+            UnrestrictedType::Boolean,
+        )],
+        &["a"],
+        &["a"],
+        SpaceEngine::Memtx,
+    )
+    .unwrap();
+    plan.add_rel(t);
+    let scan_id = plan.add_scan("t".into(), None, None).unwrap();
+    let const_id = plan.add_const(Value::Boolean(true));
+    let row_id = plan.nodes.add_row(vec![const_id]);
+
+    let len = plan.columns_len(scan_id).unwrap();
+    // A UNION chain casts function arguments once per operand.
+    plan.get_mut_expression_node(const_id).unwrap();
+    assert_eq!(plan.nodes.columns_len_memo().get(scan_id), Some(len));
+
+    // The list of a projection's output row is its column count.
+    plan.get_mut_expression_node(row_id).unwrap();
+    assert_eq!(plan.nodes.columns_len_memo().get(scan_id), None);
+}
+
+#[test]
 fn set_asterisk_source_keeps_columns_len_memo() {
     let mut plan = Plan::default();
     let t = Table::new_sharded(

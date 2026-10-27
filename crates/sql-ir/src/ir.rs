@@ -107,10 +107,14 @@ const _: () = assert!(std::mem::size_of::<Result<MutNode, SbroadError>>() == 24)
 /// answering it costs a walk of the whole subtree, and the walk is repeated
 /// for every column reference resolved against that spine.
 ///
-/// The count changes whenever an existing node is mutated, so the memo lives
+/// The count changes when an existing node is mutated, so the memo lives
 /// in [`Nodes`] rather than in `Plan`: the arenas are private, every in-place
 /// mutation therefore goes through a `&mut self` method of `Nodes`, and each
-/// of those drops the memo. Pushing a node needs no invalidation, since the
+/// of those drops the memo. [`Nodes::get_mut`] keeps it for an expression
+/// other than a row: a count reads only relational nodes and row lists (a
+/// table function scan reads its call only to look the function up), and
+/// casting arguments or typing calls once per UNION operand would otherwise
+/// make the chain quadratic. Pushing a node needs no invalidation, since the
 /// arena is append-only and a fresh id cannot be memoized yet.
 /// [`Plan::set_subqueries`] keeps the memo: a count never reads subqueries.
 ///
@@ -404,8 +408,7 @@ impl Nodes {
 
     #[allow(clippy::too_many_lines)]
     pub(crate) fn get_mut(&mut self, id: NodeId) -> Option<MutNode<'_>> {
-        self.columns_len_memo.clear();
-        match id.arena_type() {
+        let node = match id.arena_type() {
             ArenaType::Arena32 => Rc::make_mut(&mut self.arena32)
                 .get_mut(id.offset() as usize)
                 .map(|node| match node {
@@ -592,7 +595,15 @@ impl Nodes {
                         MutNode::Plugin(MutPlugin::RemoveServiceFromTier(remove))
                     }
                 }),
+        };
+        // See `ColumnsLenMemo`: only relational nodes and row lists feed a count.
+        if !matches!(
+            &node,
+            Some(MutNode::Expression(expr)) if !matches!(expr, MutExpression::Row(_))
+        ) {
+            self.columns_len_memo.clear();
         }
+        node
     }
 
     /// Returns the next node position

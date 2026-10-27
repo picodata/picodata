@@ -3866,6 +3866,7 @@ dependencies = [
  "sql-ast-new-nodes",
  "sql-frontend",
  "sql-ir",
+ "tarantool",
 ]
 
 [[package]]

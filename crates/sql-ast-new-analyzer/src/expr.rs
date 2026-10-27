@@ -380,6 +380,39 @@ fn substring_single_argument_error() -> AstErr {
     ))
 }
 
+/// The mirror of a subquery: the types of its result columns.
+fn subquery_to_type_expr(
+    subquery: &MultisetStmt<'_, Analyzed>,
+    id: AstNodeId,
+) -> AstResult<AstTypeExpr> {
+    let types = subquery
+        .result_types()?
+        .into_iter()
+        .map(|derived_type| {
+            derived_type.get().map(Type::from).ok_or_else(|| {
+                semantic_err(format_smolstr!("cannot get result data type for subquery"))
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(AstTypeExpr::new(id, AstTypeExprKind::Subquery(types)))
+}
+
+/// Bind an operand of a comparison or IN. There, as in the old pipeline, a
+/// subquery on either side may return several columns: the type system
+/// matches their count with the other operand (PostgreSQL allows it only on
+/// the right of a row).
+fn bind_operand<'q, M: Metadata>(
+    operand: Expr<'q, Raw>,
+    in_comparison: bool,
+    meta: &mut AnalyzerCtx<'q, M>,
+) -> AstResult<(Expr<'q, Analyzed>, AstTypeExpr)> {
+    // Through `Expr::bind`, which matches grouping keys; `bind_subquery`
+    // takes the flag first, so subqueries nested in this one stay scalar.
+    meta.multi_column_subquery =
+        in_comparison && matches!(operand.inner_ref(), ExprInner::SubQuery(_));
+    operand.bind(meta)
+}
+
 // The `Expr::bind` arms, kept out of line: every stack slot of an inlined arm
 // is part of the one frame each level of expression recursion pays.
 #[inline(never)]
@@ -389,9 +422,9 @@ fn bind_binary_operation<'q, M: Metadata>(
     curr_id: AstNodeId,
 ) -> AstResult<(ExprInner<'q, Analyzed>, AstTypeExpr)> {
     let (left, right, op) = operation.into_parts();
-
-    let (left, left_t_expr) = left.bind(meta)?;
-    let (right, right_t_expr) = right.bind(meta)?;
+    let in_comparison = matches!(op, BinaryOp::Comparison(_));
+    let (left, left_t_expr) = bind_operand(*left, in_comparison, meta)?;
+    let (right, right_t_expr) = bind_operand(*right, in_comparison, meta)?;
 
     let inner = BinaryOperation::from_parts(
         Box::new(Expr::from_parts(
@@ -473,6 +506,7 @@ fn bind_column_ref<'q, M: Metadata>(
 
 // Takes the Box: unboxing at the call would put the statement into the frame of
 // the dispatcher `Expr::bind`, which every expression level pays for.
+// A scalar subquery: a comparison or IN operand is bound by `bind_operand`.
 #[allow(clippy::boxed_local)]
 #[inline(never)]
 fn bind_subquery<'q, M: Metadata>(
@@ -480,29 +514,17 @@ fn bind_subquery<'q, M: Metadata>(
     meta: &mut AnalyzerCtx<'q, M>,
     curr_id: AstNodeId,
 ) -> AstResult<(ExprInner<'q, Analyzed>, AstTypeExpr)> {
+    let multi_column = std::mem::take(&mut meta.multi_column_subquery);
     let analyzed_subquery = analyze_subquery(*subquery, meta)?;
 
-    if analyzed_subquery.result_columns_cnt()? != 1 {
+    if !multi_column && analyzed_subquery.result_columns_cnt()? != 1 {
         return Err(semantic_err(format_smolstr!(
             "subquery must return only one column"
         )));
     }
 
-    let types = analyzed_subquery
-        .result_types()?
-        .into_iter()
-        .map(|derived_type| {
-            derived_type.get().map(Type::from).ok_or_else(|| {
-                semantic_err(format_smolstr!(
-                    "cannot get result data type for scalar subquery"
-                ))
-            })
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok((
-        ExprInner::SubQuery(Box::new(analyzed_subquery)),
-        AstTypeExpr::new(curr_id, AstTypeExprKind::Subquery(types)),
-    ))
+    let t_expr = subquery_to_type_expr(&analyzed_subquery, curr_id)?;
+    Ok((ExprInner::SubQuery(Box::new(analyzed_subquery)), t_expr))
 }
 
 #[inline(never)]
@@ -803,10 +825,10 @@ fn bind_in<'q, M: Metadata>(
     curr_id: AstNodeId,
 ) -> AstResult<(ExprInner<'q, Analyzed>, AstTypeExpr)> {
     let (is_not, left, rhs) = in_expr.into_parts();
-    let (left, left_t_expr) = left.bind(meta)?;
-    // The rhs is a `Row` or a `SubQuery` by construction; either
-    // analyzes through its own arm. `NOT` does not affect typing.
-    let (rhs, rhs_t_expr) = rhs.bind(meta)?;
+    let (left, left_t_expr) = bind_operand(*left, true, meta)?;
+    // The rhs is a `Row` or a `SubQuery` by construction.
+    // `NOT` does not affect typing.
+    let (rhs, rhs_t_expr) = bind_operand(*rhs, true, meta)?;
     Ok((
         ExprInner::In(InExpr::from_parts(is_not, Box::new(left), Box::new(rhs))),
         AstTypeExpr::new(
@@ -1021,17 +1043,16 @@ fn bind_time_function<'q>(
     time_function: TimeFunction,
     curr_id: AstNodeId,
 ) -> AstResult<(ExprInner<'q, Analyzed>, AstTypeExpr)> {
+    // Old-pipeline parity: picodata has no time-of-day type.
+    let not_implemented = |name: &str| {
+        AstErr::from(SbroadError::NotImplemented(
+            Entity::SQLFunction,
+            name.into(),
+        ))
+    };
     match &time_function {
-        TimeFunction::CurrentTime(_) => {
-            return Err(semantic_err(format_smolstr!(
-                "CURRENT_TIME is not supported yet"
-            )))
-        }
-        TimeFunction::LocalTime(_) => {
-            return Err(semantic_err(format_smolstr!(
-                "LOCALTIME is not supported yet"
-            )))
-        }
+        TimeFunction::CurrentTime(_) => return Err(not_implemented("`CURRENT_TIME`")),
+        TimeFunction::LocalTime(_) => return Err(not_implemented("`LOCALTIME`")),
         // Picodata has no date or time-of-day types: CURRENT_DATE
         // is a midnight datetime and CURRENT_TIMESTAMP equals
         // LOCALTIMESTAMP (no timezone-less timestamp type). The

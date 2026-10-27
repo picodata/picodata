@@ -31,7 +31,7 @@ use super::{AnalyzedAst, AstTranslator};
 /// the DDL pinned by [`mocked_tables_reference`] renders both spellings as
 /// `text`.
 fn catalog() -> MockCatalog {
-    use UnrestrictedType::{Boolean, Datetime, Decimal, Double, Integer, String};
+    use UnrestrictedType::{Boolean, Datetime, Decimal, Double, Integer, Map, String};
 
     let mut catalog = MockCatalog::new();
     catalog.add_sharded(
@@ -93,6 +93,14 @@ fn catalog() -> MockCatalog {
         &["k1"],
         &["k1", "k2"],
     );
+    // The one table with a JSON column: the only container a bracket chain
+    // can index more than once (nested arrays are not supported).
+    catalog.add_sharded(
+        "t7",
+        &[("a", Integer, false), ("m", Map, true)],
+        &["a"],
+        &["a"],
+    );
 
     // Add indexes
     catalog.add_index("t1_a", "t1", &["a"]);
@@ -145,7 +153,7 @@ fn table_ddl(catalog: &MockCatalog, name: &str) -> String {
 #[test]
 fn mocked_tables_reference() {
     let catalog = catalog();
-    let ddl = ["t1", "t2", "t3", "t4", "t5", "t6"]
+    let ddl = ["t1", "t2", "t3", "t4", "t5", "t6", "t7"]
         .map(|name| table_ddl(&catalog, name))
         .join("\n\n");
     insta::assert_snapshot!(ddl, @r#"
@@ -195,6 +203,12 @@ fn mocked_tables_reference() {
         "v" int NULL,
         PRIMARY KEY ("k1", "k2")
     ) USING MEMTX DISTRIBUTED BY ("k1");
+
+    CREATE TABLE "t7" (
+        "a" int NOT NULL,
+        "m" map NULL,
+        PRIMARY KEY ("a")
+    ) USING MEMTX DISTRIBUTED BY ("a");
     "#);
 }
 
@@ -476,6 +490,7 @@ fn item_names_diverge_from_old() {
     for (query, new_names, old_names) in [
         ("SELECT count(*) FROM t1", "count", "col_1"),
         ("SELECT CAST(a AS text) FROM t1", "a", "col_1"),
+        ("SELECT CASE WHEN g THEN 1 ELSE b END FROM t1", "b", "col_1"),
         ("SELECT count(*), 1 FROM t1", "count col_1", "col_1 col_2"),
         // Inner item, then the outer one reading it.
         (
@@ -1090,6 +1105,21 @@ fn expression_subquery() {
     }
 }
 
+/// A row compares with every column of the subquery.
+#[test]
+fn row_compared_with_subquery() {
+    for query in [
+        "SELECT a AS a FROM t1 WHERE (a, b) IN (SELECT a AS a, a AS b FROM t3)",
+        "SELECT a AS a FROM t1 WHERE (a, b) NOT IN (SELECT a AS a, a AS b FROM t3)",
+        "SELECT a AS a FROM t1 WHERE (a, b) = (SELECT a AS a, a AS b FROM t3)",
+        "SELECT a AS a FROM t1 WHERE (a, b) < (SELECT a AS a, a AS b FROM t3)",
+        "SELECT a AS a FROM t1 WHERE (a, c) IN (SELECT a AS a, a AS b FROM t3)",
+        "SELECT (a, b) IN (SELECT a AS a, a AS b FROM t3) AS x FROM t1 GROUP BY a, b",
+    ] {
+        assert_same_as_old(query);
+    }
+}
+
 #[test]
 fn expression_subquery_unsupported() {
     let meta = catalog();
@@ -1113,4 +1143,274 @@ fn scalar_subquery_mixed_types_diverges_from_old() {
     let query = "SELECT a AS a FROM t1 WHERE c = (SELECT a AS a FROM t3)";
     assert!(new_arena(query, &meta).contains("Cast [to = double]"));
     assert!(!old_arena(query, &meta).contains("Cast"));
+}
+
+// ----------------------------- Expressions ------------------------------
+
+/// The new pipeline builds the same plan as the old one and leaves no IR type
+/// field (`func_type`, `col_type`, `cast_to`, `param_type`) unknown.
+fn assert_typed_same_as_old(query: &str) {
+    assert_same_as_old(query);
+    let arena = new_arena(query, &catalog());
+    assert!(!arena.contains("unknown"), "{query}\n{arena}");
+}
+
+/// Numeric coercions are intentional; the old pipeline leaves operands unchanged.
+#[test]
+fn numeric_coercions_diverge_from_old() {
+    let meta = catalog();
+    for (query, explicit) in [
+        (
+            "SELECT a AS a FROM t1 WHERE c = a",
+            "SELECT a AS a FROM t1 WHERE c = CAST(a AS double)",
+        ),
+        (
+            "SELECT a + c AS x FROM t1",
+            "SELECT CAST(a AS double) + c AS x FROM t1",
+        ),
+        (
+            "SELECT a AS a FROM t1 WHERE c = 1",
+            "SELECT a AS a FROM t1 WHERE c = CAST(1 AS double)",
+        ),
+        (
+            "SELECT CASE WHEN g THEN a ELSE c END AS x FROM t1",
+            "SELECT CASE WHEN g THEN CAST(a AS double) ELSE c END AS x FROM t1",
+        ),
+        (
+            "SELECT CASE WHEN g THEN c ELSE a END AS x FROM t1",
+            "SELECT CASE WHEN g THEN c ELSE CAST(a AS double) END AS x FROM t1",
+        ),
+        (
+            "SELECT a AS a FROM t1 WHERE c = 9007199254740993",
+            "SELECT a AS a FROM t1 WHERE c = CAST(9007199254740993 AS double)",
+        ),
+    ] {
+        let new = new_arena(query, &meta);
+        pretty_assertions::assert_eq!(
+            normalized(&new),
+            normalized(&old_arena(explicit, &meta)),
+            "{query}"
+        );
+        assert_eq!(new.matches("Cast [to = double]").count(), 1, "{query}");
+        assert!(!old_arena(query, &meta).contains("Cast"), "{query}");
+    }
+}
+
+/// Coercion intentionally rounds 2^53 + 1 to 2^53 before comparison.
+#[test]
+fn numeric_coercion_rounds_large_integer() {
+    use sql_ir::ir::node::Node32;
+    use sql_ir::ir::value::Value;
+
+    let meta = catalog();
+    let mut ir = analyzed(
+        "SELECT a AS a FROM t1 WHERE c = 9007199254740993",
+        &[],
+        &meta,
+    )
+    .translate()
+    .unwrap();
+    ir.cast_constants().unwrap();
+    assert!(ir.nodes.iter32_with_ids().any(|(_, node)| {
+        matches!(node, Node32::Constant(c) if c.value == Value::from(9007199254740992.0))
+    }));
+}
+
+#[test]
+fn concat() {
+    for query in [
+        "SELECT e || f AS x FROM t1",
+        "SELECT e || a AS x FROM t1",
+        "SELECT a AS a FROM t1 WHERE e || 'x' = f",
+    ] {
+        assert_typed_same_as_old(query);
+    }
+}
+
+/// Tarantool concats only strings: both operands are cast to text.
+#[test]
+fn concat_operands_are_cast_to_text() {
+    let arena = new_arena("SELECT e || f AS x FROM t1", &catalog());
+    assert_eq!(arena.matches("Cast [to = text]").count(), 2);
+}
+
+#[test]
+fn parameter() {
+    for query in [
+        "SELECT a AS a FROM t1 WHERE a = $1",
+        "SELECT a AS a FROM t1 WHERE a = $1 AND e = $2",
+        "SELECT a AS a FROM t1 WHERE a = ? AND e = ?",
+        "SELECT $1 + a AS x FROM t1",
+    ] {
+        assert_typed_same_as_old(query);
+    }
+}
+
+/// A cast operand keeps its own type.
+#[test]
+fn cast_operand() {
+    for query in [
+        "SELECT CAST(ARRAY[1, 2][1] AS text) AS x",
+        "SELECT CAST(ARRAY[1, 2] AS text) AS x",
+        "SELECT CAST(m['k'] AS int) AS x FROM t7",
+        "SELECT CAST(count(*) AS text) AS x FROM t1",
+    ] {
+        assert_typed_same_as_old(query);
+    }
+}
+
+/// A client-typed parameter keeps its type under an explicit cast.
+#[test]
+fn cast_operand_parameter() {
+    let meta = catalog();
+    let query = "SELECT CAST($1 AS text) AS x";
+    let int = [DerivedType::new(UnrestrictedType::Integer)];
+    let new = analyzed(query, &int, &meta).translate().unwrap();
+    let old = transform_into_plan_old(query, &int, &meta).unwrap();
+    pretty_assertions::assert_eq!(
+        normalized(&new.formatted_arena().unwrap()),
+        normalized(&old.formatted_arena().unwrap())
+    );
+}
+
+/// A client-typed parameter keeps its type under an implicit cast.
+#[test]
+fn implicit_cast_operand_parameter() {
+    let meta = catalog();
+    let int = [DerivedType::new(UnrestrictedType::Integer)];
+    let arena = analyzed("SELECT a AS a FROM t1 WHERE $1 = 1.5", &int, &meta)
+        .translate()
+        .unwrap()
+        .formatted_arena()
+        .unwrap();
+    assert!(arena.contains("Cast"), "{arena}");
+    assert!(!arena.contains("unknown"), "{arena}");
+}
+
+#[test]
+fn time_functions() {
+    for query in [
+        "SELECT CURRENT_DATE AS x",
+        "SELECT CURRENT_TIMESTAMP AS x",
+        "SELECT LOCALTIMESTAMP AS x",
+        "SELECT LOCALTIMESTAMP(3) AS x",
+        // Precision is clamped to 6.
+        "SELECT CURRENT_TIMESTAMP(9) AS x",
+        "SELECT a AS a FROM t2 WHERE f < CURRENT_DATE",
+    ] {
+        assert_typed_same_as_old(query);
+    }
+}
+
+#[test]
+fn in_list() {
+    for query in [
+        "SELECT a AS a FROM t1 WHERE a IN (1, 2)",
+        "SELECT a AS a FROM t1 WHERE a NOT IN (b, 1)",
+        "SELECT a AS a FROM t1 WHERE e IN ('x', f)",
+    ] {
+        assert_typed_same_as_old(query);
+    }
+}
+
+/// The analyzer casts IN list items to the common type; the old pipeline
+/// compares as is.
+#[test]
+fn in_list_mixed_types_diverges_from_old() {
+    let meta = catalog();
+    let query = "SELECT a AS a FROM t1 WHERE c IN (a, b)";
+    assert!(new_arena(query, &meta).contains("Cast [to = double]"));
+    assert!(!old_arena(query, &meta).contains("Cast"));
+}
+
+#[test]
+fn array_literal() {
+    for query in [
+        "SELECT ARRAY[1, 2] AS x",
+        "SELECT ARRAY[a, b] AS x FROM t1",
+        "SELECT ARRAY[e, 'x'] AS x FROM t1",
+    ] {
+        assert_typed_same_as_old(query);
+    }
+}
+
+#[test]
+fn case() {
+    for query in [
+        "SELECT CASE a WHEN 1 THEN b WHEN 2 THEN a ELSE 0 END AS x FROM t1",
+        "SELECT CASE WHEN g THEN e END AS x FROM t1",
+        "SELECT CASE WHEN a > 1 THEN 'x' WHEN g THEN e ELSE f END AS x FROM t1",
+        "SELECT a AS a FROM t1 WHERE CASE WHEN g THEN a > 1 ELSE b > 1 END",
+    ] {
+        assert_typed_same_as_old(query);
+    }
+}
+
+#[test]
+fn is() {
+    for query in [
+        "SELECT a AS a FROM t1 WHERE g IS NULL",
+        "SELECT a AS a FROM t1 WHERE a IS NOT NULL",
+        "SELECT a AS a FROM t1 WHERE g IS UNKNOWN",
+        "SELECT a AS a FROM t1 WHERE g IS NOT UNKNOWN",
+        "SELECT a AS a FROM t1 WHERE g IS TRUE",
+        "SELECT a AS a FROM t1 WHERE g IS NOT TRUE",
+        "SELECT a AS a FROM t1 WHERE g IS FALSE",
+        "SELECT a AS a FROM t1 WHERE g IS NOT FALSE",
+        "SELECT g IS NULL AS x FROM t1",
+    ] {
+        assert_typed_same_as_old(query);
+    }
+}
+
+#[test]
+fn between() {
+    for query in [
+        "SELECT a AS a FROM t1 WHERE a BETWEEN 1 AND 2",
+        "SELECT a AS a FROM t1 WHERE a NOT BETWEEN b AND 2",
+        "SELECT a + 1 AS x FROM t1 WHERE a + 1 BETWEEN b AND 2",
+        "SELECT a BETWEEN 1 AND 2 AS x FROM t1",
+        "SELECT a AS a FROM t1 WHERE b = 1 AND a BETWEEN 1 AND 2",
+        "SELECT a AS a FROM t1 WHERE (SELECT a AS a FROM t3) BETWEEN 1 AND 2",
+    ] {
+        assert_typed_same_as_old(query);
+    }
+}
+
+#[test]
+fn index_chain() {
+    for query in [
+        "SELECT ARRAY[1, 2][1] AS x",
+        "SELECT ARRAY[1, 2][a] AS x FROM t1",
+        // A JSON element is `any`: IS NULL is what takes it without a cast.
+        "SELECT a AS a FROM t7 WHERE m['k'] IS NULL",
+        "SELECT a AS a FROM t7 WHERE m['k'][1]['j'] IS NULL",
+    ] {
+        assert_typed_same_as_old(query);
+    }
+}
+
+/// One IR node holds the whole bracket chain.
+#[test]
+fn index_chain_is_one_node() {
+    let arena = new_arena(
+        "SELECT a AS a FROM t7 WHERE m['k'][1]['j'] IS NULL",
+        &catalog(),
+    );
+    assert_eq!(arena.matches("expression: Index").count(), 1);
+    let keys = arena.split("Indexes:").nth(1).expect("index keys");
+    assert_eq!(keys.matches("expression: Constant").count(), 3);
+}
+
+#[test]
+fn expression_unsupported() {
+    let meta = catalog();
+    for query in [
+        // IR has no unary sign; the old pipeline does not parse it.
+        "SELECT -a AS x FROM t1",
+        "SELECT +a AS x FROM t1",
+    ] {
+        let err = analyzed(query, &[], &meta).translate().unwrap_err();
+        assert!(err.to_string().contains("not supported"), "{query}: {err}");
+    }
 }

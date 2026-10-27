@@ -15,6 +15,7 @@ sql-ir = { path = "../sql-ir" }
 insta = { workspace = true, features = ["yaml"] }
 pretty_assertions = { workspace = true }
 regex = { workspace = true }
+tarantool = { workspace = true, features = ["standalone_decimal", "extra_impls"] }
 # Tests need analyzed raw query.
 sql-frontend = { path = "../sql-frontend", features = ["mock"] }
 # `MockCatalog` — the catalog builder the corpus crate registers its own schema
