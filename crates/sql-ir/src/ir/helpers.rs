@@ -5,9 +5,9 @@ use smol_str::ToSmolStr;
 use crate::errors::{Action, Entity, SbroadError};
 use crate::ir::columns::RelColumn;
 use crate::ir::node::{
-    Alias, ArrayLiteral, BoolExpr, Case, Constant, GroupBy, Having, Join, Motion, NodeId, OrderBy,
-    Reference, Row, ScanCte, ScanFunction, ScanRelation, ScanSubQuery, Selection,
-    SubQueryReference, TimeParameters, Trim, UnaryExpr, Update, Values,
+    Alias, ArrayLiteral, BoolExpr, Case, Concat, Constant, GroupBy, Having, IndexExpr, Join,
+    Motion, NodeId, OrderBy, Reference, Row, ScanCte, ScanFunction, ScanRelation, ScanSubQuery,
+    Selection, SubQueryReference, TimeParameters, Trim, UnaryExpr, Update, Values,
 };
 use crate::ir::operator::OrderByEntity;
 use crate::ir::tree::traversal::PostOrder;
@@ -288,15 +288,31 @@ impl Plan {
                         self.formatted_arena_node(buf, tabulation_number + 1, *value)?;
                     }
                 }
-                Expression::ArrayLiteral(ArrayLiteral { list, .. }) => {
-                    writeln!(buf, "ArrayLiteral")?;
+                Expression::ArrayLiteral(ArrayLiteral { list, col_type }) => {
+                    writeln!(buf, "ArrayLiteral [type = {col_type}]")?;
                     writeln_with_tabulation(buf, tabulation_number + 1, "List:")?;
                     for value in list {
                         self.formatted_arena_node(buf, tabulation_number + 1, *value)?;
                     }
                 }
-                Expression::Index(_) => writeln!(buf, "Index")?,
-                Expression::Cast(Cast { to, .. }) => writeln!(buf, "Cast [to = {to}]")?,
+                Expression::Index(IndexExpr {
+                    child,
+                    indexes,
+                    cast_to,
+                }) => {
+                    writeln!(buf, "Index [cast_to = {cast_to}]")?;
+                    writeln_with_tabulation(buf, tabulation_number + 1, "Child")?;
+                    self.formatted_arena_node(buf, tabulation_number + 1, *child)?;
+                    writeln_with_tabulation(buf, tabulation_number + 1, "Indexes:")?;
+                    for index in indexes {
+                        self.formatted_arena_node(buf, tabulation_number + 1, *index)?;
+                    }
+                }
+                Expression::Cast(Cast { child, to }) => {
+                    writeln!(buf, "Cast [to = {to}]")?;
+                    writeln_with_tabulation(buf, tabulation_number + 1, "Child")?;
+                    self.formatted_arena_node(buf, tabulation_number + 1, *child)?;
+                }
                 Expression::Trim(Trim {
                     kind,
                     pattern,
@@ -310,7 +326,13 @@ impl Plan {
                     writeln_with_tabulation(buf, tabulation_number + 1, "Target")?;
                     self.formatted_arena_node(buf, tabulation_number + 1, *target)?;
                 }
-                Expression::Concat(_) => writeln!(buf, "Concat")?,
+                Expression::Concat(Concat { left, right }) => {
+                    writeln!(buf, "Concat")?;
+                    writeln_with_tabulation(buf, tabulation_number + 1, "Left child")?;
+                    self.formatted_arena_node(buf, tabulation_number + 1, *left)?;
+                    writeln_with_tabulation(buf, tabulation_number + 1, "Right child")?;
+                    self.formatted_arena_node(buf, tabulation_number + 1, *right)?;
+                }
                 Expression::Like(Like {
                     left,
                     right,
@@ -338,11 +360,12 @@ impl Plan {
                     children,
                     feature,
                     func_type,
+                    volatility_type,
                     ..
                 }) => {
                     writeln!(
                         buf,
-                        "ScalarFunction [name = {name}, type = {func_type}, feature = {feature:?}]"
+                        "ScalarFunction [name = {name}, type = {func_type}, feature = {feature:?}, volatility = {volatility_type:?}]"
                     )?;
                     writeln_with_tabulation(buf, tabulation_number + 1, "Arguments:")?;
                     for arg in children {
