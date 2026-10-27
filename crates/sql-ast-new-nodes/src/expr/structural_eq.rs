@@ -87,7 +87,7 @@ impl<'q, State: AstState<'q>> StructuralEq<State::EqScope> for Expr<'q, State> {
             }
             (ExprInner::Like(x), ExprInner::Like(y)) => {
                 x.is_not == y.is_not
-                    && x.is_ilike == y.is_ilike
+                    && x.ilike.is_some() == y.ilike.is_some()
                     && x.left.eq_with(&y.left, scope)
                     && x.right.eq_with(&y.right, scope)
                     && x.escape.eq_with(&y.escape, scope)
@@ -120,7 +120,7 @@ impl<'q, State: AstState<'q>> StructuralEq<State::EqScope> for Expr<'q, State> {
                     && x.pattern.eq_with(&y.pattern, scope)
                     && x.target.eq_with(&y.target, scope)
             }
-            (ExprInner::Substring(x), ExprInner::Substring(y)) => x.eq_with(y, scope),
+            (ExprInner::Substring(x, _), ExprInner::Substring(y, _)) => x.eq_with(y, scope),
             (ExprInner::Case(x), ExprInner::Case(y)) => {
                 x.search.eq_with(&y.search, scope)
                     && x.when_blocks.eq_with(&y.when_blocks, scope)

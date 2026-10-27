@@ -50,7 +50,7 @@ impl<'q, State: AstState<'q>> Expr<'q, State> {
             | ExprInner::FunctionCall(_)
             | ExprInner::Parameter(_)
             | ExprInner::Trim(_)
-            | ExprInner::Substring(_)
+            | ExprInner::Substring(..)
             | ExprInner::Case(_)
             | ExprInner::Exists(_)
             | ExprInner::TimeFunction(_) => Precedence::Atom,
@@ -119,7 +119,7 @@ impl<'q, State: AstState<'q>> Render<'q, State> for ExprInner<'q, State> {
             ExprInner::Is(is_expr) => is_expr.render(f, scope),
             ExprInner::Index(index) => index.render(f, scope),
             ExprInner::Trim(trim) => trim.render(f, scope),
-            ExprInner::Substring(substring) => substring.render(f, scope),
+            ExprInner::Substring(substring, _) => substring.render(f, scope),
             ExprInner::Case(case) => case.render(f, scope),
             ExprInner::Exists(exists) => exists.render(f, scope),
             ExprInner::TimeFunction(time_function) => write!(f, "{time_function}"),
@@ -422,7 +422,11 @@ impl<'q, State: AstState<'q>> Render<'q, State> for Like<'q, State> {
     where
         'q: 'a,
     {
-        let op = if self.is_ilike { "ILIKE" } else { "LIKE" };
+        let op = if self.ilike.is_some() {
+            "ILIKE"
+        } else {
+            "LIKE"
+        };
         write_operand(
             f,
             scope,

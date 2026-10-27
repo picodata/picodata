@@ -334,8 +334,10 @@ fn analyze_substring<'q, M: Metadata>(
             _ => return Err(substring_single_argument_error()),
         },
     };
+    // Resolved after the arguments, so an error inside them is reported first.
+    let function = meta.function(name)?;
     let t_expr = AstTypeExpr::new(curr_id, AstTypeExprKind::Function(name.to_string(), args));
-    Ok((ExprInner::Substring(inner), t_expr))
+    Ok((ExprInner::Substring(inner, function), t_expr))
 }
 
 /// Bind a SUBSTRING argument, box it, and push its type mirror to `args`.
@@ -610,7 +612,7 @@ fn bind_function_call<'q, M: Metadata>(
         Some(kind) => Ok(ResolvedFn::Aggregate(kind)),
         None => match table_fn {
             Some(table_fn) => Ok(ResolvedFn::Table(table_fn)),
-            None => meta.function(&name).map(ResolvedFn::Scalar),
+            None => meta.function(name.as_str()).map(ResolvedFn::Scalar),
         },
     };
 
@@ -763,10 +765,11 @@ fn bind_like<'q, M: Metadata>(
     meta: &mut AnalyzerCtx<'q, M>,
     curr_id: AstNodeId,
 ) -> AstResult<(ExprInner<'q, Analyzed>, AstTypeExpr)> {
-    let (is_not, left, right, escape, is_ilike) = like.into_parts();
+    let (is_not, left, right, escape, ilike) = like.into_parts();
     let (left, right, escape, arg_t_exprs) = analyze_like_operands(meta, *left, *right, escape)?;
+    let ilike = ilike.map(|()| meta.function("lower")).transpose()?;
     Ok((
-        ExprInner::Like(Like::from_parts(is_not, left, right, escape, is_ilike)),
+        ExprInner::Like(Like::from_parts(is_not, left, right, escape, ilike)),
         AstTypeExpr::new(
             curr_id,
             AstTypeExprKind::Function("like".into(), arg_t_exprs),
@@ -1112,7 +1115,7 @@ impl<'q> Binder<'q> for Expr<'q, Raw> {
             ExprInner::Is(is_expr) => bind_is(is_expr, meta, curr_id),
             ExprInner::Index(index) => bind_index(index, meta, curr_id),
             ExprInner::Trim(trim) => bind_trim(trim, meta, curr_id),
-            ExprInner::Substring(substring) => analyze_substring(substring, meta, curr_id),
+            ExprInner::Substring(substring, ()) => analyze_substring(substring, meta, curr_id),
             ExprInner::Case(case) => bind_case(case, meta, curr_id),
             ExprInner::Exists(exists) => bind_exists(exists, meta, curr_id),
             ExprInner::TimeFunction(time_function) => bind_time_function(time_function, curr_id),
@@ -1221,7 +1224,7 @@ impl ExprTypeDeriver for Expr<'_, Analyzed> {
                 }
                 target.derive_types(type_report)?;
             }
-            ExprInner::Substring(substring) => match substring {
+            ExprInner::Substring(substring, _) => match substring {
                 Substring::FromFor(s, from, len) | Substring::Regular(s, from, len) => {
                     s.derive_types(type_report)?;
                     from.derive_types(type_report)?;

@@ -176,7 +176,8 @@ pub enum ExprInner<'q, State: AstState<'q>> {
     Is(IsExpr<'q, State>),
     Index(IndexExpr<'q, State>),
     Trim(Trim<'q, State>),
-    Substring(Substring<'q, State>),
+    /// The form and the catalog function it calls (`substr` for the FOR form).
+    Substring(Substring<'q, State>, State::CatalogFnT),
     Case(Case<'q, State>),
     Exists(Exists<'q, State>),
     TimeFunction(TimeFunction),
@@ -207,7 +208,7 @@ impl<'q, State: AstState<'q>> ExprInner<'q, State> {
             ExprInner::Is(_) => "Is",
             ExprInner::Index(_) => "Index",
             ExprInner::Trim(_) => "Trim",
-            ExprInner::Substring(_) => "Substring",
+            ExprInner::Substring(..) => "Substring",
             ExprInner::Case(_) => "Case",
             ExprInner::Exists(_) => "Exists",
             ExprInner::TimeFunction(_) => "TimeFunction",
@@ -444,7 +445,8 @@ pub struct Like<'q, State: AstState<'q>> {
     /// Attached by the parser after the fact: `ESCAPE` parses as an ordinary
     /// infix operator and is folded into the LIKE node it follows.
     pub escape: Option<Box<Expr<'q, State>>>,
-    is_ilike: bool,
+    /// `Some` for ILIKE: the `lower` both sides are folded with.
+    ilike: Option<State::CatalogFnT>,
 }
 
 pub struct Similar<'q, State: AstState<'q>> {
@@ -630,7 +632,7 @@ impl<'q> RawExpr<'q> {
             left: Box::new(left),
             right: Box::new(right),
             escape: None,
-            is_ilike,
+            ilike: is_ilike.then_some(()),
         }))
     }
 
@@ -692,7 +694,7 @@ impl<'q> RawExpr<'q> {
     }
 
     pub fn substring(substring: Substring<'q, Raw>) -> Self {
-        Self::new(ExprInner::Substring(substring))
+        Self::new(ExprInner::Substring(substring, ()))
     }
 
     pub fn case(case: Case<'q, Raw>) -> Self {
@@ -904,15 +906,9 @@ impl<'q, State: AstState<'q>> Like<'q, State> {
         Box<Expr<'q, State>>,
         Box<Expr<'q, State>>,
         Option<Box<Expr<'q, State>>>,
-        bool,
+        Option<State::CatalogFnT>,
     ) {
-        (
-            self.is_not,
-            self.left,
-            self.right,
-            self.escape,
-            self.is_ilike,
-        )
+        (self.is_not, self.left, self.right, self.escape, self.ilike)
     }
 
     #[allow(clippy::type_complexity)]
@@ -933,14 +929,14 @@ impl<'q> Like<'q, Analyzed> {
         left: Box<Expr<'q, Analyzed>>,
         right: Box<Expr<'q, Analyzed>>,
         escape: Option<Box<Expr<'q, Analyzed>>>,
-        is_ilike: bool,
+        ilike: Option<Function>,
     ) -> Self {
         Self {
             is_not,
             left,
             right,
             escape,
-            is_ilike,
+            ilike,
         }
     }
 }

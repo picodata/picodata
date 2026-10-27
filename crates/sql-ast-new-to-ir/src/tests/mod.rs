@@ -1403,6 +1403,94 @@ fn index_chain_is_one_node() {
 }
 
 #[test]
+fn like() {
+    for query in [
+        "SELECT a AS a FROM t1 WHERE e LIKE f",
+        "SELECT a AS a FROM t1 WHERE e LIKE 'x%'",
+        "SELECT a AS a FROM t1 WHERE e LIKE f ESCAPE '#'",
+        "SELECT e LIKE f AS x FROM t1",
+        "SELECT a AS a FROM t1 WHERE $1 LIKE e",
+        "SELECT a AS a FROM t1 WHERE NOT e LIKE f",
+        "SELECT CAST(e LIKE f AS text) AS x FROM t1",
+    ] {
+        assert_typed_same_as_old(query);
+    }
+}
+
+#[test]
+fn ilike() {
+    for query in [
+        "SELECT a AS a FROM t1 WHERE e ILIKE f",
+        "SELECT a AS a FROM t1 WHERE e ILIKE 'X%'",
+        "SELECT a AS a FROM t1 WHERE e ILIKE f ESCAPE '#'",
+        "SELECT e ILIKE f AS x FROM t1",
+        "SELECT a AS a FROM t1 WHERE $1 ILIKE e",
+        "SELECT a AS a FROM t1 WHERE NOT e ILIKE f",
+        "SELECT a AS a FROM t1 WHERE NULL ILIKE e",
+    ] {
+        assert_typed_same_as_old(query);
+    }
+}
+
+/// The old grammar has no infix `NOT LIKE`, only a prefix `NOT`.
+#[test]
+fn not_like_is_negated_like() {
+    let meta = catalog();
+    for (new, old) in [
+        (
+            "SELECT a AS a FROM t1 WHERE e NOT LIKE f",
+            "SELECT a AS a FROM t1 WHERE NOT e LIKE f",
+        ),
+        (
+            "SELECT a AS a FROM t1 WHERE e NOT ILIKE f",
+            "SELECT a AS a FROM t1 WHERE NOT e ILIKE f",
+        ),
+    ] {
+        pretty_assertions::assert_eq!(
+            normalized(&new_arena(new, &meta)),
+            normalized(&old_arena(old, &meta))
+        );
+    }
+}
+
+/// ILIKE folds both sides with `lower`, the escape is taken as is.
+#[test]
+fn ilike_lowers_both_sides_only() {
+    let arena = new_arena(
+        "SELECT a AS a FROM t1 WHERE e ILIKE f ESCAPE '#'",
+        &catalog(),
+    );
+    assert_eq!(arena.matches("name = lower").count(), 2);
+}
+
+#[test]
+fn substring() {
+    for query in [
+        "SELECT SUBSTRING(e FROM 2 FOR 3) AS x FROM t1",
+        "SELECT SUBSTRING(e, 2, 3) AS x FROM t1",
+        "SELECT SUBSTRING(e FROM 2) AS x FROM t1",
+        "SELECT SUBSTRING(e, 2) AS x FROM t1",
+        "SELECT SUBSTRING(e FROM 'a.c') AS x FROM t1",
+        "SELECT SUBSTRING(e FROM 'x' FOR '#') AS x FROM t1",
+        "SELECT SUBSTRING(e FOR 3) AS x FROM t1",
+        "SELECT SUBSTRING(e SIMILAR 'a%' ESCAPE '#') AS x FROM t1",
+        "SELECT SUBSTRING($1 FROM 2) AS x",
+        "SELECT a AS a FROM t1 WHERE SUBSTRING(e FROM 1 FOR 2) = f",
+        "SELECT CAST(SUBSTRING(e FROM 2) AS int) AS x FROM t1",
+    ] {
+        assert_typed_same_as_old(query);
+    }
+}
+
+/// `SUBSTRING(s FOR n)` is `substr(s, 1, n)`.
+#[test]
+fn substring_for_is_substr_from_one() {
+    let arena = new_arena("SELECT SUBSTRING(e FOR 3) AS x FROM t1", &catalog());
+    assert!(arena.contains("name = substr,"), "{arena}");
+    assert!(arena.contains("Constant [value = 1]"), "{arena}");
+}
+
+#[test]
 fn expression_unsupported() {
     let meta = catalog();
     for query in [

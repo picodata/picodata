@@ -91,6 +91,7 @@ use pest::Parser;
 use smol_str::SmolStr;
 
 use sql_ast_new_grammar::{PairParser, Rule};
+use sql_ir::ir::function::Function;
 use sql_ir::ir::relation::Column;
 use sql_ir::ir::types::{DerivedType, NestedType, UnrestrictedType};
 
@@ -250,6 +251,11 @@ pub trait AstState<'q>: Sized {
     /// an aggregate or a window-only builtin, see [`ResolvedWindowFn`].
     type WindowFnT;
 
+    /// The catalog function an expression lowers to (`lower` of ILIKE,
+    /// `substring` of SUBSTRING): nothing in [`Raw`]; in [`Analyzed`] the
+    /// catalog entry.
+    type CatalogFnT;
+
     type ExprMeta: ExprMetaT;
 
     type VarType: Render<'q, Self> + StructuralEq<Self::EqScope>;
@@ -351,6 +357,7 @@ impl<'q> AstState<'q> for Raw {
     type IndexIdT = ();
     type FnCallT = ();
     type WindowFnT = ();
+    type CatalogFnT = ();
 
     type ExprMeta = RawExprMeta;
     type VarType = RawVar;
@@ -420,6 +427,7 @@ impl<'q> AstState<'q> for Analyzed {
     type IndexIdT = u32;
     type FnCallT = ResolvedFn;
     type WindowFnT = ResolvedWindowFn;
+    type CatalogFnT = Function;
 
     type ExprMeta = AnalyzedExprMeta;
     /// A position in an enclosing FROM clause. See [`BoundVar`].

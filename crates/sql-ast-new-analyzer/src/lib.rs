@@ -127,7 +127,7 @@ use sql_ast_new_nodes::multiset::MultisetInner;
 use sql_ast_new_nodes::scope::{Depth, EqDepths, FrameView, Scope};
 use sql_ast_new_nodes::table_expression::{AttributeView, BoundVar, From};
 use sql_ast_new_nodes::{
-    Analyzed, AnalyzedAst, AstNodeId, DqlStmt, Ident, NamedEntity, Node, Raw, RawAst,
+    Analyzed, AnalyzedAst, AstNodeId, DqlStmt, NamedEntity, Node, Raw, RawAst,
 };
 
 use frame::{GroupingKeyMark, Stage, Stmt};
@@ -221,8 +221,8 @@ impl<'q, M: Metadata> AnalyzerCtx<'q, M> {
 
     /// The catalog function `name` calls. A name picodata exposes for
     /// one of its procedures (`version`, `pico_*`) resolves to that procedure.
-    pub(crate) fn function(&self, name: &Ident) -> AstResult<Function> {
-        let fn_name = get_real_function_name(name.as_str()).unwrap_or(name.as_str());
+    pub(crate) fn function(&self, name: &str) -> AstResult<Function> {
+        let fn_name = get_real_function_name(name).unwrap_or(name);
         self.metadata
             .function(fn_name)
             .cloned()

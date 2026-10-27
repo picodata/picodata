@@ -24,8 +24,8 @@ use smol_str::{format_smolstr, SmolStr, ToSmolStr};
 use sql_ast_new_nodes::error::{ast_err, ast_invariant_err, AstErr, AstResult};
 use sql_ast_new_nodes::expr::{
     Between, BinaryOp, BinaryOperation, BooleanOp, Case, Cast, CmpOp, Exists, Expr, ExprInner,
-    FunctionCall, FunctionCallArgs, InExpr, IsExpr, IsValue, Literal, ResolvedFn, TimeFunction,
-    UnaryOp, UnaryOperation, ValuesRow,
+    FunctionCall, FunctionCallArgs, InExpr, IsExpr, IsValue, Like, Literal, ResolvedFn, Substring,
+    TimeFunction, UnaryOp, UnaryOperation, ValuesRow,
 };
 use sql_ast_new_nodes::multiset::{
     Cte, MultisetInner, MultisetStmt, OpDupElimination, Operation, OperationKind,
@@ -40,6 +40,8 @@ use sql_ast_new_nodes::{Analyzed, Ident, Node, SqlOption};
 use sql_ast_new_nodes::AbstractSyntaxTree;
 
 use sql_ir::ir::aliases::AliasGenerator;
+use sql_ir::ir::expression::{FunctionFeature, Substring as IrSubstring};
+use sql_ir::ir::function::Function;
 use sql_ir::ir::index::Index;
 use sql_ir::ir::node::expression::MutExpression;
 use sql_ir::ir::node::{
@@ -270,6 +272,29 @@ impl<'q> NodeTranslator<'q> for ExprSubQuery<'q> {
         let sq_id = ir.add_sub_query(root, None)?;
         ctx.frame_mut()?.subqueries.push(sq_id);
         Ok(ir.add_row_from_subquery(sq_id)?)
+    }
+}
+
+/// Arguments of a call whose overload Tarantool resolves by their own types.
+struct FnArgs<'q>(Vec<Expr<'q, Analyzed>>);
+
+impl<'q> NodeTranslator<'q> for FnArgs<'q> {
+    /// Translated arguments and the type each is to be cast to.
+    type ResType = (Vec<NodeId>, Vec<Option<CastType>>);
+
+    fn translate(self, ir: &mut Plan, ctx: &mut Ctx<'q>) -> AstResult<Self::ResType> {
+        let mut children = Vec::with_capacity(self.0.len());
+        let mut targets = Vec::with_capacity(self.0.len());
+        for arg in self.0 {
+            targets.push(
+                arg.data_type()
+                    .get()
+                    .filter(|ty| ty.is_scalar())
+                    .map_or(Ok(None), |ty| CastType::try_from(&ty).map(Some))?,
+            );
+            children.push(arg.translate(ir, ctx)?);
+        }
+        Ok((children, targets))
     }
 }
 
@@ -746,16 +771,17 @@ impl<'q> NodeTranslator<'q> for Expr<'q, Analyzed> {
             ExprInner::Is(is_expr) => translate_is(is_expr, ir, ctx),
             ExprInner::Between(between) => translate_between(between, ir, ctx),
             ExprInner::TimeFunction(time_fn) => translate_time_function(time_fn, ir),
+            ExprInner::Like(like) => translate_like(like, ir, ctx),
+            ExprInner::Substring(substring, function) => {
+                translate_substring(substring, function, ir, ctx)
+            }
             // Not translated yet:
-            // - Scalar FunctionCall, Trim, Like, Similar: old casts each argument to its own
-            //   type (`explicit_cast_func_args`), reuse the aggregate target loop.
+            // - Scalar FunctionCall, Trim, Similar: old casts each argument to its own
+            //   type (`explicit_cast_func_args`), translate arguments with `FnArgs`.
             //   - The own type of a cast operand is unknown (the analyzer clears it), so
             //     `func_type` would be unknown; aggregates already have this gap.
             //   - Old rejects volatile functions only in filters, DISTINCT is aggregate-only.
-            //   - LIKE without ESCAPE gets a `'\'` constant from `add_like`, its target is text.
             //   - Standalone SIMILAR: old builds LIKE (wrong semantics), reject it.
-            // - ILIKE: needs catalog `lower`, to be resolved by the analyzer.
-            // - Substring: needs catalog `substring`/`substr`, to be resolved by the analyzer.
             // - WindowFunction: separate milestone (Projection windows, Over/Window nodes).
             other => todo!("{}", other.kind_name()),
         }
@@ -882,18 +908,7 @@ fn translate_function_call<'q>(
             (vec![child], vec![None], false)
         }
         FunctionCallArgs::Exprs { distinct, exprs } => {
-            let mut children = Vec::with_capacity(exprs.len());
-            let mut targets = Vec::with_capacity(exprs.len());
-            for arg in exprs {
-                // Tarantool resolves the overload by the argument's own type.
-                targets.push(
-                    arg.data_type()
-                        .get()
-                        .filter(|ty| ty.is_scalar())
-                        .map_or(Ok(None), |ty| CastType::try_from(&ty).map(Some))?,
-                );
-                children.push(arg.translate(ir, ctx)?);
-            }
+            let (children, targets) = FnArgs(exprs).translate(ir, ctx)?;
             (children, targets, distinct)
         }
     };
@@ -1079,6 +1094,67 @@ fn translate_time_function(time_fn: TimeFunction, ir: &mut Plan) -> AstResult<No
         }
     };
     Ok(ir.nodes.push(timestamp.into()))
+}
+
+#[inline(never)]
+fn translate_like<'q>(
+    like: Like<'q, Analyzed>,
+    ir: &mut Plan,
+    ctx: &mut Ctx<'q>,
+) -> AstResult<NodeId> {
+    let (is_not, left, right, escape, ilike) = like.into_parts();
+    let args = [Some(left), Some(right), escape].into_iter().flatten();
+    let (mut children, mut targets) = FnArgs(args.map(|arg| *arg).collect()).translate(ir, ctx)?;
+    if let Some(lower) = ilike {
+        // ILIKE is LIKE over `lower` of both sides. `lower` takes and
+        // returns text, so both casts go to the operand's own type.
+        for (child, target) in children.iter_mut().zip(&targets).take(2) {
+            *child = ir.add_stable_function(&lower, vec![*child], None)?;
+            ir.cast_fn_args(*child, &[*target])?;
+        }
+    }
+    // A missing ESCAPE is a `'\'` text constant added by `add_like`.
+    targets.resize(3, Some(CastType::String));
+    let like_id = ir.add_like(children[0], children[1], children.get(2).copied())?;
+    ir.cast_fn_args(like_id, &targets)?;
+    negate(ir, is_not, like_id)
+}
+
+#[inline(never)]
+fn translate_substring<'q>(
+    substring: Substring<'q, Analyzed>,
+    function: Function,
+    ir: &mut Plan,
+    ctx: &mut Ctx<'q>,
+) -> AstResult<NodeId> {
+    let (form, args) = match substring {
+        Substring::FromFor(s, from, len) => (IrSubstring::FromFor, vec![*s, *from, *len]),
+        Substring::Regular(s, from, len) => (IrSubstring::Regular, vec![*s, *from, *len]),
+        Substring::From(s, from) => (IrSubstring::From, vec![*s, *from]),
+        Substring::For(s, len) => (IrSubstring::For, vec![*s, *len]),
+        Substring::Similar(similar) => {
+            let ExprInner::Similar(similar) = similar.into_inner() else {
+                return Err(internal_err(format_smolstr!(
+                    "expected SIMILAR in SUBSTRING"
+                )));
+            };
+            let (_, left, right, escape) = similar.into_parts();
+            let escape = escape.ok_or_else(|| {
+                internal_err(format_smolstr!("expected ESCAPE in SUBSTRING SIMILAR"))
+            })?;
+            (IrSubstring::Similar, vec![*left, *right, *escape])
+        }
+    };
+    let (mut children, mut targets) = FnArgs(args).translate(ir, ctx)?;
+    if matches!(form, IrSubstring::For) {
+        // `SUBSTRING(s FOR n)` is `substr(s, 1, n)`.
+        children.insert(1, ir.add_const(Value::Integer(1)));
+        targets.insert(1, Some(CastType::Integer));
+    }
+    let feature = Some(FunctionFeature::Substring(form));
+    let fn_id = ir.add_stable_function(&function, children, feature)?;
+    ir.cast_fn_args(fn_id, &targets)?;
+    Ok(fn_id)
 }
 
 fn negate(ir: &mut Plan, is_not: bool, id: NodeId) -> AstResult<NodeId> {
