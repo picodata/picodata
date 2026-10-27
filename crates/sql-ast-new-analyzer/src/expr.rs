@@ -665,7 +665,20 @@ fn bind_function_call<'q, M: Metadata>(
         FunctionCallArgs::Exprs { distinct, exprs } => {
             let (bound_args, arg_t_exprs) = exprs
                 .into_iter()
-                .map(|expr| expr.bind(meta))
+                .enumerate()
+                .map(|(i, expr)| {
+                    let (arg, t_expr) = expr.bind(meta)?;
+                    if i == 0 || name.as_str() != "format" {
+                        return Ok((arg, t_expr));
+                    }
+                    // Old-pipeline parity: format prints every value as its `::text`.
+                    let id = meta.type_system.inc_expr_id();
+                    let cast = Cast::from_parts(Box::new(arg), CastType::String, CastSyntax::Call);
+                    let t_expr = cast_to_type_expr(&cast, id, t_expr);
+                    let arg =
+                        Expr::from_parts(ExprInner::Cast(cast), AnalyzedExprMeta::new_with_id(id));
+                    Ok((arg, t_expr))
+                })
                 .collect::<AstResult<(Vec<_>, Vec<_>)>>()?;
 
             // Keep the old pipeline's delimiter restrictions before implicit casts.
@@ -708,6 +721,7 @@ fn bind_function_call<'q, M: Metadata>(
                 "coalesce" => AstTypeExprKind::Coalesce(arg_t_exprs),
                 "json_extract_path" => AstTypeExprKind::JsonExtractPath(arg_t_exprs),
                 "unnest" => AstTypeExprKind::Unnest(arg_t_exprs),
+                "format" => AstTypeExprKind::Format(arg_t_exprs),
                 _ => AstTypeExprKind::Function(typed_name.to_string(), arg_t_exprs),
             };
             (
@@ -1119,6 +1133,11 @@ impl<'q> Binder<'q> for Expr<'q, Raw> {
             ExprInner::Case(case) => bind_case(case, meta, curr_id),
             ExprInner::Exists(exists) => bind_exists(exists, meta, curr_id),
             ExprInner::TimeFunction(time_function) => bind_time_function(time_function, curr_id),
+            // Old-pipeline parity: a typed text value, not a coercible literal.
+            ExprInner::CurrentUser => Ok((
+                ExprInner::CurrentUser,
+                AstTypeExpr::new(curr_id, AstTypeExprKind::Reference(Type::Text)),
+            )),
         }?;
 
         let bound = Expr::from_parts(inner, AnalyzedExprMeta::new_with_id(type_expr.id()));
@@ -1209,7 +1228,7 @@ impl ExprTypeDeriver for Expr<'_, Analyzed> {
             // The subquery's expressions typed themselves during its own
             // analysis, and the node itself is boolean from the report.
             ExprInner::Exists(_) => { /* nothing to do */ }
-            ExprInner::TimeFunction(_) => { /* a leaf like a literal */ }
+            ExprInner::TimeFunction(_) | ExprInner::CurrentUser => { /* a leaf like a literal */ }
             ExprInner::Index(index) => {
                 // Only the outermost chain node carries an id; intermediate
                 // wrappers are walked manually down to the real source.

@@ -181,6 +181,7 @@ pub enum ExprInner<'q, State: AstState<'q>> {
     Case(Case<'q, State>),
     Exists(Exists<'q, State>),
     TimeFunction(TimeFunction),
+    CurrentUser,
 }
 
 impl<'q, State: AstState<'q>> ExprInner<'q, State> {
@@ -212,6 +213,7 @@ impl<'q, State: AstState<'q>> ExprInner<'q, State> {
             ExprInner::Case(_) => "Case",
             ExprInner::Exists(_) => "Exists",
             ExprInner::TimeFunction(_) => "TimeFunction",
+            ExprInner::CurrentUser => "CurrentUser",
         }
     }
 }
@@ -710,6 +712,10 @@ impl<'q> RawExpr<'q> {
 
     pub fn time_function(time_function: TimeFunction) -> Self {
         Self::new(ExprInner::TimeFunction(time_function))
+    }
+
+    pub fn current_user() -> Self {
+        Self::new(ExprInner::CurrentUser)
     }
 }
 

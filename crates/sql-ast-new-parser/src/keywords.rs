@@ -137,6 +137,7 @@ const RESERVED_WORDS_THAT_ARE_EXPRESSIONS: &[&str] = &[
     "current_date",
     "current_time",
     "current_timestamp",
+    "current_user",
     "localtime",
     "localtimestamp",
 ];
@@ -816,6 +817,13 @@ const SYNTAX_KEYWORDS: &[SyntaxKeyword] = &[
         renders: Parses::As("SELECT CURRENT_TIMESTAMP FROM t"),
         glued: "SELECT current_timestamp_utc FROM t",
         glued_reads_as: Parses::As("SELECT current_timestamp_utc FROM t"),
+    },
+    SyntaxKeyword {
+        covers: &["current_user"],
+        used: "SELECT current_user FROM t",
+        renders: Parses::As("SELECT CURRENT_USER FROM t"),
+        glued: "SELECT current_user_id FROM t",
+        glued_reads_as: Parses::As("SELECT current_user_id FROM t"),
     },
     SyntaxKeyword {
         covers: &["localtime"],

@@ -53,7 +53,8 @@ impl<'q, State: AstState<'q>> Expr<'q, State> {
             | ExprInner::Substring(..)
             | ExprInner::Case(_)
             | ExprInner::Exists(_)
-            | ExprInner::TimeFunction(_) => Precedence::Atom,
+            | ExprInner::TimeFunction(_)
+            | ExprInner::CurrentUser => Precedence::Atom,
         }
     }
 }
@@ -123,6 +124,7 @@ impl<'q, State: AstState<'q>> Render<'q, State> for ExprInner<'q, State> {
             ExprInner::Case(case) => case.render(f, scope),
             ExprInner::Exists(exists) => exists.render(f, scope),
             ExprInner::TimeFunction(time_function) => write!(f, "{time_function}"),
+            ExprInner::CurrentUser => f.write_str("CURRENT_USER"),
         }
     }
 }

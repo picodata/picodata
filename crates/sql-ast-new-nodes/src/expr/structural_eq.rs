@@ -130,6 +130,7 @@ impl<'q, State: AstState<'q>> StructuralEq<State::EqScope> for Expr<'q, State> {
                 x.is_not == y.is_not && x.subquery.eq_with(&y.subquery, scope)
             }
             (ExprInner::TimeFunction(x), ExprInner::TimeFunction(y)) => x == y,
+            (ExprInner::CurrentUser, ExprInner::CurrentUser) => true,
             _mismatched_shapes => false,
         }
     }

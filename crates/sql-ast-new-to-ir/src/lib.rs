@@ -25,7 +25,7 @@ use sql_ast_new_nodes::error::{ast_err, ast_invariant_err, AstErr, AstResult};
 use sql_ast_new_nodes::expr::{
     Between, BinaryOp, BinaryOperation, BooleanOp, Case, Cast, CmpOp, Exists, Expr, ExprInner,
     FunctionCall, FunctionCallArgs, InExpr, IsExpr, IsValue, Like, Literal, ResolvedFn, Substring,
-    TimeFunction, UnaryOp, UnaryOperation, ValuesRow,
+    TimeFunction, Trim, TrimKind, UnaryOp, UnaryOperation, ValuesRow,
 };
 use sql_ast_new_nodes::multiset::{
     Cte, MultisetInner, MultisetStmt, OpDupElimination, Operation, OperationKind,
@@ -40,13 +40,13 @@ use sql_ast_new_nodes::{Analyzed, Ident, Node, SqlOption};
 use sql_ast_new_nodes::AbstractSyntaxTree;
 
 use sql_ir::ir::aliases::AliasGenerator;
-use sql_ir::ir::expression::{FunctionFeature, Substring as IrSubstring};
+use sql_ir::ir::expression::{FunctionFeature, Substring as IrSubstring, TrimKind as IrTrimKind};
 use sql_ir::ir::function::Function;
 use sql_ir::ir::index::Index;
 use sql_ir::ir::node::expression::MutExpression;
 use sql_ir::ir::node::{
-    ArrayLiteral, BoolExpr, CountAsterisk, IndexExpr, NodeId, ReferenceAsteriskSource,
-    ReferenceTarget, ScalarFunction, TimeParameters, Timestamp,
+    ArrayLiteral, BoolExpr, CountAsterisk, CurrentUser, IndexExpr, NodeId, ReferenceAsteriskSource,
+    ReferenceTarget, ScalarFunction, TimeParameters, Timestamp, Trim as IrTrim,
 };
 use sql_ir::ir::operator::{Bool, JoinKind as IrJoinKind, Unary};
 use sql_ir::ir::subtree_cloner::SubtreeCloner;
@@ -771,17 +771,17 @@ impl<'q> NodeTranslator<'q> for Expr<'q, Analyzed> {
             ExprInner::Is(is_expr) => translate_is(is_expr, ir, ctx),
             ExprInner::Between(between) => translate_between(between, ir, ctx),
             ExprInner::TimeFunction(time_fn) => translate_time_function(time_fn, ir),
+            ExprInner::CurrentUser => Ok(ir.nodes.push(CurrentUser {}.into())),
             ExprInner::Like(like) => translate_like(like, ir, ctx),
             ExprInner::Substring(substring, function) => {
                 translate_substring(substring, function, ir, ctx)
             }
+            ExprInner::Trim(trim) => translate_trim(trim, ir, ctx),
+            // Old builds LIKE, which matches differently; IR has no SIMILAR.
+            ExprInner::Similar(_) => {
+                Err(unsupported_err(format_smolstr!("SIMILAR is not supported")))
+            }
             // Not translated yet:
-            // - Scalar FunctionCall, Trim, Similar: old casts each argument to its own
-            //   type (`explicit_cast_func_args`), translate arguments with `FnArgs`.
-            //   - The own type of a cast operand is unknown (the analyzer clears it), so
-            //     `func_type` would be unknown; aggregates already have this gap.
-            //   - Old rejects volatile functions only in filters, DISTINCT is aggregate-only.
-            //   - Standalone SIMILAR: old builds LIKE (wrong semantics), reject it.
             // - WindowFunction: separate milestone (Projection windows, Over/Window nodes).
             other => todo!("{}", other.kind_name()),
         }
@@ -898,10 +898,6 @@ fn translate_function_call<'q>(
     ctx: &mut Ctx<'q>,
 ) -> AstResult<NodeId> {
     let (_, args, resolved_fn) = call.into_parts();
-    let ResolvedFn::Aggregate(kind) = resolved_fn else {
-        todo!()
-    };
-
     let (children, targets, is_distinct) = match args {
         FunctionCallArgs::CountAsterisk => {
             let child = ir.nodes.push(CountAsterisk {}.into());
@@ -913,11 +909,25 @@ fn translate_function_call<'q>(
         }
     };
 
-    let fn_id = ir.add_aggregate_function(kind, children, is_distinct)?;
-    if let MutExpression::ScalarFunction(ScalarFunction { func_type, .. }) =
+    let fn_id = match resolved_fn {
+        ResolvedFn::Aggregate(kind) => ir.add_aggregate_function(kind, children, is_distinct)?,
+        ResolvedFn::Scalar(function) if function.is_volatile() => {
+            ir.add_volatile_function(&function, children, None)?
+        }
+        // The parser rejects DISTINCT for a scalar function.
+        ResolvedFn::Scalar(function) => ir.add_stable_function(&function, children, None)?,
+        // The analyzer accepts a table function only in FROM.
+        ResolvedFn::Table(function) => {
+            return Err(internal_err(format_smolstr!(
+                "table function {} outside FROM",
+                function.name
+            )))
+        }
+    };
+    if let MutExpression::ScalarFunction(ScalarFunction { func_type: ty, .. }) =
         ir.get_mut_expression_node(fn_id)?
     {
-        *func_type = data_type;
+        *ty = data_type;
     }
     // After the node exists: `add_aggregate_function` inspects raw arguments.
     ir.cast_fn_args(fn_id, &targets)?;
@@ -1155,6 +1165,38 @@ fn translate_substring<'q>(
     let fn_id = ir.add_stable_function(&function, children, feature)?;
     ir.cast_fn_args(fn_id, &targets)?;
     Ok(fn_id)
+}
+
+#[inline(never)]
+fn translate_trim<'q>(
+    trim: Trim<'q, Analyzed>,
+    ir: &mut Plan,
+    ctx: &mut Ctx<'q>,
+) -> AstResult<NodeId> {
+    let (kind, pattern, target) = trim.into_parts();
+    // Pattern first, the order the casts index the IR node's children in.
+    let args = pattern.into_iter().chain([target]).map(|arg| *arg);
+    let (children, targets) = FnArgs(args.collect()).translate(ir, ctx)?;
+    let (pattern, target) = match children[..] {
+        [pattern, target] => (Some(pattern), target),
+        [target] => (None, target),
+        _ => return Err(internal_err(format_smolstr!("expected TRIM target"))),
+    };
+    let kind = kind.map(|kind| match kind {
+        TrimKind::Leading => IrTrimKind::Leading,
+        TrimKind::Trailing => IrTrimKind::Trailing,
+        TrimKind::Both => IrTrimKind::Both,
+    });
+    let trim_id = ir.nodes.push(
+        IrTrim {
+            kind,
+            pattern,
+            target,
+        }
+        .into(),
+    );
+    ir.cast_fn_args(trim_id, &targets)?;
+    Ok(trim_id)
 }
 
 fn negate(ir: &mut Plan, is_not: bool, id: NodeId) -> AstResult<NodeId> {

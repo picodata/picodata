@@ -251,6 +251,7 @@ pub(super) fn parse_expr<'q>(pair: Pair<'q, Rule>, ctx: &ParseCtx) -> AstResult<
                 | Rule::CurrentTimestamp
                 | Rule::LocalTime
                 | Rule::LocalTimestamp => parse_time_function(primary),
+                Rule::CurrentUser => Ok(Expr::current_user()),
                 _ => Err(parser_err(format_smolstr!(
                     "expected expression primary, got {:?}",
                     primary.as_rule()

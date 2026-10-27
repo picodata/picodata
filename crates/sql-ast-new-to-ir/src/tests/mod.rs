@@ -1253,6 +1253,7 @@ fn cast_operand() {
         "SELECT CAST(ARRAY[1, 2][1] AS text) AS x",
         "SELECT CAST(ARRAY[1, 2] AS text) AS x",
         "SELECT CAST(m['k'] AS int) AS x FROM t7",
+        "SELECT CAST(lower(e) AS int) AS x FROM t1",
         "SELECT CAST(count(*) AS text) AS x FROM t1",
     ] {
         assert_typed_same_as_old(query);
@@ -1297,6 +1298,18 @@ fn time_functions() {
         // Precision is clamped to 6.
         "SELECT CURRENT_TIMESTAMP(9) AS x",
         "SELECT a AS a FROM t2 WHERE f < CURRENT_DATE",
+        "SELECT CURRENT_USER AS x",
+        "SELECT e = current_user AS x, count(*) AS y FROM t1 GROUP BY e = current_user",
+    ] {
+        assert_typed_same_as_old(query);
+    }
+}
+
+#[test]
+fn format_casts_values_to_text() {
+    for query in [
+        "SELECT format('%s|%s', 1, NULL) AS x",
+        "SELECT format('%L', $1, e) AS x FROM t1",
     ] {
         assert_typed_same_as_old(query);
     }
@@ -1488,6 +1501,94 @@ fn substring_for_is_substr_from_one() {
     let arena = new_arena("SELECT SUBSTRING(e FOR 3) AS x FROM t1", &catalog());
     assert!(arena.contains("name = substr,"), "{arena}");
     assert!(arena.contains("Constant [value = 1]"), "{arena}");
+}
+
+#[test]
+fn scalar_function() {
+    for query in [
+        "SELECT lower(e) AS x FROM t1",
+        "SELECT upper(e) AS x FROM t1 WHERE lower(f) = 'x'",
+        "SELECT coalesce(a, b) AS x FROM t1",
+        "SELECT coalesce(e, 'x') AS x FROM t1",
+        "SELECT abs(a) AS x FROM t1",
+        "SELECT version() AS x",
+        "SELECT lower(lower(e)) AS x FROM t1",
+    ] {
+        assert_typed_same_as_old(query);
+    }
+}
+
+/// The catalog types `abs` as `any`; the call takes its analyzed type.
+#[test]
+fn scalar_function_takes_analyzed_type() {
+    let arena = new_arena("SELECT abs(a) AS x FROM t1", &catalog());
+    assert!(arena.contains("name = abs, type = int"), "{arena}");
+}
+
+#[test]
+fn volatile_functions() {
+    for query in [
+        "SELECT pico_instance_uuid() AS x",
+        "SELECT pico_raft_leader_id() AS x",
+        "SELECT lower(pico_instance_uuid()) AS x FROM t1",
+        "SELECT count(pico_instance_uuid()) AS x FROM t1",
+        "SELECT pico_instance_uuid() AS x FROM t1 GROUP BY x",
+        "SELECT CASE pico_instance_uuid() WHEN 'x' THEN 1 ELSE 2 END AS x",
+        "SELECT CASE WHEN true THEN pico_instance_uuid() ELSE 'x' END AS x",
+        "SELECT a AS a FROM t1 WHERE (SELECT pico_instance_uuid() AS x) = 'x'",
+    ] {
+        assert_typed_same_as_old(query);
+    }
+
+    let meta = catalog();
+    let plan = analyzed("SELECT pico_instance_uuid() AS x", &[], &meta)
+        .translate()
+        .unwrap();
+    let output = plan
+        .get_relation_node(plan.get_top().unwrap())
+        .unwrap()
+        .explicit_output()
+        .unwrap();
+    assert!(plan.contains_volatile(output, true).unwrap());
+}
+
+/// Old leaves an expression's GROUP BY ordinal as a constant, even for a volatile call.
+#[test]
+fn volatile_group_by_ordinal_diverges_from_old() {
+    let meta = catalog();
+    let query = "SELECT pico_instance_uuid() AS x FROM t1 GROUP BY 1";
+    let new = new_arena(query, &meta);
+    assert_eq!(
+        new,
+        new_arena("SELECT pico_instance_uuid() AS x FROM t1 GROUP BY x", &meta)
+    );
+    assert!(group_by_section(&new).contains("ScalarFunction [name = .proc_instance_uuid"));
+    assert!(group_by_section(&old_arena(query, &meta)).contains("Constant [value = 1]"));
+}
+
+#[test]
+fn trim() {
+    for query in [
+        "SELECT TRIM(e) AS x FROM t1",
+        "SELECT TRIM(LEADING FROM e) AS x FROM t1",
+        "SELECT TRIM(TRAILING 'x' FROM e) AS x FROM t1",
+        "SELECT TRIM(BOTH f FROM e) AS x FROM t1",
+        "SELECT TRIM('x' FROM e) AS x FROM t1",
+        "SELECT a AS a FROM t1 WHERE TRIM(e) = f",
+    ] {
+        assert_typed_same_as_old(query);
+    }
+}
+
+/// Old pipeline defect: a standalone SIMILAR is built as LIKE, which matches
+/// differently. IR has no SIMILAR, so the new pipeline rejects it.
+#[test]
+fn similar_diverges_from_old() {
+    let meta = catalog();
+    let query = "SELECT a AS a FROM t1 WHERE e SIMILAR f";
+    let err = analyzed(query, &[], &meta).translate().unwrap_err();
+    assert!(err.to_string().contains("not supported"), "{err}");
+    assert!(old_arena(query, &meta).contains("expression: Like"));
 }
 
 #[test]

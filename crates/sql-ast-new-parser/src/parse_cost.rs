@@ -107,8 +107,8 @@ fn error_text_kept() {
     // pest writes "= unexpected ...; expected ..." when a rule leaks there.
     let expected = "= expected ValuesRow, Identifier, UnaryMinus, UnaryPlus, Literal, \
         Parameter, ExpressionInParentheses, Substring, CurrentDate, CurrentTime, \
-        CurrentTimestamp, LocalTime, LocalTimestamp, Trim, Case, ArrayLiteral, CastOp, \
-        Type, or NotFlag";
+        CurrentTimestamp, LocalTime, LocalTimestamp, CurrentUser, Trim, Case, ArrayLiteral, \
+        CastOp, Type, or NotFlag";
     assert!(err.to_string().contains(expected), "{err}");
 
     // The tails of substring are tried at their first word only.
