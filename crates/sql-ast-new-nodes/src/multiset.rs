@@ -37,7 +37,7 @@
 //! │   │   └── table_expression: Option<TableExpression>
 //! │   ├── Values(ValuesStmt)
 //! │   │   ├── rows: Vec<ValuesRow>
-//! │   │   └── columns  (derived `column1..columnN`, `Analyzed` only)
+//! │   │   └── columns  (derived `COLUMN_1..COLUMN_N`, `Analyzed` only)
 //! │   └── Operation(Operation)
 //! │       ├── left: MultisetStmt
 //! │       ├── op: OperationKind  (UNION | EXCEPT | INTERSECT)
@@ -704,7 +704,7 @@ pub struct ValuesStmt<'q, State: AstState<'q>> {
     // This is [`Vec<Vec<Expr>>`] and this is bad (but how bad?), some day improve it
     rows: Vec<ValuesRow<'q, State>>,
     /// The output columns the statement derives, PostgreSQL-style: the `k`-th
-    /// column is named `column{k}` (1-based) and typed with the common type of
+    /// column is named `COLUMN_{k}` (1-based) and typed with the common type of
     /// every row's `k`-th expression. Names are filled at binding. Types stay
     /// unknown until type derivation. Nothing in the [`Raw`] state.
     columns: State::ValuesColumnsT,
@@ -741,8 +741,10 @@ impl<'q> ValuesStmt<'q, Raw> {
     pub fn add_row(&mut self, row: ValuesRow<'q, Raw>) {
         self.rows.push(row)
     }
+}
 
-    pub fn into_parts(self) -> Vec<ValuesRow<'q, Raw>> {
+impl<'q, State: AstState<'q>> ValuesStmt<'q, State> {
+    pub fn into_parts(self) -> Vec<ValuesRow<'q, State>> {
         self.rows
     }
 }
@@ -772,7 +774,7 @@ impl<'q> ValuesStmt<'q, Analyzed> {
         self.columns.len()
     }
 
-    /// The `column1..columnN` names every column exposes, in order.
+    /// The `COLUMN_1..COLUMN_N` names every column exposes, in order.
     pub fn output_names(&self) -> Vec<Option<&str>> {
         self.columns
             .iter()

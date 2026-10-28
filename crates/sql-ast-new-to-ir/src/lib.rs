@@ -28,7 +28,7 @@ use sql_ast_new_nodes::expr::{
     TimeFunction, Trim, TrimKind, UnaryOp, UnaryOperation, ValuesRow,
 };
 use sql_ast_new_nodes::multiset::{
-    Cte, MultisetInner, MultisetStmt, OpDupElimination, Operation, OperationKind,
+    Cte, MultisetInner, MultisetStmt, OpDupElimination, Operation, OperationKind, ValuesStmt,
 };
 use sql_ast_new_nodes::select::{ProjectionExpr, SelectStmt};
 use sql_ast_new_nodes::table_expression::{
@@ -271,7 +271,7 @@ impl<'q> NodeTranslator<'q> for MultisetStmt<'q, Analyzed> {
         // Handle each variant of statement inner body.
         match inner {
             MultisetInner::Select(stmt) => stmt.translate(ir, ctx)?,
-            MultisetInner::Values(_values) => todo!(),
+            MultisetInner::Values(values) => values.translate(ir, ctx)?,
             MultisetInner::Operation(operation) => operation.translate(ir, ctx)?,
         };
 
@@ -383,6 +383,35 @@ impl<'q> NodeTranslator<'q> for Operation<'q, Analyzed> {
 
         ir.set_top(op_id)?;
         Ok(())
+    }
+}
+
+impl<'q> NodeTranslator<'q> for ValuesStmt<'q, Analyzed> {
+    type ResType = ();
+
+    fn translate(self, ir: &mut Plan, ctx: &mut Ctx<'q>) -> AstResult<Self::ResType> {
+        let rows = self
+            .into_parts()
+            .into_iter()
+            .map(|row| row.translate(ir, ctx))
+            .collect::<AstResult<_>>()?;
+        let values_id = ir.add_values(rows)?;
+        ctx.attach_subqueries(ir, values_id)?;
+        ir.set_top(values_id)?;
+        Ok(())
+    }
+}
+
+impl<'q> NodeTranslator<'q> for ValuesRow<'q, Analyzed> {
+    type ResType = NodeId;
+
+    fn translate(self, ir: &mut Plan, ctx: &mut Ctx<'q>) -> AstResult<Self::ResType> {
+        let list = self
+            .into_parts()
+            .into_iter()
+            .map(|expr| expr.translate(ir, ctx))
+            .collect::<AstResult<_>>()?;
+        Ok(ir.nodes.add_row(list))
     }
 }
 
@@ -813,7 +842,7 @@ impl<'q> NodeTranslator<'q> for Expr<'q, Analyzed> {
             ExprInner::SubQuery(sq) => ExprSubQuery(sq).translate(ir, ctx),
             ExprInner::Exists(exists) => translate_exists(exists, ir, ctx),
             ExprInner::In(in_expr) => translate_in(in_expr, ir, ctx),
-            ExprInner::Row(row) => translate_row(row, ir, ctx),
+            ExprInner::Row(row) => row.translate(ir, ctx),
             ExprInner::Array(array) => translate_array(array, meta.data_type, ir, ctx),
             ExprInner::Index(index) => translate_index(index, meta.data_type, ir, ctx),
             ExprInner::Parameter(param) => Ok(ir.add_param(param.0, meta.data_type)),
@@ -1013,20 +1042,6 @@ fn translate_in<'q>(
     let rhs = rhs.translate(ir, ctx)?;
     let in_id = ir.add_cond(left, Bool::In, rhs)?;
     negate(ir, is_not, in_id)
-}
-
-#[inline(never)]
-fn translate_row<'q>(
-    row: ValuesRow<'q, Analyzed>,
-    ir: &mut Plan,
-    ctx: &mut Ctx<'q>,
-) -> AstResult<NodeId> {
-    let list = row
-        .into_parts()
-        .into_iter()
-        .map(|expr| expr.translate(ir, ctx))
-        .collect::<AstResult<_>>()?;
-    Ok(ir.nodes.add_row(list))
 }
 
 #[inline(never)]

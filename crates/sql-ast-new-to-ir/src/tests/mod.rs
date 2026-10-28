@@ -1167,6 +1167,56 @@ fn scalar_subquery_mixed_types_diverges_from_old() {
     assert!(!old_arena(query, &meta).contains("Cast"));
 }
 
+// -------------------------------- VALUES --------------------------------
+
+#[test]
+fn values() {
+    for query in [
+        "VALUES (1, 'a'), (2, 'b')",
+        "VALUES (NULL), (1)",
+        // The parameter takes the type of the other row.
+        "VALUES ($1), (1)",
+        // The subquery is owned by `Values`.
+        "VALUES ((SELECT a AS a FROM t3))",
+        "WITH w(x) AS (VALUES (1)) SELECT x AS x FROM w",
+    ] {
+        assert_same_as_old(query);
+    }
+}
+
+#[test]
+fn in_values() {
+    for query in [
+        "SELECT a AS a FROM t1 WHERE a IN (VALUES (1), (2))",
+        "SELECT a AS a FROM t1 WHERE a NOT IN (VALUES (1), (2))",
+        "SELECT a AS a FROM t1 WHERE (a, b) IN (VALUES (1, 2))",
+        "SELECT (VALUES (1)) AS x",
+    ] {
+        assert_same_as_old(query);
+    }
+}
+
+/// VALUES columns keep the old names `COLUMN_1..N`, not PostgreSQL's `column1..N`.
+#[test]
+fn values_column_names() {
+    for query in [
+        "SELECT * FROM (VALUES (1, 2))",
+        "WITH w AS (VALUES (1)) SELECT * FROM w",
+        r#"SELECT "COLUMN_2" AS x FROM (VALUES (1, 2)) WHERE "COLUMN_1" = 1"#,
+    ] {
+        assert_same_as_old(query);
+    }
+}
+
+/// The analyzer casts the int row to the common type; old leaves it as is.
+#[test]
+fn values_mixed_types_diverges_from_old() {
+    let meta = catalog();
+    let query = "VALUES (1), ((SELECT c AS c FROM t1))";
+    assert!(new_arena(query, &meta).contains("Cast [to = double]"));
+    assert!(!old_arena(query, &meta).contains("Cast"));
+}
+
 // ----------------------------- Expressions ------------------------------
 
 /// The new pipeline builds the same plan as the old one and leaves no IR type
@@ -1554,6 +1604,7 @@ fn volatile_functions() {
         "SELECT pico_raft_leader_id() AS x",
         "SELECT lower(pico_instance_uuid()) AS x FROM t1",
         "SELECT count(pico_instance_uuid()) AS x FROM t1",
+        "VALUES (pico_instance_uuid())",
         "SELECT pico_instance_uuid() AS x FROM t1 GROUP BY x",
         "SELECT CASE pico_instance_uuid() WHEN 'x' THEN 1 ELSE 2 END AS x",
         "SELECT CASE WHEN true THEN pico_instance_uuid() ELSE 'x' END AS x",

@@ -1037,7 +1037,7 @@ pub enum AttributeView<'q, 'ast> {
     Expr(&'ast ProjectionExpr<'q, Analyzed>, Option<&'ast str>),
     /// A real column, with an optional visible-name override: a CTE's explicit
     /// column list renames the columns of a column-shaped body (a `VALUES`
-    /// body derives its own `column1..columnN` columns) the same way it
+    /// body derives its own `COLUMN_1..COLUMN_N` columns) the same way it
     /// renames a projection.
     Column(&'ast Column, Option<&'ast str>),
     /// A set operation column: unified type of its operands, left operand's name.

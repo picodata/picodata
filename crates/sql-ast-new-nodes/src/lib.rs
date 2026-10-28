@@ -300,7 +300,7 @@ pub trait AstState<'q>: Sized {
     ) -> bool;
 
     /// The derived output columns of a `VALUES` statement: nothing in [`Raw`],
-    /// the `column1..columnN` name/type pairs the analyzer derives in [`Analyzed`].
+    /// the `COLUMN_1..COLUMN_N` name/type pairs the analyzer derives in [`Analyzed`].
     type ValuesColumnsT: Default;
 
     /// Rendering enters a statement: [`Analyzed`] pushes the statement's frame

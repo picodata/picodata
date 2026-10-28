@@ -1440,8 +1440,8 @@ fn group_by_same_exists_subquery() {
 #[test]
 fn group_by_whole_multiset_match() {
     insta::assert_snapshot!(
-        analyzed("WITH x AS (VALUES (1)) SELECT (SELECT x.column1 ORDER BY x.column1 LIMIT 1) FROM x GROUP BY (SELECT x.column1 ORDER BY x.column1 LIMIT 1)", &[]),
-        @"WITH x AS (VALUES (1::int)) SELECT (SELECT x.column1::int ORDER BY x.column1::int ASC LIMIT 1)::int FROM x GROUP BY (SELECT x.column1::int ORDER BY x.column1::int ASC LIMIT 1)::int"
+        analyzed(r#"WITH x AS (VALUES (1)) SELECT (SELECT x."COLUMN_1" ORDER BY x."COLUMN_1" LIMIT 1) FROM x GROUP BY (SELECT x."COLUMN_1" ORDER BY x."COLUMN_1" LIMIT 1)"#, &[]),
+        @r#"WITH x AS (VALUES (1::int)) SELECT (SELECT x."COLUMN_1"::int ORDER BY x."COLUMN_1"::int ASC LIMIT 1)::int FROM x GROUP BY (SELECT x."COLUMN_1"::int ORDER BY x."COLUMN_1"::int ASC LIMIT 1)::int"#
     );
 }
 

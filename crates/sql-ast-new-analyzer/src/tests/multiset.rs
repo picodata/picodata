@@ -775,7 +775,7 @@ fn values_order_by_ordinal() {
 #[test]
 fn values_order_by_output_name() {
     insta::assert_snapshot!(
-        analyzed("VALUES (2, 'b'), (1, 'a') ORDER BY column2 DESC, column1", &[]),
+        analyzed(r#"VALUES (2, 'b'), (1, 'a') ORDER BY "COLUMN_2" DESC, "COLUMN_1""#, &[]),
         @"VALUES (2::int, 'b'::text), (1::int, 'a'::text) ORDER BY 2 DESC, 1 ASC"
     );
 }
@@ -799,7 +799,7 @@ fn values_order_by_unknown_name() {
 #[test]
 fn values_order_by_expression_is_rejected() {
     insta::assert_snapshot!(
-        analyze_error("VALUES (1) ORDER BY column1 + 1", &[]),
+        analyze_error(r#"VALUES (1) ORDER BY "COLUMN_1" + 1"#, &[]),
         @"semantic error: ORDER BY expressions over VALUES are not supported yet"
     );
 }
@@ -817,8 +817,8 @@ fn values_limit() {
 #[test]
 fn values_in_from() {
     insta::assert_snapshot!(
-        analyzed("SELECT column2, column1 FROM (VALUES (1, 'a'), (2, 'b'))", &[]),
-        @"SELECT column2::text, column1::int FROM (VALUES (1::int, 'a'::text), (2::int, 'b'::text))"
+        analyzed(r#"SELECT "COLUMN_2", "COLUMN_1" FROM (VALUES (1, 'a'), (2, 'b'))"#, &[]),
+        @r#"SELECT "COLUMN_2"::text, "COLUMN_1"::int FROM (VALUES (1::int, 'a'::text), (2::int, 'b'::text))"#
     );
 }
 
@@ -826,15 +826,15 @@ fn values_in_from() {
 fn values_in_from_asterisk() {
     insta::assert_snapshot!(
         analyzed("SELECT * FROM (VALUES (1, true))", &[]),
-        @"SELECT column1::int, column2::bool FROM (VALUES (1::int, true::bool))"
+        @r#"SELECT "COLUMN_1"::int, "COLUMN_2"::bool FROM (VALUES (1::int, true::bool))"#
     );
 }
 
 #[test]
 fn values_in_from_aliased() {
     insta::assert_snapshot!(
-        analyzed("SELECT v.column1 FROM (VALUES (1, 2)) v", &[]),
-        @"SELECT v.column1::int FROM (VALUES (1::int, 2::int)) AS v"
+        analyzed(r#"SELECT v."COLUMN_1" FROM (VALUES (1, 2)) v"#, &[]),
+        @r#"SELECT v."COLUMN_1"::int FROM (VALUES (1::int, 2::int)) AS v"#
     );
 }
 
@@ -849,8 +849,8 @@ fn values_in_from_unknown_column() {
 #[test]
 fn values_cte() {
     insta::assert_snapshot!(
-        analyzed("WITH w AS (VALUES (1), (2)) SELECT column1 FROM w", &[]),
-        @"WITH w AS (VALUES (1::int), (2::int)) SELECT w.column1::int FROM w"
+        analyzed(r#"WITH w AS (VALUES (1), (2)) SELECT "COLUMN_1" FROM w"#, &[]),
+        @r#"WITH w AS (VALUES (1::int), (2::int)) SELECT w."COLUMN_1"::int FROM w"#
     );
 }
 
@@ -887,7 +887,7 @@ fn values_union_select() {
 #[test]
 fn values_union_order_by_name() {
     insta::assert_snapshot!(
-        analyzed("VALUES (1, 2) UNION SELECT 3, 4 ORDER BY column2", &[]),
+        analyzed(r#"VALUES (1, 2) UNION SELECT 3, 4 ORDER BY "COLUMN_2""#, &[]),
         @"(VALUES (1::int, 2::int)) UNION (SELECT 3::int, 4::int) ORDER BY 2 ASC"
     );
 }

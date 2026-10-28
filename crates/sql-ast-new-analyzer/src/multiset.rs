@@ -150,7 +150,7 @@ impl<'q> Binder<'q> for MultisetStmt<'q, Raw> {
 /// column by column — the same machinery, and the same common-type rule, a set
 /// operation uses for its branches.
 ///
-/// The derived output columns are named `column1..columnN`. Their types stay
+/// The derived output columns are named `COLUMN_1..COLUMN_N`. Their types stay
 /// unknown until [`ExprTypeDeriver`] fills them after the root derivation.
 ///
 /// Rows are bound before their length is compared to the first row's, so a row
@@ -198,7 +198,7 @@ impl<'q> Binder<'q> for ValuesStmt<'q, Raw> {
         let columns = (1..=width)
             .map(|pos| {
                 Column::new(
-                    &format_smolstr!("column{pos}"),
+                    &format_smolstr!("COLUMN_{pos}"),
                     DerivedType::unknown(),
                     ColumnRole::User,
                     true,
@@ -388,7 +388,7 @@ impl<'q> Binder<'q> for Operation<'q, Raw> {
 /// groups, so a sort key that is not itself projected is not well defined.
 ///
 /// A `VALUES` body sorts by its derived output columns: steps 1 and 2 match
-/// names and ordinals against `column1..columnN`. In step 3 a column reference
+/// names and ordinals against `COLUMN_1..COLUMN_N`. In step 3 a column reference
 /// still binds normally — an outer reference of a correlated subquery resolves
 /// there, an unknown name fails like anywhere else — but any other expression
 /// would have to resolve against the VALUES columns, which are not exposed as
