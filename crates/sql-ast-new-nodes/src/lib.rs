@@ -644,6 +644,14 @@ impl SqlOption {
     pub fn add_param(&mut self, param: SqlOptionParameter) {
         self.rest.push(param);
     }
+
+    pub fn params_mut(&mut self) -> impl Iterator<Item = &mut SqlOptionParameter> {
+        std::iter::once(&mut self.first).chain(&mut self.rest)
+    }
+
+    pub fn into_params(self) -> impl Iterator<Item = SqlOptionParameter> {
+        std::iter::once(self.first).chain(self.rest)
+    }
 }
 
 impl Display for SqlOption {
@@ -680,14 +688,15 @@ impl Display for SqlOptionParameter {
 
 pub enum SqlOptionValue<T> {
     Literal(T),
-    Parameter(Parameter),
+    /// The type is unknown until analysis.
+    Parameter(Parameter, DerivedType),
 }
 
 impl<T: Display> Display for SqlOptionValue<T> {
     fn fmt(&self, f: &mut Formatter<'_>) -> Result<(), Error> {
         match self {
             SqlOptionValue::Literal(value) => write!(f, "{value}"),
-            SqlOptionValue::Parameter(parameter) => write!(f, "{parameter}"),
+            SqlOptionValue::Parameter(parameter, _) => write!(f, "{parameter}"),
         }
     }
 }

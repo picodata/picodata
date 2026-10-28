@@ -35,7 +35,7 @@ use sql_ast_new_nodes::table_expression::{
     AnalyzedCteOrTable, BoundVar, From, FromEntry, GroupBy, JoinKind, JoinedTable, OrdrByGrpByElem,
     TableExpression, TableFactor, TableFactorInner,
 };
-use sql_ast_new_nodes::{Analyzed, Ident, Node, SqlOption};
+use sql_ast_new_nodes::{Analyzed, Ident, Node, SqlOption, SqlOptionParameter, SqlOptionValue};
 
 use sql_ast_new_nodes::AbstractSyntaxTree;
 
@@ -49,6 +49,7 @@ use sql_ir::ir::node::{
     ReferenceTarget, ScalarFunction, TimeParameters, Timestamp, Trim as IrTrim,
 };
 use sql_ir::ir::operator::{Bool, JoinKind as IrJoinKind, Unary};
+use sql_ir::ir::options::{OptionKind, OptionParamValue, OptionSpec};
 use sql_ir::ir::subtree_cloner::SubtreeCloner;
 use sql_ir::ir::types::{CastType, DerivedType};
 use sql_ir::ir::value::Value;
@@ -160,6 +161,8 @@ impl<'q> AstTranslator<'q> for AnalyzedAst<'q> {
             let name = aliases.subquery_alias(&ir);
             ir.get_mut_relation_node(id)?.set_scan_name(Some(name))?;
         }
+
+        ir.set_tier()?;
         Ok(ir)
     }
 }
@@ -185,9 +188,56 @@ impl<'q> NodeTranslator<'q> for Node<'q, Analyzed> {
 impl<'q> NodeTranslator<'q> for SqlOption {
     type ResType = ();
 
-    fn translate(self, _ir: &mut Plan, _ctx: &mut Ctx<'q>) -> AstResult<Self::ResType> {
-        // TODO: enrich IR with query options.
+    fn translate(self, ir: &mut Plan, ctx: &mut Ctx<'q>) -> AstResult<Self::ResType> {
+        for param in self.into_params() {
+            let option = param.translate(ir, ctx)?;
+            ir.raw_options.push(option);
+        }
         Ok(())
+    }
+}
+
+impl<'q> NodeTranslator<'q> for SqlOptionParameter {
+    type ResType = OptionSpec<OptionParamValue>;
+
+    fn translate(self, ir: &mut Plan, _ctx: &mut Ctx<'q>) -> AstResult<Self::ResType> {
+        use SqlOptionParameter::{Forward, MotionRowMax, ReadPreference, VdbeOpcodeMax};
+        use SqlOptionValue::{Literal, Parameter};
+
+        let kind = match &self {
+            VdbeOpcodeMax(_) => OptionKind::VdbeOpcodeMax,
+            MotionRowMax(_) => OptionKind::MotionRowMax,
+            ReadPreference(_) => OptionKind::ReadPreference,
+            Forward(_) => OptionKind::Forward,
+        };
+        let val = match self {
+            VdbeOpcodeMax(Literal(n)) | MotionRowMax(Literal(n)) => {
+                let n = i64::try_from(n).map_err(|_| {
+                    ast_err(format_smolstr!("value doesn't fit into integer range: {n}"))
+                })?;
+                OptionParamValue::Value {
+                    val: Value::Integer(n),
+                }
+            }
+            ReadPreference(Literal(literal)) => OptionParamValue::Value {
+                val: literal.to_string().into(),
+            },
+            Forward(Literal(literal)) => OptionParamValue::Value {
+                val: literal.to_string().into(),
+            },
+            VdbeOpcodeMax(Parameter(param, data_type))
+            | MotionRowMax(Parameter(param, data_type))
+            | ReadPreference(Parameter(param, data_type))
+            | Forward(Parameter(param, data_type)) => {
+                let index = usize::from(param.0).checked_sub(1).ok_or_else(|| {
+                    internal_err(format_smolstr!("parameters are indexed from 1"))
+                })?;
+                // Bind counts parameters by the nodes in the arena, reachable or not.
+                ir.add_param(param.0, data_type);
+                OptionParamValue::Parameter { index }
+            }
+        };
+        Ok(OptionSpec { kind, val })
     }
 }
 

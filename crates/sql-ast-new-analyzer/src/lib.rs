@@ -127,7 +127,8 @@ use sql_ast_new_nodes::multiset::MultisetInner;
 use sql_ast_new_nodes::scope::{Depth, EqDepths, FrameView, Scope};
 use sql_ast_new_nodes::table_expression::{AttributeView, BoundVar, From};
 use sql_ast_new_nodes::{
-    Analyzed, AnalyzedAst, AstNodeId, DqlStmt, NamedEntity, Node, Raw, RawAst,
+    Analyzed, AnalyzedAst, AstNodeId, DqlStmt, NamedEntity, Node, Raw, RawAst, SqlOption,
+    SqlOptionParameter, SqlOptionValue,
 };
 
 use frame::{GroupingKeyMark, Stage, Stmt};
@@ -884,9 +885,50 @@ impl<'q> Analyzer<'q> for Node<'q, Raw> {
             Node::DqlStmt(dql_stmt) => {
                 let (stmt, option) = dql_stmt.into_parts();
                 let stmt = stmt.analyze(meta)?;
+                let option = option.map(|option| option.analyze(meta)).transpose()?;
                 Ok(Node::DqlStmt(DqlStmt::from_parts(Box::new(stmt), option)))
             }
         }
+    }
+}
+
+impl<'q> Analyzer<'q> for SqlOption {
+    type Node = SqlOption;
+
+    /// Types the parameters after the statement, as the old pipeline does:
+    /// a type known by then wins over the one the option expects.
+    fn analyze<M: Metadata>(mut self, meta: &mut AnalyzerCtx<'q, M>) -> AstResult<Self::Node> {
+        use SqlOptionParameter::{Forward, MotionRowMax, ReadPreference, VdbeOpcodeMax};
+
+        for param in self.params_mut() {
+            let (desired, parameter, data_type) = match param {
+                VdbeOpcodeMax(SqlOptionValue::Parameter(p, ty))
+                | MotionRowMax(SqlOptionValue::Parameter(p, ty)) => {
+                    (TypeSystemType::Integer, p, ty)
+                }
+                ReadPreference(SqlOptionValue::Parameter(p, ty))
+                | Forward(SqlOptionValue::Parameter(p, ty)) => (TypeSystemType::Text, p, ty),
+                _ => continue,
+            };
+            let idx = parameter
+                .0
+                .checked_sub(1)
+                .ok_or_else(|| semantic_err(format_smolstr!("$n parameters are indexed from 1")))?;
+            let t_expr = AstTypeExpr::new(
+                meta.type_system.inc_expr_id(),
+                AstTypeExprKind::Parameter(idx),
+            );
+            meta.type_system.analyzer.analyze(&t_expr, Some(desired))?;
+            *data_type = meta
+                .type_system
+                .analyzer
+                .get_parameter_types()
+                .get(usize::from(idx))
+                .copied()
+                .flatten()
+                .map_or_else(DerivedType::unknown, DerivedType::from);
+        }
+        Ok(self)
     }
 }
 

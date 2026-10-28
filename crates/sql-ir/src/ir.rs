@@ -1285,6 +1285,32 @@ impl Plan {
         Ok(())
     }
 
+    /// Set the tier of the sharded tables in `relations`; global tables are ignored.
+    ///
+    /// # Errors
+    /// - Sharded tables belong to different tiers.
+    pub fn set_tier(&mut self) -> Result<(), SbroadError> {
+        use itertools::Itertools;
+
+        let mut tiers = self
+            .relations
+            .tables
+            .iter()
+            .filter(|(_, table)| matches!(table.kind, relation::TableKind::ShardedSpace { .. }))
+            .map(|(_, table)| table.tier.as_ref());
+
+        // check that all tables from query from one vshard group. Ignore global tables.
+        if !tiers.clone().all_equal() {
+            return Err(SbroadError::Invalid(
+                Entity::Query,
+                Some("Query cannot use tables from different tiers".into()),
+            ));
+        }
+
+        self.tier = tiers.next().flatten().cloned();
+        Ok(())
+    }
+
     /// Check if the plan arena is empty.
     #[must_use]
     pub fn is_empty(&self) -> bool {

@@ -1625,3 +1625,113 @@ fn expression_unsupported() {
         assert!(err.to_string().contains("not supported"), "{query}: {err}");
     }
 }
+
+// ------------------------------- OPTION ---------------------------------
+
+/// The arena comparison misses what the plan keeps outside the tree: query
+/// options, the types of parameters (an OPTION one has no node under the top)
+/// and the tier.
+fn assert_options_same_as_old(query: &str, param_types: &[DerivedType]) {
+    let meta = catalog();
+    let new = analyzed(query, param_types, &meta).translate().unwrap();
+    let old = transform_into_plan_old(query, param_types, &meta).unwrap();
+    pretty_assertions::assert_eq!(new.raw_options, old.raw_options, "{query}");
+    pretty_assertions::assert_eq!(
+        new.collect_parameter_types(),
+        old.collect_parameter_types(),
+        "{query}"
+    );
+    pretty_assertions::assert_eq!(
+        normalized(&new.formatted_arena().unwrap()),
+        normalized(&old.formatted_arena().unwrap())
+    );
+}
+
+#[test]
+fn option() {
+    for query in [
+        "SELECT a FROM t1 OPTION (sql_vdbe_opcode_max = 5)",
+        "SELECT a FROM t1 OPTION (SQL_VDBE_OPCODE_MAX = 5, SQL_MOTION_ROW_MAX = 10)",
+        "SELECT a FROM t1 OPTION (read_preference = replica, forward = ro_to_rw)",
+        "SELECT a FROM t1 OPTION (READ_PREFERENCE = Leader, forward = OFF)",
+        "SELECT a FROM t1 OPTION (read_preference = any, forward = on)",
+        // Order is kept: duplicates are rejected later, by `check_raw_options`.
+        "SELECT a FROM t1 OPTION (sql_motion_row_max = 1, sql_motion_row_max = 2)",
+        "SELECT a FROM t1 OPTION (sql_vdbe_opcode_max = $1, read_preference = $2)",
+        "SELECT a FROM t1 OPTION (forward = $2, sql_motion_row_max = $1)",
+        // The body types the parameter first.
+        "SELECT a FROM t1 WHERE a = $1 OPTION (sql_motion_row_max = $1)",
+        "SELECT a FROM t1 WHERE c = $1 OPTION (sql_motion_row_max = $1)",
+        "SELECT a FROM t1 WHERE e = $1 OPTION (read_preference = $1)",
+    ] {
+        assert_options_same_as_old(query, &[]);
+    }
+}
+
+/// A client type wins over the one the option expects.
+#[test]
+fn option_client_typed_parameter() {
+    let text = [DerivedType::new(UnrestrictedType::String)];
+    assert_options_same_as_old("SELECT a FROM t1 OPTION (sql_vdbe_opcode_max = $1)", &text);
+    let int = [DerivedType::new(UnrestrictedType::Integer)];
+    assert_options_same_as_old("SELECT a FROM t1 OPTION (forward = $1)", &int);
+}
+
+#[test]
+fn option_out_of_range() {
+    let meta = catalog();
+    let query = "SELECT a FROM t1 OPTION (sql_vdbe_opcode_max = 9223372036854775808)";
+    assert!(analyzed(query, &[], &meta).translate().is_err());
+    assert!(transform_into_plan_old(query, &[], &meta).is_err());
+}
+
+// -------------------------------- Tier ----------------------------------
+
+/// [`catalog`] with `t8` sharded in tier `other` and a global `g`.
+fn tiered_catalog() -> MockCatalog {
+    use UnrestrictedType::Integer;
+
+    let mut catalog = catalog().on_storage(SpaceEngine::Memtx, "other");
+    catalog.add_sharded("t8", &[("a", Integer, false)], &["a"], &["a"]);
+    catalog.add_global("g", &[("a", Integer, false)], &["a"]);
+    catalog
+}
+
+#[test]
+fn tier() {
+    let meta = tiered_catalog();
+    for (query, tier) in [
+        ("SELECT a FROM t1", None),
+        ("SELECT a FROM t8", Some("other")),
+        // Global tables have no tier.
+        ("SELECT a FROM g", None),
+        ("SELECT t8.a FROM t8 JOIN g ON t8.a = g.a", Some("other")),
+        (
+            "SELECT a FROM t8 WHERE a IN (SELECT a FROM g)",
+            Some("other"),
+        ),
+    ] {
+        let new = analyzed(query, &[], &meta).translate().unwrap();
+        let old = transform_into_plan_old(query, &[], &meta).unwrap();
+        assert_eq!(new.tier.as_deref(), tier, "{query}");
+        assert_eq!(new.tier, old.tier, "{query}");
+    }
+}
+
+#[test]
+fn tables_from_different_tiers() {
+    let meta = tiered_catalog();
+    for query in [
+        "SELECT t1.a FROM t1 JOIN t8 ON t1.a = t8.a",
+        "SELECT a FROM t1 WHERE a IN (SELECT a FROM t8)",
+        "WITH c AS (SELECT a FROM t8) SELECT t1.a FROM t1 JOIN c ON t1.a = c.a",
+    ] {
+        let new = analyzed(query, &[], &meta).translate().unwrap_err();
+        let old = transform_into_plan_old(query, &[], &meta).unwrap_err();
+        assert_eq!(new.to_string(), old.to_string(), "{query}");
+        assert!(
+            new.to_string().contains("different tiers"),
+            "{query}: {new}"
+        );
+    }
+}

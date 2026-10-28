@@ -65,6 +65,7 @@ use sql_ast_new_nodes::{
     SqlOptionParameter, SqlOptionValue,
 };
 use sql_ir::errors::{Entity, SbroadError};
+use sql_ir::ir::types::DerivedType;
 
 use self::expr::parse_parameter;
 use self::multiset::parse_multiset;
@@ -289,7 +290,10 @@ fn parse_unsigned_sql_option_value(
                 ))
             })?,
         )),
-        Rule::Parameter => Ok(SqlOptionValue::Parameter(parse_parameter(value_pair, ctx)?)),
+        Rule::Parameter => Ok(SqlOptionValue::Parameter(
+            parse_parameter(value_pair, ctx)?,
+            DerivedType::unknown(),
+        )),
         _ => Err(unexpected_rule_error(
             ExpectedRules(&[Rule::Unsigned, Rule::Parameter]),
             &value_pair,
@@ -308,7 +312,10 @@ fn parse_read_preference_sql_option_value(
         Rule::Leader => Ok(SqlOptionValue::Literal(ReadPreference::Leader)),
         Rule::Replica => Ok(SqlOptionValue::Literal(ReadPreference::Replica)),
         Rule::Any => Ok(SqlOptionValue::Literal(ReadPreference::Any)),
-        Rule::Parameter => Ok(SqlOptionValue::Parameter(parse_parameter(value_pair, ctx)?)),
+        Rule::Parameter => Ok(SqlOptionValue::Parameter(
+            parse_parameter(value_pair, ctx)?,
+            DerivedType::unknown(),
+        )),
         _ => Err(unexpected_rule_error(
             ExpectedRules(&[Rule::Leader, Rule::Replica, Rule::Any, Rule::Parameter]),
             &value_pair,
@@ -327,7 +334,10 @@ fn parse_forward_sql_option_value(
         Rule::ForwardOn => Ok(SqlOptionValue::Literal(Forward::On)),
         Rule::ForwardOff => Ok(SqlOptionValue::Literal(Forward::Off)),
         Rule::ForwardROtoRW => Ok(SqlOptionValue::Literal(Forward::RoToRw)),
-        Rule::Parameter => Ok(SqlOptionValue::Parameter(parse_parameter(value_pair, ctx)?)),
+        Rule::Parameter => Ok(SqlOptionValue::Parameter(
+            parse_parameter(value_pair, ctx)?,
+            DerivedType::unknown(),
+        )),
         _ => Err(unexpected_rule_error(
             ExpectedRules(&[
                 Rule::ForwardOn,

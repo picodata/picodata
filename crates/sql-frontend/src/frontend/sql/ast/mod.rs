@@ -22,7 +22,6 @@ use crate::ir::types::{
     array_element_unsupported, CastType, DerivedType, NestedType, UnrestrictedType,
 };
 use ::core::panic;
-use itertools::Itertools;
 use pest::iterators::{Pair, Pairs};
 use smol_str::{format_smolstr, SmolStr, ToSmolStr};
 use sql_type_system::error::Error as TypeSystemError;
@@ -52,7 +51,7 @@ use crate::ir::node::{
 };
 use crate::ir::operator::JoinKind;
 use crate::ir::options::{OptionKind, OptionSpec};
-use crate::ir::relation::{Column, ColumnRole, Table, TableKind};
+use crate::ir::relation::{Column, ColumnRole, Table};
 use crate::ir::table_function::find_table_function;
 use crate::ir::transformation::redistribution::ColumnPosition;
 use crate::ir::tree::traversal::{Arena, NodeIter, PostOrder};
@@ -538,22 +537,7 @@ impl<'q> AbstractSyntaxTree<'q> {
             })?)?;
         plan.set_top(plan_top_id)?;
 
-        let mut tiers = plan
-            .relations
-            .tables
-            .iter()
-            .filter(|(_, table)| matches!(table.kind, TableKind::ShardedSpace { .. }))
-            .map(|(_, table)| table.tier.as_ref());
-
-        // check that all tables from query from one vshard group. Ignore global tables.
-        if !tiers.clone().all_equal() {
-            return Err(SbroadError::Invalid(
-                Entity::Query,
-                Some("Query cannot use tables from different tiers".into()),
-            ));
-        }
-
-        plan.tier = tiers.next().flatten().cloned();
+        plan.set_tier()?;
 
         // Some recalculations that need to be performed after all parameter types are known.
         // TODO: They are likely to be redundant and should be removed because now parameters get
