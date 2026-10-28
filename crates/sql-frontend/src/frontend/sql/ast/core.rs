@@ -41,8 +41,8 @@ use crate::frontend::sql::ir::Translation;
 use crate::ir::helpers::RepeatableState;
 use crate::ir::node::relational::Relational;
 use crate::ir::node::{
-    AuditPolicy, CallProcedure, Constant, CreateIndex, CreateProc, CreateTable, DropIndex,
-    DropProc, DropTable, Node, NodeId, RenameRoutine, SetParam, VinylOptions,
+    AuditPolicy, CallProcedure, Constant, CreateIndex, CreateProc, CreateTable, CreateView,
+    DropIndex, DropProc, DropTable, DropView, Node, NodeId, RenameRoutine, SetParam, VinylOptions,
 };
 use crate::ir::operator::{OrderByElement, OrderByEntity, OrderByType, Unary};
 use crate::ir::options::{OptionKind, OptionParamValue};
@@ -173,8 +173,12 @@ impl AstCore {
             // Save node to AST. Only leaves and the procedure body keep
             // their text: copying it for every inner node costs depth × length.
             let rule = stack_node.pair.as_rule();
+            // The body of a view stays a leaf that holds the query text: the
+            // view is stored as text and the frontend parses it again each
+            // time the view is created or inlined into a query.
+            let is_view_body = rule == Rule::ViewBody;
             let children = stack_node.pair.clone().into_inner();
-            let value = (children.is_empty() || rule == Rule::ProcBody)
+            let value = (children.is_empty() || rule == Rule::ProcBody || is_view_body)
                 .then(|| SmolStr::from(stack_node.pair.as_str()));
             let arena_node_id = self.nodes.push_node(ParseNode::new(rule, value));
 
@@ -214,6 +218,10 @@ impl AstCore {
 
             if has_tnt_params && has_pg_params {
                 return Err(SbroadError::UseOfBothParamsStyles());
+            }
+
+            if is_view_body {
+                continue;
             }
 
             for parse_child in children {
@@ -2737,6 +2745,88 @@ pub(in crate::frontend::sql) fn parse_create_proc(
     Ok(create_proc)
 }
 
+pub(in crate::frontend::sql) fn parse_create_view(
+    ast: &AstCore,
+    node: &ParseNode,
+) -> Result<CreateView, SbroadError> {
+    let mut name = None;
+    let mut columns = Vec::new();
+    let mut query = None;
+    let mut if_not_exists = DEFAULT_IF_NOT_EXISTS;
+    let mut timeout = get_default_timeout();
+    let mut wait_applied_globally = DEFAULT_WAIT_APPLIED_GLOBALLY;
+    for child_id in &node.children {
+        let child_node = ast.nodes.get_node(*child_id)?;
+        match child_node.rule {
+            Rule::Identifier => name = Some(parse_identifier(ast, *child_id)?),
+            Rule::ViewColumn => columns.push(parse_identifier(ast, *child_id)?),
+            Rule::ViewBody => {
+                query = Some(
+                    child_node
+                        .value
+                        .as_ref()
+                        .expect("view body must not be empty")
+                        .clone(),
+                );
+            }
+            Rule::IfNotExists => if_not_exists = true,
+            Rule::Timeout => timeout = get_timeout(ast, *child_id)?,
+            Rule::WaitAppliedGlobally => wait_applied_globally = true,
+            Rule::WaitAppliedLocally => wait_applied_globally = false,
+            _ => unreachable!("Unexpected node: {child_node:?}"),
+        }
+    }
+    let name = name.expect("view name expected as a child");
+    let query = query.expect("view body expected as a child");
+
+    let mut seen: HashSet<&SmolStr> = HashSet::with_capacity(columns.len());
+    for column in &columns {
+        if !seen.insert(column) {
+            return Err(SbroadError::DuplicatedValue(format_smolstr!(
+                "column {} specified more than once",
+                to_user(column)
+            )));
+        }
+    }
+
+    Ok(CreateView {
+        name,
+        columns,
+        query,
+        if_not_exists,
+        wait_applied_globally,
+        timeout,
+    })
+}
+
+pub(in crate::frontend::sql) fn parse_drop_view(
+    ast: &AstCore,
+    node: &ParseNode,
+) -> Result<DropView, SbroadError> {
+    let mut name = None;
+    let mut timeout = get_default_timeout();
+    let mut if_exists = DEFAULT_IF_EXISTS;
+    let mut wait_applied_globally = DEFAULT_WAIT_APPLIED_GLOBALLY;
+    for child_id in &node.children {
+        let child_node = ast.nodes.get_node(*child_id)?;
+        match child_node.rule {
+            Rule::Identifier => name = Some(parse_identifier(ast, *child_id)?),
+            Rule::Timeout => timeout = get_timeout(ast, *child_id)?,
+            Rule::IfExists => if_exists = true,
+            Rule::WaitAppliedGlobally => wait_applied_globally = true,
+            Rule::WaitAppliedLocally => wait_applied_globally = false,
+            _ => unreachable!("Unexpected node: {child_node:?}"),
+        }
+    }
+    let name = name.expect("view name expected as a child");
+    Ok(DropView {
+        name,
+        if_exists,
+        wait_applied_globally,
+        timeout,
+    })
+}
+
 pub(in crate::frontend::sql) fn parse_alter_system<M: Metadata>(
     ast: &AstCore,
     node: &ParseNode,
@@ -4137,10 +4227,18 @@ where
 
             Ok(())
         }
-        Err(e) if matches!(e.kind(), SbroadErrorInner::NotFound(..)) => Err(SbroadError::NotFound(
-            Entity::Table,
-            format_smolstr!("with name {}", to_user(scan_name)),
-        )),
+        Err(e) if matches!(e.kind(), SbroadErrorInner::NotFound(..)) => {
+            // A view is inlined as a subquery named after the view.
+            if let Some(view_plan) = metadata.view_plan(scan_name.as_str())? {
+                let scan_id = plan.import_plan_as_sub_query(&view_plan, &scan_name)?;
+                map.add(node_id, scan_id);
+                return Ok(());
+            }
+            Err(SbroadError::NotFound(
+                Entity::Table,
+                format_smolstr!("with name {}", to_user(scan_name)),
+            ))
+        }
         Err(e) => Err(e),
     }
 }

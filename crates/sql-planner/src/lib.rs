@@ -24,6 +24,43 @@ pub use sql_frontend::frontend;
 pub use sql_ir::{collection, crit, debug, error, fatal, info, system, verbose, warn};
 pub use sql_ir::{errors, ir, log, utils};
 
+/// Records the schema versions of the tables and indexes of the plan, so
+/// that a cache can see when the plan goes stale. The versions of system
+/// tables are not recorded: the check of a plan skips them, and a change
+/// of the system catalog says nothing about the plan.
+pub fn record_schema_versions<R>(plan: &mut Plan, router: &R) -> Result<(), SbroadError>
+where
+    R: Router,
+{
+    if !router.provides_versions() {
+        return Ok(());
+    }
+
+    let mut table_version_map =
+        VersionMap::with_capacity_and_hasher(plan.relations.tables.len(), RepeatableState);
+    let mut index_version_map = HashMap::<[u32; 2], u64, RepeatableState>::with_capacity_and_hasher(
+        plan.index_version_map.iter().len(),
+        RepeatableState,
+    );
+
+    for table in plan.relations.tables.values() {
+        if table.is_system() {
+            continue;
+        }
+        let version = router.get_table_version_by_id(table.id)?;
+        table_version_map.insert(table.id, version);
+    }
+
+    for index_pk in plan.index_version_map.keys() {
+        let version = router.get_index_version_by_pk(index_pk[0], index_pk[1])?;
+        index_version_map.insert(*index_pk, version);
+    }
+
+    plan.table_version_map = Rc::new(table_version_map);
+    plan.index_version_map = Rc::new(index_version_map);
+    Ok(())
+}
+
 /// A parsed parameterized query. It still has parameter placeholders instead of actual parameter values.
 #[derive(Debug)]
 pub struct PreparedStatement {
@@ -76,29 +113,7 @@ impl PreparedStatement {
 
             let mut plan = frontend::sql::transform_into_plan(query_text, param_types, &*metadata)?;
 
-            if router.provides_versions() {
-                let mut table_version_map = VersionMap::with_capacity_and_hasher(
-                    plan.relations.tables.len(),
-                    RepeatableState,
-                );
-                let mut index_version_map = HashMap::with_capacity_and_hasher(
-                    plan.index_version_map.iter().len(),
-                    RepeatableState,
-                );
-
-                for table in plan.relations.tables.values() {
-                    let version = router.get_table_version_by_id(table.id)?;
-                    table_version_map.insert(table.id, version);
-                }
-
-                for index_pk in plan.index_version_map.keys() {
-                    let version = router.get_index_version_by_pk(index_pk[0], index_pk[1])?;
-                    index_version_map.insert(*index_pk, version);
-                }
-
-                plan.table_version_map = Rc::new(table_version_map);
-                plan.index_version_map = Rc::new(index_version_map);
-            }
+            record_schema_versions(&mut plan, router)?;
 
             plan.optimize_statement()?;
             plan

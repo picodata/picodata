@@ -70,17 +70,44 @@ def test_raft_propose_dml_into_catalog(instance: Instance):
     instance.eval("pico._catalog_cache_check()")
 
 
+def test_raft_propose_dml_into_views(instance: Instance):
+    # The same for `_pico_view`. A deletion gets the key from the old row.
+    skip_unless_debug_build(instance)
+    instance.sql("CREATE VIEW v AS SELECT 1 AS a")
+    id = instance.eval("return box.space._pico_view.index._pico_view_name:get('v').id")
+    index = instance.eval(
+        """
+        local msgpack = require('msgpack')
+        return pico.raft_propose({
+            kind = 'dml',
+            op_kind = 'delete',
+            table = box.space._pico_view.id,
+            key = msgpack.encode({...}),
+            initiator = 1,
+        })
+        """,
+        id,
+    )
+    instance.raft_wait_index(index)
+    instance.eval("pico._catalog_cache_check()")
+    with pytest.raises(TarantoolError, match='table with name "v" not found'):
+        instance.sql("SELECT a FROM v")
+
+
 def test_table_found_after_restart(cluster: Cluster):
     i1, i2 = cluster.deploy(instance_count=2)
     i1.sql("CREATE TABLE t (id INT PRIMARY KEY) DISTRIBUTED BY (id)")
     i1.sql("ALTER TABLE t ADD COLUMN v INT")
     i1.sql("INSERT INTO t VALUES " + ", ".join(f"({x}, {x})" for x in range(8)))
+    i1.sql("CREATE VIEW view_of_t AS SELECT id FROM t")
 
     i1.restart()
     i1.wait_online()
     # The router on i1 sends the table version from its cache, the storage on
     # i2 checks it against its own: a mismatch would fail the query.
     assert len(i1.sql("SELECT * FROM t")) == 8
+    assert len(i1.sql("SELECT * FROM view_of_t")) == 8
+    check_cache(i1)
 
 
 def test_new_replica_finds_tables(cluster: Cluster):
@@ -99,12 +126,15 @@ def test_cache_after_catchup_by_snapshot(cluster: Cluster):
     # i3 is a replica, so DDL doesn't wait for it while it's offline.
     i1, i2, i3 = cluster.deploy(instance_count=3, init_replication_factor=3)
     i1.sql("CREATE TABLE a (id INT PRIMARY KEY) DISTRIBUTED GLOBALLY")
+    i1.sql("CREATE VIEW view_a AS SELECT id FROM a")
     i3.raft_wait_index(i1.call(".proc_get_index"))
     i3.terminate()
 
+    i1.sql("DROP VIEW view_a")
     i1.sql("DROP TABLE a")
     i1.sql("CREATE TABLE b (id INT PRIMARY KEY, v INT) DISTRIBUTED GLOBALLY")
     i1.sql("CREATE INDEX b_v ON b (v)")
+    i1.sql("CREATE VIEW view_b AS SELECT id FROM b")
     index = i1.call(".proc_get_index")
     for i in [i1, i2]:
         i.raft_wait_index(index)
@@ -116,6 +146,9 @@ def test_cache_after_catchup_by_snapshot(cluster: Cluster):
     with pytest.raises(TarantoolError, match='table with name "a" not found'):
         i3.sql("SELECT * FROM a")
     assert i3.sql("SELECT * FROM b") == []
+    with pytest.raises(TarantoolError, match='table with name "view_a" not found'):
+        i3.sql("SELECT * FROM view_a")
+    assert i3.sql("SELECT * FROM view_b") == []
     check_cache(i3)
 
 

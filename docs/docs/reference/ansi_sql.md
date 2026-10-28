@@ -717,9 +717,9 @@ td.td3 ul {
             <td>Первичный ключ обязателен: таблицу без PRIMARY KEY создать нельзя</td>
         </tr>
         <tr>
-            <td class="center"><span class="absent">F031-02</span></td>
+            <td class="center"><span class="full">F031-02</span></td>
             <td>Инструкция CREATE VIEW</td>
-            <td class="td3 center"></td>
+            <td class="td3 center">[CREATE VIEW](sql/create_view.md)</td>
             <td></td>
         </tr>
         <tr>
@@ -741,10 +741,10 @@ td.td3 ul {
             <td>Предложение RESTRICT не поддерживается</td>
         </tr>
         <tr>
-            <td class="center"><span class="absent">F031-16</span></td>
+            <td class="center"><span class="partly">F031-16</span></td>
             <td>Инструкция DROP VIEW: предложение RESTRICT</td>
-            <td class="td3 center"></td>
-            <td></td>
+            <td class="td3 center">[DROP VIEW](sql/drop_view.md)</td>
+            <td>Предложение RESTRICT не поддерживается</td>
         </tr>
         <tr>
             <td class="center"><span class="partly">F031-19</span></td>
@@ -970,9 +970,9 @@ td.td3 ul {
             <td>Самостоятельная команда CREATE TABLE поддерживается (F031-01); создание таблиц внутри CREATE SCHEMA не поддерживается</td>
         </tr>
         <tr>
-            <td class="center"><span class="absent">F311-03</span></td>
+            <td class="center"><span class="full">F311-03</span></td>
             <td>CREATE VIEW</td>
-            <td class="td3 center"></td>
+            <td class="td3 center">[CREATE VIEW](sql/create_view.md)</td>
             <td></td>
         </tr>
         <tr>

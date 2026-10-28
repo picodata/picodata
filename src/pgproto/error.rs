@@ -28,7 +28,8 @@ impl PgErrorCode {
             PgErrorCode::DuplicatePreparedStatement => "42P05",
             // "42999" is not a standard postgres error code and isn't present
             // at https://www.postgresql.org/docs/current/errcodes-appendix.html
-            // This would be sent only if `pico_stmt_invalidation` option was provided.
+            // This would be sent only if `pico_stmt_invalidation` option was provided,
+            // or if a view of the prepared statement changed.
             PgErrorCode::InvalidatedPreparedStatement => "42999",
             PgErrorCode::FeatureNotSupported => "0A000",
             PgErrorCode::InternalError => "XX000",

@@ -232,6 +232,7 @@ pub fn system_table_definitions() -> Vec<(TableDef, Vec<IndexDef>)> {
     use crate::catalog::pico_bucket::PicoBucket;
     use crate::catalog::pico_resharding_state::PicoReshardingState;
     use crate::catalog::pico_table::PicoTable;
+    use crate::catalog::pico_view::PicoView;
     use crate::catalog::revoked_jwt::RevokedJwt;
     use crate::catalog::user_audit_policy::PicoUserAuditPolicy;
     use crate::storage::*;
@@ -258,6 +259,7 @@ pub fn system_table_definitions() -> Vec<(TableDef, Vec<IndexDef>)> {
         PicoBucket,
         PicoReshardingState,
         RevokedJwt,
+        PicoView,
     );
 
     // TODO: there's also "_raft_log" & "_raft_state" spaces, but we don't treat
@@ -1107,6 +1109,16 @@ impl UserDef {
             .map(|def| def.map(|def| def.name))
             .collect::<traft::Result<_>>()?;
 
+        let mut views = vec![];
+        if storage.pico_view.is_created()? {
+            for view in storage.pico_view.iter()? {
+                let view = view?;
+                if view.owner == self.id {
+                    views.push(view.name);
+                }
+            }
+        }
+
         let mut users = vec![];
         let mut roles = vec![];
         for user in storage.users.by_owner_id(self.id)? {
@@ -1121,13 +1133,21 @@ impl UserDef {
             }
         }
 
-        if tables.is_empty() && routines.is_empty() && roles.is_empty() && users.is_empty() {
+        if tables.is_empty()
+            && views.is_empty()
+            && routines.is_empty()
+            && roles.is_empty()
+            && users.is_empty()
+        {
             return Ok(());
         }
 
         let mut err = "user cannot be dropped because some objects depend on it\n".to_string();
         if !tables.is_empty() {
             err.push_str(&format!("owner of tables {}\n", tables.join(", ")));
+        }
+        if !views.is_empty() {
+            err.push_str(&format!("owner of views {}\n", views.join(", ")));
         }
         if !routines.is_empty() {
             err.push_str(&format!("owner of procedures {}\n", routines.join(", ")));
@@ -2085,18 +2105,18 @@ pub struct CreateIndexParams {
 }
 
 impl CreateIndexParams {
-    pub fn index_exists(&self) -> bool {
+    /// The id of the index with this name in the local `_index`, if there
+    /// is one.
+    pub fn local_index_id(&self) -> Option<IndexId> {
         let sys_index = Space::from(SystemSpace::Index);
         let name_idx = sys_index
             .index_cached("name")
             .expect("_index should have an index by table_id and name");
-        let Some(space) = Space::find(&self.space_name) else {
-            return false;
-        };
+        let space = Space::find(&self.space_name)?;
         let idx = name_idx
             .get(&(&space.id(), &self.name))
-            .expect("reading from _index shouldn't fail");
-        idx.is_some()
+            .expect("reading from _index shouldn't fail")?;
+        Some(idx.get(1).expect("index id should be present"))
     }
 
     pub fn table(&self, storage: &Catalog) -> traft::Result<TableDef> {
@@ -2156,7 +2176,12 @@ impl CreateIndexParams {
     pub fn into_ddl(&self, storage: &Catalog) -> Result<Ddl, Error> {
         let table = self.table(storage)?;
         let by_fields = self.parts(storage)?;
-        let index_id = self.next_index_id()?;
+        // The index exists only for a system table that the catalog upgrade
+        // creates, see `ddl_create_index_on_master`: it keeps its id.
+        let index_id = match self.local_index_id() {
+            Some(id) => id,
+            None => self.next_index_id()?,
+        };
         let ddl = Ddl::CreateIndex {
             space_id: table.id,
             index_id,

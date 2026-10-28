@@ -53,6 +53,7 @@ use tarantool::{
         SchemaObjectType as TntSchemaObjectType,
     },
     error::BoxError,
+    ffi::tarantool::BOX_ID_NIL,
     index::IndexId,
     session::{self, UserId},
     space::{Space, SystemSpace},
@@ -363,6 +364,44 @@ fn access_check_ddl(storage: &Catalog, ddl: &op::Ddl, as_user: UserId) -> traft:
             PrivType::Create,
             as_user,
         ),
+        // A view has no space, but it lives in the namespace of the tables,
+        // so the privileges for tables apply: `CREATE TABLE` creates a view,
+        // and the owner or `DROP TABLE` drops it. A privilege cannot be
+        // granted on a view, and the id of a view may be the id of a table,
+        // so the checks take no object id.
+        op::Ddl::CreateView { name, owner, .. } => {
+            assert_eq!(
+                *owner, as_user,
+                "when creating objects creator is the owner"
+            );
+
+            box_access_check_ddl_as_user(
+                name,
+                BOX_ID_NIL,
+                *owner,
+                TntSchemaObjectType::Space,
+                PrivType::Create,
+                as_user,
+            )
+        }
+        op::Ddl::DropView { id, .. } => {
+            let Some(view) = storage.pico_view.by_id(*id)? else {
+                return Err(BoxError::new(
+                    TarantoolErrorCode::NoSuchSpace,
+                    format!("no such view #{id}"),
+                )
+                .into());
+            };
+
+            box_access_check_ddl_as_user(
+                &view.name,
+                BOX_ID_NIL,
+                view.owner,
+                TntSchemaObjectType::Space,
+                PrivType::Drop,
+                as_user,
+            )
+        }
         op::Ddl::DropProcedure { id, .. } => {
             let node = traft::node::global().expect("node must be already initialized");
             let Some(routine) = node.storage.routines.by_id(*id)? else {

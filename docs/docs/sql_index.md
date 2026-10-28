@@ -74,6 +74,7 @@ article.md-typeset.md-typeset ul {
 * [CREATE ROLE](reference/sql/create_role.md)
 * [CREATE TABLE](reference/sql/create_table.md)
 * [CREATE USER](reference/sql/create_user.md)
+* [CREATE VIEW](reference/sql/create_view.md)
 * [CROSS JOIN](reference/sql/join.md#cross_join)
 * [CTE](reference/sql/with.md)
 * [CURRENT_DATE](reference/sql/current_date.md)
@@ -99,6 +100,7 @@ article.md-typeset.md-typeset ul {
 * [DROP ROLE](reference/sql/drop_role.md)
 * [DROP TABLE](reference/sql/drop_table.md)
 * [DROP USER](reference/sql/drop_user.md)
+* [DROP VIEW](reference/sql/drop_view.md)
 
 <b>E</b>
 

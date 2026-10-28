@@ -459,6 +459,11 @@ SQL-команды выделены в таблице цветом, в зави�
             <td>_не применимо_</td>
         </tr>
         <tr>
+            <td><span class="ddl"><a class=cmd href="../../reference/sql/create_view/"/>CREATE VIEW</span></td>
+            <td>CREATE TABLE и READ TABLE на таблицы запроса</td>
+            <td>_не применимо_</td>
+        </tr>
+        <tr>
             <td><span class="ddl"><a class=cmd href="../../reference/sql/drop_index/"/>DROP INDEX</span></td>
             <td><ul>
                 <li>Своя таблица + свой индекс: не требуется</li>
@@ -481,6 +486,11 @@ SQL-команды выделены в таблице цветом, в зави�
         </tr>
         <tr>
             <td><span class="ddl"><a class=cmd href="../../reference/sql/drop_table/"/>DROP TABLE</span></td>
+            <td>не требуется</td>
+            <td>DROP TABLE</td>
+        </tr>
+        <tr>
+            <td><span class="ddl"><a class=cmd href="../../reference/sql/drop_view/"/>DROP VIEW</span></td>
             <td>не требуется</td>
             <td>DROP TABLE</td>
         </tr>
@@ -896,6 +906,13 @@ GRANT CREATE ON TABLE sklad TO alice;
 ```sql
 REVOKE CREATE ON TABLE sklad FROM alice;
 ```
+
+Привилегии на [представление](../reference/sql/create_view.md) выдать
+нельзя. Запрос к представлению читает его таблицы с привилегиями
+пользователя, который выполняет запрос, а не владельца представления.
+Поэтому представление не ограничивает доступ к таблицам: чтобы прочитать
+представление, нужна привилегия `READ` на все таблицы, которые оно
+читает.
 
 [системных таблиц]: ../architecture/system_tables.md
 

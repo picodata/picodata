@@ -20,7 +20,7 @@ LINKS_REFERENCE_RE = r"(?m)^\[(.+?)\]:(?: *\n? *)(\S+?)$"
 #
 # [label]
 # [text][label]
-LINKS_LABEL_RE = r"(?s)(?:\[(.+?)\])+"
+LINKS_LABEL_RE = r"(?s)(?:\[([^\]]+?)\])+"
 
 # See also:
 #

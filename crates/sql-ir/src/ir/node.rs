@@ -1283,6 +1283,39 @@ impl From<DropTable> for NodeAligned {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct CreateView {
+    pub name: SmolStr,
+    /// Explicit names of the view columns. Empty when the view uses the
+    /// column names of its query.
+    pub columns: Vec<SmolStr>,
+    /// The text of the query that defines the view.
+    pub query: SmolStr,
+    pub if_not_exists: bool,
+    pub wait_applied_globally: bool,
+    pub timeout: Timeout,
+}
+
+impl From<CreateView> for NodeAligned {
+    fn from(value: CreateView) -> Self {
+        Self::Node136(Node136::CreateView(value))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct DropView {
+    pub name: SmolStr,
+    pub if_exists: bool,
+    pub wait_applied_globally: bool,
+    pub timeout: Timeout,
+}
+
+impl From<DropView> for NodeAligned {
+    fn from(value: DropView) -> Self {
+        Self::Node64(Node64::DropView(value))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Backup {
     pub wait_applied_globally: bool,
     pub timeout: Timeout,
@@ -2109,6 +2142,7 @@ pub enum Node64 {
     DropUser(DropUser),
     CreateRole(CreateRole),
     DropTable(DropTable),
+    DropView(DropView),
     DropIndex(DropIndex),
     SetParam(SetParam),
     SetTransaction(SetTransaction),
@@ -2136,6 +2170,7 @@ impl Node64 {
             Node64::DropIndex(drop_index) => NodeOwned::Ddl(DdlOwned::DropIndex(drop_index)),
             Node64::DropRole(drop_role) => NodeOwned::Acl(AclOwned::DropRole(drop_role)),
             Node64::DropTable(drop_table) => NodeOwned::Ddl(DdlOwned::DropTable(drop_table)),
+            Node64::DropView(drop_view) => NodeOwned::Ddl(DdlOwned::DropView(drop_view)),
             Node64::TruncateTable(truncate_table) => {
                 NodeOwned::Ddl(DdlOwned::TruncateTable(truncate_table))
             }
@@ -2233,6 +2268,7 @@ pub enum Node136 {
     AlterSystemCluster(AlterSystemCluster),
     AlterTable(AlterTable),
     CreateProc(CreateProc),
+    CreateView(CreateView),
     RenameRoutine(RenameRoutine),
     Motion(Motion),
     GrantPrivilege(GrantPrivilege),
@@ -2253,6 +2289,7 @@ impl Node136 {
             }
             Node136::AlterTable(alter_table) => NodeOwned::Ddl(DdlOwned::AlterTable(alter_table)),
             Node136::CreateProc(create_proc) => NodeOwned::Ddl(DdlOwned::CreateProc(create_proc)),
+            Node136::CreateView(create_view) => NodeOwned::Ddl(DdlOwned::CreateView(create_view)),
             Node136::GrantPrivilege(grant_privelege) => {
                 NodeOwned::Acl(AclOwned::GrantPrivilege(grant_privelege))
             }

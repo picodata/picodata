@@ -8,6 +8,7 @@ use crate::backoff::SimpleBackoffManager;
 use crate::cas::Predicate;
 use crate::catalog::governor_queue;
 use crate::catalog::pico_bucket::DEFAULT_BUCKET_ID_COLUMN_NAME;
+use crate::catalog::pico_view::PicoView;
 use crate::config::{AlterSystemParameters, DYNAMIC_CONFIG};
 use crate::metrics;
 use crate::plugin::{InheritOpts, PluginIdentifier, TopologyUpdateOpKind};
@@ -20,10 +21,10 @@ use crate::schema::{
 };
 use crate::sql::concurrency::{plan_owner_key, runtime_owner_key, with_sql_runtime_limit};
 use crate::sql::explain::explain_query;
-use crate::sql::router::RouterRuntime;
+use crate::sql::router::{RouterMetadata, RouterRuntime};
 use crate::sql::storage::{FullDeleteInfo, StorageRuntime};
 use crate::storage::Catalog;
-use crate::storage::{get_backup_dir_name, DbConfig, SystemTable};
+use crate::storage::{get_backup_dir_name, DbConfig, SystemTable, SYSTEM_TABLES_ID_RANGE};
 use crate::sync::wait_for_index_globally;
 use crate::traft::error::{self, Error};
 use crate::traft::node::Node as TraftNode;
@@ -65,6 +66,7 @@ use sql::executor::protocol::SchemaInfo;
 use sql::executor::result::ConsumerResult;
 use sql::executor::ExecutingQuery;
 use sql::executor::{Port, PortType};
+use sql::explain::utils::format_query;
 use sql::ir::acl::{AlterOption, AuditPolicyOption, GrantRevokeType, Privilege as SqlPrivilege};
 use sql::ir::ddl::{AlterSystemType, ParamDef};
 use sql::ir::node::acl::AclOwned;
@@ -79,10 +81,10 @@ use sql::ir::node::plugin::{
 use sql::ir::node::relational::Relational;
 use sql::ir::node::{
     AlterColumn, AlterSystemCluster, AlterTableOp, AlterUser, ArenaType, AuditPolicy,
-    CallProcedure, Constant, CreateIndex, CreateProc, CreateRole, CreateTable, CreateUser, Delete,
-    DropIndex, DropProc, DropRole, DropTable, DropUser, GrantPrivilege, Insert, Node as IrNode,
-    Node136, Node64, Node96, NodeOwned, RenameIndex, RenameRoutine, RevokePrivilege, ScanRelation,
-    SetParam, Update,
+    CallProcedure, Constant, CreateIndex, CreateProc, CreateRole, CreateTable, CreateUser,
+    CreateView, Delete, DropIndex, DropProc, DropRole, DropTable, DropUser, DropView,
+    GrantPrivilege, Insert, Node as IrNode, Node136, Node64, Node96, NodeOwned, RenameIndex,
+    RenameRoutine, RevokePrivilege, ScanRelation, SetParam, Update,
 };
 use sql::ir::node::{AlterSystemLocal, VinylOptions};
 use sql::ir::node::{NodeId, TruncateTable};
@@ -1834,12 +1836,21 @@ fn ddl_ir_node_to_op_or_result(
             };
             params.validate()?;
 
-            if schema::check_space_exists(name) {
+            // An instance that joined before the catalog upgrade has the
+            // space of the system table from its bootstrap, while the
+            // catalog has no such table: the upgrade must create it.
+            let is_new_system_table = governor_op_id.is_some()
+                && SYSTEM_TABLES_ID_RANGE.contains(&id)
+                && storage.pico_table.by_name(name)?.is_none();
+            if !is_new_system_table && schema::check_space_exists(name) {
                 if *if_not_exists {
                     return Ok(Break(ConsumerResult { row_count: 0 }));
                 } else {
                     return Err(error::AlreadyExists::Table(params.name.to_smolstr()).into());
                 }
+            }
+            if storage.pico_view.by_name(name)?.is_some() {
+                return Err(error::AlreadyExists::View(name.clone()).into());
             }
 
             params.validate_tier(&catalog_cache)?;
@@ -1855,6 +1866,11 @@ fn ddl_ir_node_to_op_or_result(
             name, if_exists, ..
         }) => {
             let Some(table_def) = storage.pico_table.by_name(name)? else {
+                if storage.pico_view.by_name(name)?.is_some() {
+                    return Err(Error::Other(
+                        format!("{name} is a view, use DROP VIEW to drop it").into(),
+                    ));
+                }
                 if *if_exists {
                     return Ok(Break(ConsumerResult { row_count: 0 }));
                 } else {
@@ -1877,6 +1893,90 @@ fn ddl_ir_node_to_op_or_result(
             };
             let ddl = OpDdl::TruncateTable {
                 id: table_def.id,
+                initiator: current_user,
+            };
+            Ok(Continue(Op::DdlPrepare {
+                schema_version,
+                ddl,
+                governor_op_id,
+            }))
+        }
+        DdlOwned::CreateView(CreateView {
+            name,
+            columns,
+            query,
+            if_not_exists,
+            ..
+        }) => {
+            // Not the local `_space`: an instance which joined before the
+            // catalog upgrade has the table, and those upgraded in place would
+            // panic applying the view.
+            let catalog_cache = node.catalog_cache.get();
+            let view_table = catalog_cache.table(PicoView::TABLE_ID);
+            if !view_table.is_some_and(|table| table.operable) {
+                return Err(Error::Other(
+                    "views are not available until the system catalog is upgraded".into(),
+                ));
+            }
+            drop(catalog_cache);
+
+            if storage.pico_view.by_name(name)?.is_some() {
+                if *if_not_exists {
+                    return Ok(Break(ConsumerResult { row_count: 0 }));
+                }
+                return Err(error::AlreadyExists::View(name.clone()).into());
+            }
+            if schema::check_space_exists(name) {
+                return Err(error::AlreadyExists::Table(name.clone()).into());
+            }
+
+            // The query is stored formatted on one line, as EXPLAIN (RAW)
+            // shows queries. Text that the formatter would change stays as
+            // it is.
+            let query = SmolStr::from(format_query(query, &[] as &[String], false));
+
+            // The query is planned here only to check it: the plan is built
+            // again from the text each time the view is used. As in
+            // PostgreSQL, the user must be able to read the tables of the
+            // view to create it.
+            let metadata = RouterMetadata::new();
+            let plan = sql::frontend::sql::build_view_plan(name, &query, columns, &metadata)?;
+            // The plan of a view is inlined into queries unoptimized, but
+            // the optimizer checks the query too, e.g. that the columns are
+            // in GROUP BY. A view that fails these checks fails every query.
+            plan.clone().optimize()?;
+            with_su(current_user, || check_table_privileges(&plan))??;
+
+            let ddl = OpDdl::CreateView {
+                id: storage.pico_view.next_id()?,
+                name: name.clone(),
+                columns: columns.clone(),
+                query,
+                owner: current_user,
+            };
+            Ok(Continue(Op::DdlPrepare {
+                schema_version,
+                ddl,
+                governor_op_id,
+            }))
+        }
+        DdlOwned::DropView(DropView {
+            name, if_exists, ..
+        }) => {
+            let Some(view) = storage.pico_view.by_name(name)? else {
+                if storage.pico_table.by_name(name)?.is_some() {
+                    return Err(Error::Other(
+                        format!("{name} is a table, use DROP TABLE to drop it").into(),
+                    ));
+                }
+                if *if_exists {
+                    return Ok(Break(ConsumerResult { row_count: 0 }));
+                }
+                return Err(error::DoesNotExist::View(name.clone()).into());
+            };
+
+            let ddl = OpDdl::DropView {
+                id: view.id,
                 initiator: current_user,
             };
             Ok(Continue(Op::DdlPrepare {
@@ -2057,7 +2157,12 @@ fn ddl_ir_node_to_op_or_result(
             };
             params.validate(storage)?;
 
-            if params.index_exists() || storage.indexes.by_name(&params.name)?.is_some() {
+            // See `is_new_system_table` in CREATE TABLE: the index of the
+            // bootstrap is not in the catalog.
+            let is_system_table = governor_op_id.is_some()
+                && SYSTEM_TABLES_ID_RANGE.contains(&params.table(storage)?.id);
+            let exists_locally = !is_system_table && params.local_index_id().is_some();
+            if exists_locally || storage.indexes.by_name(&params.name)?.is_some() {
                 if *if_not_exists {
                     return Ok(Break(ConsumerResult { row_count: 0 }));
                 } else {
@@ -2130,6 +2235,17 @@ fn ddl_ir_node_to_op_or_result(
         }
         DdlOwned::AlterTable(alter_table) => {
             let Some(table) = &storage.pico_table.by_name(&alter_table.name)? else {
+                // Same error as for the other statements that take a table.
+                if storage.pico_view.by_name(&alter_table.name)?.is_some() {
+                    return Err(SbroadError::Invalid(
+                        Entity::Table,
+                        Some(format_smolstr!(
+                            "{} is a view, not a table",
+                            sql::utils::to_user(&alter_table.name)
+                        )),
+                    )
+                    .into());
+                }
                 return Err(error::DoesNotExist::Table(alter_table.name.clone()).into());
             };
 
@@ -2206,6 +2322,9 @@ fn ddl_ir_node_to_op_or_result(
                 AlterTableOp::RenameTable { new_table_name } => {
                     if storage.pico_table.by_name(new_table_name)?.is_some() {
                         return Err(error::AlreadyExists::Table(new_table_name.clone()).into());
+                    };
+                    if storage.pico_view.by_name(new_table_name)?.is_some() {
+                        return Err(error::AlreadyExists::View(new_table_name.clone()).into());
                     };
 
                     Ok(Continue(Op::DdlPrepare {
@@ -2494,6 +2613,62 @@ fn check_ddl_applied(
             }
 
             Ok(true)
+        }
+        OpDdl::CreateView { id, name, .. } => {
+            let Some(view_def) = storage.pico_view.by_id(*id)? else {
+                tlog!(
+                    Warning,
+                    "View `{name}` with id {id} has already been dropped"
+                );
+                return error(
+                    "View does not exist: either operation was aborted \
+                    or view was dropped afterwards.",
+                );
+            };
+
+            if view_def.schema_version != schema_version {
+                tlog!(
+                    Warning,
+                    "View `{name}` has changed, schema version: {}",
+                    view_def.schema_version
+                );
+                return error(
+                    "Can't find out the result of the operation, \
+                    but view was changed afterwards.",
+                );
+            }
+
+            if !view_def.operable {
+                debug_assert_eq!(pending_schema_version, Some(schema_version));
+                return Ok(false);
+            }
+
+            Ok(true)
+        }
+        OpDdl::DropView { id, .. } => {
+            let Some(view_def) = storage.pico_view.by_id(*id)? else {
+                return Ok(true);
+            };
+
+            if view_def.schema_version > schema_version {
+                tlog!(
+                    Warning,
+                    "View with id `{id}` has changed, schema version: {}",
+                    view_def.schema_version
+                );
+                return error(
+                    "Can't find out the result of the operation, \
+                    but view was changed afterwards.",
+                );
+            }
+
+            if view_def.operable {
+                tlog!(Warning, "View with id `{id}`: deletion was aborted.");
+                return error("Operation was aborted.");
+            }
+
+            debug_assert_eq!(pending_schema_version, Some(schema_version));
+            Ok(false)
         }
         OpDdl::DropProcedure { id, .. } => {
             let Some(routine_def) = storage.routines.by_id(*id)? else {

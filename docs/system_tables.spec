@@ -61,6 +61,23 @@
 * `_pico_routine_name` (unique), parts: `[name]`
 * `_pico_routine_owner_id` (non-unique), parts: `[owner]`
 
+### _pico_view
+
+Поля:
+
+* `id`: (_unsigned_)
+* `name`: (_string_)
+* `columns`: (_text[]_)
+* `query`: (_string_)
+* `operable`: (_boolean_)
+* `schema_version`: (_unsigned_)
+* `owner`: (_unsigned_)
+
+Индексы:
+
+* `_pico_view_pkey` (unique), parts: `[id]`
+* `_pico_view_name` (unique), parts: `[name]`
+
 ### _pico_property
 
 Поля:

@@ -3,6 +3,7 @@ use crate::catalog::governor_queue::GovernorQueue;
 use crate::catalog::pico_bucket::PicoBucket;
 use crate::catalog::pico_resharding_state::PicoReshardingState;
 use crate::catalog::pico_table::PicoTable;
+use crate::catalog::pico_view::PicoView;
 use crate::catalog::revoked_jwt::RevokedJwt;
 use crate::catalog::user_audit_policy::PicoUserAuditPolicy;
 use crate::catalog_cache::CatalogCache;
@@ -164,6 +165,7 @@ pub fn storage_is_initialized() -> bool {
 /// 533 - _pico_bucket
 /// 534 - _pico_resharding_state
 /// 535 - _pico_revoked_jwt
+/// 536 - _pico_view
 ////////////////////////////////////////////////////////////////////////////////
 pub const SYSTEM_TABLES_ID_RANGE: RangeInclusive<u32> = 512..=SPACE_ID_INTERNAL_MAX;
 
@@ -208,6 +210,7 @@ pub struct Catalog {
     pub pico_bucket: PicoBucket,
     pub pico_resharding_state: PicoReshardingState,
     pub revoked_jwt: RevokedJwt,
+    pub pico_view: PicoView,
 }
 
 /// Id of system table `_bucket`. Note that we don't add in to `Clusterwide`
@@ -251,6 +254,7 @@ impl Catalog {
             users_audit_policies: PicoUserAuditPolicy::new(),
             pico_bucket: PicoBucket::new(),
             pico_resharding_state: PicoReshardingState::new(),
+            pico_view: PicoView::new(),
             snapshot_cache: Default::default(),
             login_attempts: Default::default(),
             revoked_jwt: RevokedJwt::new(),
@@ -283,6 +287,7 @@ impl Catalog {
             users_audit_policies,
             pico_bucket,
             pico_resharding_state,
+            pico_view,
             snapshot_cache,
             login_attempts,
             revoked_jwt,
@@ -313,6 +318,7 @@ impl Catalog {
         pico_bucket.create()?;
         pico_resharding_state.create()?;
         revoked_jwt.create()?;
+        pico_view.create()?;
 
         Ok(())
     }
@@ -340,6 +346,7 @@ impl Catalog {
             PicoBucket::TABLE_ID => Some(PicoBucket::TABLE_NAME),
             PicoReshardingState::TABLE_ID => Some(PicoReshardingState::TABLE_NAME),
             RevokedJwt::TABLE_ID => Some(RevokedJwt::TABLE_NAME),
+            PicoView::TABLE_ID => Some(PicoView::TABLE_NAME),
             _ => None,
         }
     }

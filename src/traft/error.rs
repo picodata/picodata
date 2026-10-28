@@ -43,6 +43,8 @@ pub enum AlreadyExists {
     Index(SmolStr),
     #[error("procedure {0} already exists")]
     Procedure(SmolStr),
+    #[error("view {0} already exists")]
+    View(SmolStr),
     #[error("user {0} already exists")]
     User(SmolStr),
     #[error("role {0} already exists")]
@@ -59,6 +61,8 @@ pub enum DoesNotExist {
     Index(SmolStr),
     #[error("procedure {0} does not exist")]
     Procedure(SmolStr),
+    #[error("view {0} does not exist")]
+    View(SmolStr),
     #[error("user {0} does not exist")]
     User(SmolStr),
     #[error("role {0} does not exist")]

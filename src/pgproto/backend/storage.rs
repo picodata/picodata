@@ -1,11 +1,11 @@
 use super::{
-    describe::{Describe, PortalDescribe, QueryType, StatementDescribe},
+    describe::{Describe, MetadataColumn, PortalDescribe, QueryType, StatementDescribe},
     port_rows::{PinnedPort, RowSource},
     result::{ExecuteResult, Rows},
 };
 use crate::audit;
 use crate::config::observer::AtomicObserver;
-use crate::sql::router::{get_table_version, RouterRuntime};
+use crate::sql::router::{plan_schema_is_current, plan_views_are_current, RouterRuntime};
 use crate::sql::{dispatch_bound_statement, ResultMetadata};
 use crate::{
     pgproto::{
@@ -20,6 +20,7 @@ use pgwire::api::results::FieldInfo;
 use postgres_types::{Oid, Type as PgType};
 use prometheus::IntCounter;
 use smol_str::{format_smolstr, SmolStr};
+use sql::errors::SbroadError;
 use sql::ir::types::{DerivedType, NestedType, UnrestrictedType as SbroadType};
 use sql_protocol::iterators::ExplainIter;
 use std::{
@@ -144,6 +145,12 @@ impl<S> PgStorage<S> {
         })
     }
 
+    /// Put a value in place of the one with the same name, named or not,
+    /// and return the replaced value.
+    fn replace(&mut self, name: Key, value: S) -> Option<S> {
+        self.update(|map| map.insert(name, value))
+    }
+
     #[inline(always)]
     fn get(&self, name: &str) -> Option<&S> {
         self.map.get(name)
@@ -210,6 +217,14 @@ impl ClientStorage {
             self.close_portals_of(&replaced);
         }
         Ok(())
+    }
+
+    /// Put a statement in place of the stored one with the same name. The
+    /// portals of the replaced statement stay open: the client did not
+    /// replace the statement, and each portal holds the statement it was
+    /// bound from, so a suspended portal can still return its rows.
+    pub fn replace_statement(&mut self, name: Key, statement: Statement) {
+        self.statements.replace(name, statement);
     }
 
     pub fn put_portal(&mut self, name: Key, portal: Portal) -> PgResult<()> {
@@ -280,6 +295,10 @@ pub struct StatementInner {
     name: Key,
     statement: sql::PreparedStatement,
     describe: StatementDescribe,
+    /// The text of the query and the parameter types that the client gave,
+    /// to prepare the statement again, see [`Statement::views_are_current`].
+    sql: String,
+    specified_param_oids: Vec<u32>,
 }
 
 impl Drop for StatementInner {
@@ -302,6 +321,7 @@ impl Statement {
         name: Key,
         statement: sql::PreparedStatement,
         specified_param_oids: Vec<u32>,
+        sql: String,
     ) -> PgResult<Self> {
         // generate pgproto metadata
         let inferred_types = statement.collect_parameter_types();
@@ -313,6 +333,8 @@ impl Statement {
             name,
             statement,
             describe,
+            sql,
+            specified_param_oids,
         };
 
         PGPROTO_STATEMENTS_OPENED_TOTAL.inc();
@@ -341,27 +363,67 @@ impl Statement {
         Rc::ptr_eq(&self.0, &other.0)
     }
 
+    /// The name of the statement, as the client knows it.
+    #[inline(always)]
+    pub fn name(&self) -> &str {
+        &self.0.name
+    }
+
+    /// The text of the query, as the client sent it.
+    #[inline(always)]
+    pub fn sql(&self) -> &str {
+        &self.0.sql
+    }
+
+    /// The parameter types that the client gave for the query.
+    #[inline(always)]
+    pub fn specified_param_oids(&self) -> &[u32] {
+        &self.0.specified_param_oids
+    }
+
+    /// The parameter types and the columns that the client knows the
+    /// statement by. Preparing the statement again must not change them:
+    /// the client keeps the description it got for the old plan.
+    pub fn same_description(&self, other: &Statement) -> bool {
+        fn column(c: &MetadataColumn) -> (&str, &PgType) {
+            (&c.name, &c.ty)
+        }
+        let (this, other) = (&self.0.describe, &other.0.describe);
+        this.param_oids == other.param_oids
+            && this.describe.metadata.iter().map(column).eq(other
+                .describe
+                .metadata
+                .iter()
+                .map(column))
+    }
+
     pub fn ensure_valid(&self) -> PgResult<()> {
         let stmt_plan = self.prepared_statement().as_plan();
-        for table in stmt_plan.relations.tables.values() {
-            let actual_version = get_table_version(&table.name)?;
-            let cached_version = stmt_plan
-                .table_version_map
-                .get(&table.id)
-                .expect("table version must be present in Plan");
-
-            if actual_version > *cached_version {
-                return Err(PgError::WithExplicitCode(PedanticError::new(
-                    PgErrorCode::InvalidatedPreparedStatement,
-                    std::io::Error::other(format!(
-                        "prepared statement {} has been invalidated",
-                        self.0.name
-                    )),
-                )));
-            }
+        // The same check as for the plan cache of the router: the views of
+        // the statement can change while their tables stay the same.
+        if !plan_schema_is_current(stmt_plan)? {
+            return Err(self.invalidated());
         }
 
         Ok(())
+    }
+
+    /// The part of [`Self::ensure_valid`] that no session can go without:
+    /// the statement holds the queries of its views, and nothing else finds
+    /// that a view has a new query. Unlike [`Self::ensure_valid`], the
+    /// caller decides what to do with a stale statement.
+    pub fn views_are_current(&self) -> Result<bool, SbroadError> {
+        plan_views_are_current(self.prepared_statement().as_plan())
+    }
+
+    pub fn invalidated(&self) -> PgError {
+        PgError::WithExplicitCode(PedanticError::new(
+            PgErrorCode::InvalidatedPreparedStatement,
+            std::io::Error::other(format!(
+                "prepared statement {} has been invalidated",
+                self.0.name
+            )),
+        ))
     }
 }
 
@@ -576,6 +638,14 @@ impl PortalInner {
         // An empty query has nothing to execute: do not dispatch it.
         if let QueryType::Empty = self.describe.query_type() {
             return Ok(PortalState::ResultReady(ExecuteResult::Empty));
+        }
+
+        // A view of the statement can change between Bind and Execute. The
+        // storages check only the versions of the tables, so a new query of
+        // a view over the same tables would pass, and the portal would read
+        // the old one.
+        if !self.statement.views_are_current()? {
+            return Err(self.statement.invalidated());
         }
 
         if let QueryType::Dml = self.describe.query_type() {

@@ -271,8 +271,8 @@ grant       ::= 'GRANT' (
                 ('WAIT' 'APPLIED' ('GLOBALLY' | 'LOCALLY'))?
                 ('OPTION' '(' ('TIMEOUT' '=' double)')')?
 ddl         ::= (alter_index | alter_plugin | alter_procedure | alter_system | alter_table
-                | create_index | create_plugin | create_procedure | create_table
-                | drop_index | drop_plugin | drop_procedure | drop_table | truncate_table | backup)
+                | create_index | create_plugin | create_procedure | create_table | create_view
+                | drop_index | drop_plugin | drop_procedure | drop_table | drop_view | truncate_table | backup)
 alter_system ::= 'ALTER' 'SYSTEM'
                 (
                     (
@@ -412,6 +412,13 @@ drop_index     ::= 'DROP' 'INDEX' ('IF' 'EXISTS')? index
                    ('WAIT' 'APPLIED' ('GLOBALLY' | 'LOCALLY'))?
                    ('OPTION' '(' ('TIMEOUT' '=' double)')')?
 drop_procedure ::= 'DROP' 'PROCEDURE' ('IF' 'EXISTS')? procedure ('('  (',' unrestricted_type)* ')')?
+                   ('WAIT' 'APPLIED' ('GLOBALLY' | 'LOCALLY'))?
+                   ('OPTION' '(' ('TIMEOUT' '=' double)')')?
+create_view    ::= 'CREATE' 'VIEW' ('IF' 'NOT' 'EXISTS')? view ('(' column (',' column)* ')')?
+                   'AS' (select | values)
+                   ('WAIT' 'APPLIED' ('GLOBALLY' | 'LOCALLY'))?
+                   ('OPTION' '(' ('TIMEOUT' '=' double)')')?
+drop_view      ::= 'DROP' 'VIEW' ('IF' 'EXISTS')? view
                    ('WAIT' 'APPLIED' ('GLOBALLY' | 'LOCALLY'))?
                    ('OPTION' '(' ('TIMEOUT' '=' double)')')?
 drop_table     ::= 'DROP' 'TABLE' ('IF' 'EXISTS')? table

@@ -1,7 +1,7 @@
 use super::{
     AlterSystemCluster, AlterSystemLocal, AlterTable, Backup, CreateIndex, CreateProc, CreateTable,
-    DropIndex, DropProc, DropTable, NodeAligned, RenameIndex, RenameRoutine, SetParam,
-    SetTransaction, TruncateTable,
+    CreateView, DropIndex, DropProc, DropTable, DropView, NodeAligned, RenameIndex, RenameRoutine,
+    SetParam, SetTransaction, TruncateTable,
 };
 use crate::ir::Node32;
 use serde::Serialize;
@@ -11,6 +11,8 @@ use serde::Serialize;
 pub enum DdlOwned {
     CreateTable(CreateTable),
     DropTable(DropTable),
+    CreateView(CreateView),
+    DropView(DropView),
     AlterTable(AlterTable),
     TruncateTable(TruncateTable),
     CreateProc(CreateProc),
@@ -34,6 +36,8 @@ impl DdlOwned {
         match self {
             DdlOwned::CreateTable(CreateTable { ref timeout, .. })
             | DdlOwned::DropTable(DropTable { ref timeout, .. })
+            | DdlOwned::CreateView(CreateView { ref timeout, .. })
+            | DdlOwned::DropView(DropView { ref timeout, .. })
             | DdlOwned::TruncateTable(TruncateTable { ref timeout, .. })
             | DdlOwned::Backup(Backup { ref timeout, .. })
             | DdlOwned::AlterTable(AlterTable { ref timeout, .. })
@@ -61,6 +65,7 @@ impl DdlOwned {
     pub fn is_drop_operation(&self) -> bool {
         match self {
             DdlOwned::CreateTable(_)
+            | DdlOwned::CreateView(_)
             | DdlOwned::AlterTable(_)
             | DdlOwned::TruncateTable(_)
             | DdlOwned::CreateProc(_)
@@ -75,6 +80,7 @@ impl DdlOwned {
             | DdlOwned::SetTransaction(_) => false,
 
             DdlOwned::DropTable(_)
+            | DdlOwned::DropView(_)
             | DdlOwned::DropProc(_)
             | DdlOwned::DropIndex(_)
             | DdlOwned::DropSchema => true,
@@ -88,6 +94,14 @@ impl DdlOwned {
                 ..
             })
             | DdlOwned::DropTable(DropTable {
+                wait_applied_globally,
+                ..
+            })
+            | DdlOwned::CreateView(CreateView {
+                wait_applied_globally,
+                ..
+            })
+            | DdlOwned::DropView(DropView {
                 wait_applied_globally,
                 ..
             })
@@ -150,6 +164,8 @@ impl From<DdlOwned> for NodeAligned {
             DdlOwned::DropIndex(drop_index) => drop_index.into(),
             DdlOwned::DropProc(drop_proc) => drop_proc.into(),
             DdlOwned::DropTable(drop_table) => drop_table.into(),
+            DdlOwned::CreateView(create_view) => create_view.into(),
+            DdlOwned::DropView(drop_view) => drop_view.into(),
             DdlOwned::AlterTable(alter_table) => alter_table.into(),
             DdlOwned::TruncateTable(truncate_table) => truncate_table.into(),
             DdlOwned::DropSchema => Self::Node32(Node32::DropSchema),
@@ -169,6 +185,8 @@ impl From<DdlOwned> for NodeAligned {
 pub enum MutDdl<'a> {
     CreateTable(&'a mut CreateTable),
     DropTable(&'a mut DropTable),
+    CreateView(&'a mut CreateView),
+    DropView(&'a mut DropView),
     TruncateTable(&'a mut TruncateTable),
     AlterTable(&'a mut AlterTable),
     CreateProc(&'a mut CreateProc),
@@ -192,6 +210,8 @@ impl MutDdl<'_> {
         match self {
             MutDdl::CreateTable(n) => Some(&mut n.timeout),
             MutDdl::DropTable(n) => Some(&mut n.timeout),
+            MutDdl::CreateView(n) => Some(&mut n.timeout),
+            MutDdl::DropView(n) => Some(&mut n.timeout),
             MutDdl::TruncateTable(n) => Some(&mut n.timeout),
             MutDdl::AlterTable(n) => Some(&mut n.timeout),
             MutDdl::CreateProc(n) => Some(&mut n.timeout),
@@ -214,6 +234,8 @@ impl MutDdl<'_> {
 pub enum Ddl<'a> {
     CreateTable(&'a CreateTable),
     DropTable(&'a DropTable),
+    CreateView(&'a CreateView),
+    DropView(&'a DropView),
     TruncateTable(&'a TruncateTable),
     AlterTable(&'a AlterTable),
     CreateProc(&'a CreateProc),
@@ -243,6 +265,8 @@ impl Ddl<'_> {
             Ddl::DropSchema => DdlOwned::DropSchema,
             Ddl::DropProc(drop_proc) => DdlOwned::DropProc((*drop_proc).clone()),
             Ddl::DropTable(drop_table) => DdlOwned::DropTable((*drop_table).clone()),
+            Ddl::CreateView(create_view) => DdlOwned::CreateView((*create_view).clone()),
+            Ddl::DropView(drop_view) => DdlOwned::DropView((*drop_view).clone()),
             Ddl::TruncateTable(truncate_table) => {
                 DdlOwned::TruncateTable((*truncate_table).clone())
             }

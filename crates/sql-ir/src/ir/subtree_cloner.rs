@@ -27,8 +27,11 @@ use crate::ir::Plan;
 ///
 /// - Children and output are remapped generically for every relational node in
 ///   [`Self::clone_relational`];
-/// - Subqueries are shared, not copied. The `subqueries` lists of relational
-///   nodes and `SubQueryReference::rel_id` keep pointing at the original nodes;
+/// - Subqueries are shared, not copied, when the subtree is cloned within its
+///   plan. The `subqueries` lists of relational nodes and
+///   `SubQueryReference::rel_id` keep pointing at the original nodes. When the
+///   subtree is imported into another plan (`copy_subqueries`), the subqueries
+///   are copied and these links are remapped as well;
 /// - Everything else must be remapped by hand. Any other field holding a
 ///   `NodeId` (`filter`, `gr_exprs`, `windows`, `group_by`, ...) needs its own arm
 ///   in the `match` of [`Self::clone_relational`].
@@ -39,6 +42,8 @@ use crate::ir::Plan;
 pub struct SubtreeCloner {
     old_new_map: AHashMap<NodeId, NodeId>,
     nodes_with_backward_references: Vec<NodeId>,
+    /// Copy the subqueries of the subtree instead of sharing them.
+    copy_subqueries: bool,
 }
 
 impl SubtreeCloner {
@@ -46,6 +51,7 @@ impl SubtreeCloner {
         SubtreeCloner {
             old_new_map: AHashMap::with_capacity(capacity),
             nodes_with_backward_references: Vec::new(),
+            copy_subqueries: false,
         }
     }
 
@@ -79,17 +85,22 @@ impl SubtreeCloner {
     }
 
     #[allow(clippy::too_many_lines)]
-    fn clone_relational(&mut self, plan: &mut Plan, id: NodeId) -> Result<RelOwned, SbroadError> {
+    fn clone_relational(&mut self, plan: &Plan, id: NodeId) -> Result<RelOwned, SbroadError> {
         let old_relational = plan.get_relation_node(id)?;
         let mut copied: RelOwned = old_relational.get_rel_owned();
 
         // Children lists (and explicit outputs, where present) must be copied.
-        // We don't need to copy subqueries because we reuse them
+        // Subqueries are reused unless the subtree is imported into another plan.
         let mut children = old_relational.children();
         for child in &mut children {
             *child = self.get_new_id(*child)?;
         }
         copied.set_children(children);
+        if self.copy_subqueries {
+            for sq_id in copied.mut_subqueries() {
+                *sq_id = self.get_new_id(*sq_id)?;
+            }
+        }
         if let Some(old_output) = old_relational.explicit_output() {
             let new_output_id = self.get_new_id(old_output)?;
             *copied
@@ -330,6 +341,55 @@ impl SubtreeCloner {
         Ok(())
     }
 
+    /// Builds the copy of the node `id` of `plan` with its links remapped to
+    /// the copies made so far. References to nodes that are not copied are
+    /// collected into `invalid_refs`.
+    fn clone_node(
+        &mut self,
+        plan: &Plan,
+        id: NodeId,
+        invalid_refs: &mut Vec<NodeId>,
+        map_reference: &mut impl FnMut(&mut Reference) -> Result<(), SbroadError>,
+    ) -> Result<NodeAligned, SbroadError> {
+        let node = plan.get_node(id)?;
+        let new_node: NodeAligned = match node {
+            Node::Relational(_) => self.clone_relational(plan, id)?.into(),
+            Node::Expression(expr) => {
+                let mut node = self.clone_expression(&expr)?;
+                match &mut node {
+                    ExprOwned::Reference(reference) => {
+                        match &mut reference.target {
+                            ReferenceTarget::Leaf => {}
+                            ReferenceTarget::Single(node_id) => {
+                                match self.old_new_map.get(node_id) {
+                                    Some(node) => {
+                                        *node_id = *node;
+                                    }
+                                    None => invalid_refs.push(*node_id),
+                                }
+                            }
+                        }
+                        map_reference(reference)?;
+                    }
+                    ExprOwned::SubQueryReference(sq_reference) if self.copy_subqueries => {
+                        sq_reference.rel_id = self.get_new_id(sq_reference.rel_id)?;
+                    }
+                    _ => {}
+                }
+                node.into()
+            }
+            _ => {
+                return Err(SbroadError::Invalid(
+                    Entity::Node,
+                    Some(format_smolstr!(
+                        "clone: expected relational or expression on id: {id}"
+                    )),
+                ))
+            }
+        };
+        Ok(new_node)
+    }
+
     fn clone(
         &mut self,
         plan: &mut Plan,
@@ -356,36 +416,7 @@ impl SubtreeCloner {
                 continue;
             }
 
-            let node = plan.get_node(id)?;
-            let new_node: NodeAligned = match node {
-                Node::Relational(_) => self.clone_relational(plan, id)?.into(),
-                Node::Expression(expr) => {
-                    let mut node = self.clone_expression(&expr)?;
-                    if let ExprOwned::Reference(reference) = &mut node {
-                        match &mut reference.target {
-                            ReferenceTarget::Leaf => {}
-                            ReferenceTarget::Single(node_id) => {
-                                match self.old_new_map.get(node_id) {
-                                    Some(node) => {
-                                        *node_id = *node;
-                                    }
-                                    None => invalid_refs.push(*node_id),
-                                }
-                            }
-                        }
-                        map_reference(reference)?;
-                    }
-                    node.into()
-                }
-                _ => {
-                    return Err(SbroadError::Invalid(
-                        Entity::Node,
-                        Some(format_smolstr!(
-                            "clone: expected relational or expression on id: {id}"
-                        )),
-                    ))
-                }
-            };
+            let new_node = self.clone_node(plan, id, &mut invalid_refs, &mut map_reference)?;
             let new_id = plan.nodes.push(new_node);
             self.old_new_map.insert(id, new_id);
         }
@@ -458,6 +489,60 @@ impl SubtreeCloner {
     ) -> Result<NodeId, SbroadError> {
         let mut helper = Self::new(EXPR_CAPACITY);
         helper.clone(plan, top_id, map_reference)
+    }
+
+    /// Copies the subtree with the top `top_id` of the plan `src` into the
+    /// arena of the plan `dst`. Returns the id of the copied top and the ids
+    /// of all the copied nodes.
+    ///
+    /// Unlike [`Self::clone_subtree`], the subqueries of the subtree are
+    /// copied too: nothing of `src` can be shared with `dst`. The subtree
+    /// must be self-contained (every reference points into the subtree) and
+    /// must not contain motions. The relations the subtree scans are not
+    /// copied, the caller merges `src.relations` into `dst.relations`.
+    ///
+    /// # Errors
+    /// - A reference points outside of the subtree.
+    /// - The subtree contains a motion.
+    pub fn import_subtree(
+        src: &Plan,
+        dst: &mut Plan,
+        top_id: NodeId,
+    ) -> Result<(NodeId, Vec<NodeId>), SbroadError> {
+        let mut helper = Self::new(EXPR_CAPACITY);
+        helper.copy_subqueries = true;
+
+        let nodes: Vec<NodeId> = PostOrder::new(&src.nodes, |x| src.parameter_iter(x), top_id)
+            .map(|(id, _)| id)
+            .collect();
+        let mut invalid_refs = Vec::new();
+        let mut map_reference = |_: &mut Reference| Ok(());
+        for id in nodes {
+            if helper.old_new_map.contains_key(&id) {
+                continue;
+            }
+            let new_node = helper.clone_node(src, id, &mut invalid_refs, &mut map_reference)?;
+            let new_id = dst.nodes.push(new_node);
+            helper.old_new_map.insert(id, new_id);
+        }
+
+        if let Some(id) = invalid_refs.first() {
+            return Err(SbroadError::Invalid(
+                Entity::Plan,
+                Some(format_smolstr!(
+                    "import: reference to node {id} outside of the subtree"
+                )),
+            ));
+        }
+        if !helper.nodes_with_backward_references.is_empty() {
+            return Err(SbroadError::Invalid(
+                Entity::Plan,
+                Some("import: the subtree must not contain motions".into()),
+            ));
+        }
+
+        let new_top_id = helper.get_new_id(top_id)?;
+        Ok((new_top_id, helper.old_new_map.into_values().collect()))
     }
 }
 

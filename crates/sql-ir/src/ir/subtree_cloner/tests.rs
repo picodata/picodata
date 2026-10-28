@@ -124,3 +124,48 @@ fn subtree_external_links() {
     // Should point to the same node as in the original plan
     assert_eq!(*ref_node, scan);
 }
+
+#[test]
+fn import_subtree_copies_into_another_plan() {
+    // The source plan owns a small DAG; the copy lands in the arena of the
+    // destination plan with every link remapped and the source untouched.
+    let mut src = Plan::new();
+    let const_id = src.add_const(Value::Integer(1));
+    let foo_id = src.nodes.add_alias("foo", const_id).unwrap();
+    let bar_id = src.nodes.add_alias("bar", const_id).unwrap();
+    let row_id = src.nodes.add_row(vec![foo_id, bar_id]);
+    let src_len = src.nodes.len();
+
+    let mut dst = Plan::new();
+    let dst_const_id = dst.add_const(Value::Integer(2));
+    let (new_row_id, new_ids) = SubtreeCloner::import_subtree(&src, &mut dst, row_id).unwrap();
+
+    assert_eq!(src.nodes.len(), src_len);
+    let Expression::Row(Row { list }) = dst.get_expression_node(new_row_id).unwrap() else {
+        panic!("expected a row");
+    };
+    assert_eq!(list.len(), 2);
+    for (alias_id, name) in list.iter().zip(["foo", "bar"]) {
+        let Expression::Alias(Alias {
+            name: alias_name,
+            child,
+        }) = dst.get_expression_node(*alias_id).unwrap()
+        else {
+            panic!("expected an alias");
+        };
+        assert_eq!(alias_name, name);
+        assert_ne!(*child, dst_const_id);
+        assert_eq!(
+            dst.get_expression_node(*child).unwrap(),
+            Expression::Constant(&Constant {
+                value: Value::Integer(1)
+            })
+        );
+    }
+    // The shared constant is copied once.
+    assert_eq!(new_ids.len(), src_len);
+    let order: Vec<NodeId> = PostOrder::new(&dst.nodes, |x| dst.subtree_iter(x), new_row_id)
+        .map(|(id, _)| id)
+        .collect();
+    assert_eq!(order[0], order[2]);
+}

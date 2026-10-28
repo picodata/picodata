@@ -114,6 +114,7 @@ nav:
           - reference/sql/create_role.md
           - reference/sql/create_table.md
           - reference/sql/create_user.md
+          - reference/sql/create_view.md
           - reference/sql/delete.md
           - reference/sql/discard.md
           - reference/sql/do.md
@@ -123,6 +124,7 @@ nav:
           - reference/sql/drop_role.md
           - reference/sql/drop_table.md
           - reference/sql/drop_user.md
+          - reference/sql/drop_view.md
           - reference/sql/explain_hop.md
           - reference/sql/grant.md
           - reference/sql/if.md

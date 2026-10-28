@@ -31,6 +31,7 @@ use crate::ir::Plan;
 use crate::utils::MutexLike;
 use rand::random;
 use serde::{Deserialize, Serialize};
+use sql_frontend::frontend::sql::build_view_plan;
 use std::io::{Result as IoResult, Write};
 use std::rc::Rc;
 use tarantool::space::SpaceId;
@@ -139,6 +140,8 @@ impl Write for PortMocked {
 pub struct RouterConfigurationMock {
     functions: HashMap<SmolStr, Function>,
     tables: HashMap<SmolStr, Table>,
+    /// Views by name: the text of the query and the explicit column names.
+    views: HashMap<SmolStr, (SmolStr, Vec<SmolStr>)>,
     bucket_count: u64,
     sharding_column: SmolStr,
 }
@@ -152,6 +155,19 @@ impl Metadata for RouterConfigurationMock {
                 table_name.to_smolstr(),
             )),
         }
+    }
+
+    fn is_view(&self, name: &str) -> Result<bool, SbroadError> {
+        Ok(self.views.contains_key(name))
+    }
+
+    /// Builds the plan of the view each time: the mock has no cache.
+    fn view_plan(&self, view_name: &str) -> Result<Option<Rc<Plan>>, SbroadError> {
+        let Some((query, columns)) = self.views.get(view_name) else {
+            return Ok(None);
+        };
+        let plan = build_view_plan(view_name, query, columns, self)?;
+        Ok(Some(Rc::new(plan)))
     }
 
     fn get_index_id(&self, _index_name: &str, _table_name: &str) -> Result<u32, SbroadError> {
@@ -1188,9 +1204,19 @@ impl RouterConfigurationMock {
         RouterConfigurationMock {
             functions,
             tables,
+            views: HashMap::new(),
             bucket_count: 10000,
             sharding_column: "bucket_id".into(),
         }
+    }
+
+    /// Adds the view `name` defined by `query` with the explicit column
+    /// names `columns` (empty for the names of the query columns).
+    pub fn with_view(mut self, name: &str, query: &str, columns: &[&str]) -> Self {
+        let columns = columns.iter().map(|c| c.to_smolstr()).collect();
+        self.views
+            .insert(name.to_smolstr(), (query.to_smolstr(), columns));
+        self
     }
 }
 

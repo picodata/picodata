@@ -211,7 +211,7 @@ mod tests {
         -- Catalog version: not reported by this cluster
         -- Dumped at:       2026-09-08T00:00:00Z
         --
-        -- Tables and indexes only. Users, roles, privileges, procedures,
+        -- Tables and indexes only. Users, roles, privileges, procedures, views,
         -- audit policies, plugins, ALTER SYSTEM settings and the table data
         -- itself are not part of this dump.
         --
@@ -238,7 +238,7 @@ mod tests {
         -- Catalog version: 26.3.1
         -- Dumped at:       2026-09-08T00:00:00Z
         --
-        -- Tables and indexes only. Users, roles, privileges, procedures,
+        -- Tables and indexes only. Users, roles, privileges, procedures, views,
         -- audit policies, plugins, ALTER SYSTEM settings and the table data
         -- itself are not part of this dump.
         --
@@ -322,7 +322,7 @@ mod tests {
         -- Catalog version: 26.3.1
         -- Dumped at:       2026-09-08T00:00:00Z
         --
-        -- Tables and indexes only. Users, roles, privileges, procedures,
+        -- Tables and indexes only. Users, roles, privileges, procedures, views,
         -- audit policies, plugins, ALTER SYSTEM settings and the table data
         -- itself are not part of this dump.
         --
@@ -355,7 +355,7 @@ mod tests {
         -- Catalog version: 26.3.1
         -- Dumped at:       2026-09-08T00:00:00Z
         --
-        -- Tables and indexes only. Users, roles, privileges, procedures,
+        -- Tables and indexes only. Users, roles, privileges, procedures, views,
         -- audit policies, plugins, ALTER SYSTEM settings and the table data
         -- itself are not part of this dump.
         --

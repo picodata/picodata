@@ -14,6 +14,7 @@ use crate::catalog::pico_bucket::PicoBucket;
 use crate::catalog::pico_bucket::DEFAULT_BUCKET_ID_COLUMN_NAME;
 use crate::catalog::pico_resharding_state::PicoReshardingState;
 use crate::catalog::pico_table::PicoTable;
+use crate::catalog::pico_view::{PicoView, ViewDef};
 use crate::catalog_cache::CatalogCache;
 use crate::catalog_cache::CatalogChange;
 use crate::config::apply_alter_system_parameter;
@@ -1341,6 +1342,7 @@ impl NodeImpl {
                 | storage::ServiceRouteTable::TABLE_ID
                 | PicoTable::TABLE_ID
                 | storage::Indexes::TABLE_ID
+                | PicoView::TABLE_ID
         );
 
         let res = self.storage.do_dml_inner(op, need_old);
@@ -1721,6 +1723,45 @@ impl NodeImpl {
                             initiator: initiator_def.name,
                         );
                     }
+
+                    Ddl::CreateView {
+                        id, name, owner, ..
+                    } => {
+                        self.storage
+                            .pico_view
+                            .update_operable(id, true, &self.catalog_cache)
+                            .expect("storage shouldn't fail");
+
+                        let initiator_def = user_by_id(owner).expect("user must exist");
+
+                        crate::audit!(
+                            message: "created view `{name}`",
+                            title: "create_view",
+                            severity: Medium,
+                            name: %name,
+                            initiator: initiator_def.name,
+                        );
+                    }
+
+                    Ddl::DropView { id, initiator } => {
+                        let view = self.storage.pico_view.by_id(id);
+                        let view = view.ok().flatten().expect("view must exist");
+                        self.storage
+                            .pico_view
+                            .delete(id, &self.catalog_cache)
+                            .expect("storage shouldn't fail");
+
+                        let initiator_def = user_by_id(initiator).expect("user must exist");
+
+                        let name = &view.name;
+                        crate::audit!(
+                            message: "dropped view `{name}`",
+                            title: "drop_view",
+                            severity: Medium,
+                            name: %name,
+                            initiator: initiator_def.name,
+                        );
+                    }
                     Ddl::RenameProcedure {
                         routine_id,
                         old_name,
@@ -2008,6 +2049,20 @@ impl NodeImpl {
                         self.storage
                             .routines
                             .update_operable(id, true)
+                            .expect("storage shouldn't fail");
+                    }
+
+                    Ddl::CreateView { id, .. } => {
+                        self.storage
+                            .pico_view
+                            .delete(id, &self.catalog_cache)
+                            .expect("storage shouldn't fail");
+                    }
+
+                    Ddl::DropView { id, .. } => {
+                        self.storage
+                            .pico_view
+                            .update_operable(id, true, &self.catalog_cache)
                             .expect("storage shouldn't fail");
                     }
 
@@ -2664,6 +2719,33 @@ impl NodeImpl {
                 self.storage
                     .routines
                     .update_operable(id, false)
+                    .expect("storage shouldn't fail");
+            }
+            Ddl::CreateView {
+                id,
+                name,
+                columns,
+                query,
+                owner,
+            } => {
+                let view_def = ViewDef {
+                    id,
+                    name,
+                    columns,
+                    query,
+                    operable: false,
+                    schema_version,
+                    owner,
+                };
+                self.storage
+                    .pico_view
+                    .put(&view_def, &self.catalog_cache)
+                    .expect("storage shouldn't fail");
+            }
+            Ddl::DropView { id, .. } => {
+                self.storage
+                    .pico_view
+                    .update_operable(id, false, &self.catalog_cache)
                     .expect("storage shouldn't fail");
             }
             Ddl::RenameProcedure {

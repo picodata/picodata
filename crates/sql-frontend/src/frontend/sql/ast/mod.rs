@@ -32,7 +32,7 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use crate::errors::{Action, Entity, SbroadError};
+use crate::errors::{Action, Entity, SbroadError, SbroadErrorInner};
 use crate::ir::metadata::Metadata;
 use crate::utils::to_user;
 
@@ -46,8 +46,9 @@ use crate::ir::function::Function;
 use crate::ir::helpers::RepeatableState;
 use crate::ir::node::relational::{MutRelational, Relational};
 use crate::ir::node::{
-    AlterSystem, AlterUser, CreateRole, CreateUser, DropRole, DropUser, GrantPrivilege,
-    NodeAligned, NodeId, RevokePrivilege, ScalarFunction, ScanRelation, SetTransaction,
+    AlterSystem, AlterUser, CreateRole, CreateUser, DropRole, DropUser, GrantPrivilege, Node64,
+    NodeAligned, NodeId, RevokePrivilege, ScalarFunction, ScanRelation, ScanSubQuery,
+    SetTransaction,
 };
 use crate::ir::operator::JoinKind;
 use crate::ir::options::{OptionKind, OptionSpec};
@@ -515,6 +516,13 @@ impl<'q> AbstractSyntaxTree<'q> {
 
         used_aliases.extend(ctes.into_keys());
         used_aliases.extend(plan.relations.tables.keys().cloned());
+        // A view is inlined as a subquery named after the view.
+        used_aliases.extend(plan.nodes.iter64().filter_map(|node| match node {
+            Node64::ScanSubQuery(ScanSubQuery {
+                alias: Some(alias), ..
+            }) => Some(alias.clone()),
+            _ => None,
+        }));
         let mut aliases = AliasGenerator::new(used_aliases);
         for node in unnamed_subqueries {
             let name = aliases.subquery_alias(&plan);
@@ -657,6 +665,12 @@ fn build_ddl_ir(
         Rule::DropTable => {
             push_mapped_plan_node(plan, map, id, parse_drop_table(ast, node)?);
         }
+        Rule::CreateView => {
+            push_mapped_plan_node(plan, map, id, parse_create_view(ast, node)?);
+        }
+        Rule::DropView => {
+            push_mapped_plan_node(plan, map, id, parse_drop_view(ast, node)?);
+        }
         Rule::Backup => {
             push_mapped_plan_node(plan, map, id, parse_backup(ast, node)?);
         }
@@ -755,7 +769,25 @@ where
     // The thing is we don't want to normalize name.
     // Should we fix `parse_identifier` or `table` logic?
     let table_name = parse_identifier(ast, table_node_id)?;
-    let table = metadata.table(&table_name)?;
+    let table = match metadata.table(&table_name) {
+        Ok(table) => table,
+        // Only a query can read a view. Every other statement that names a
+        // table (DML, TRUNCATE, GRANT) must not accept a view, even one
+        // whose query fails.
+        Err(e)
+            if matches!(e.kind(), SbroadErrorInner::NotFound(..))
+                && metadata.is_view(&table_name)? =>
+        {
+            return Err(SbroadError::Invalid(
+                Entity::Table,
+                Some(format_smolstr!(
+                    "{} is a view, not a table",
+                    to_user(&table_name)
+                )),
+            ));
+        }
+        Err(e) => return Err(e),
+    };
     plan.add_rel(table);
     Ok(())
 }
@@ -781,7 +813,11 @@ where
     let rel_child_id_plan = map.get(*rel_child_id_ast)?;
     let rel_child_node = plan.get_relation_node(rel_child_id_plan)?;
     let rel_child_is_table = matches!(rel_child_node, Relational::ScanRelation(_));
-    let rel_child_is_subquery = matches!(rel_child_node, Relational::ScanSubQuery(_));
+    // An inlined view is a subquery that is already named after the view.
+    let rel_child_is_unnamed_subquery = matches!(
+        rel_child_node,
+        Relational::ScanSubQuery(ScanSubQuery { alias: None, .. })
+    );
     map.add(node_id, rel_child_id_plan);
 
     let alias = node
@@ -812,7 +848,7 @@ where
         used_aliases.insert(alias_name.clone());
         let mut scan = plan.get_mut_relation_node(rel_child_id_plan)?;
         scan.set_scan_name(Some(alias_name.to_smolstr()))?;
-    } else if rel_child_is_subquery {
+    } else if rel_child_is_unnamed_subquery {
         unnamed_subqueries.push(rel_child_id_plan);
     }
 

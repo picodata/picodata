@@ -1,8 +1,10 @@
 use super::index::index_change;
 use super::table::table_change;
+use super::view::view_change;
 use crate::catalog::pico_bucket::{BucketRecord, PicoBucket};
 use crate::catalog::pico_resharding_state::{PicoReshardingState, ReshardingStateRecord};
 use crate::catalog::pico_table::PicoTable;
+use crate::catalog::pico_view::{PicoView, ViewDef, ViewId};
 use crate::instance::Instance;
 use crate::replicaset::Replicaset;
 use crate::schema::{IndexDef, ServiceRouteItem, TableDef};
@@ -55,6 +57,8 @@ pub(crate) enum CatalogChange {
         key: (SpaceId, IndexId),
         new: Option<IndexDef>,
     },
+    /// The definition of view `id` is now `new`.
+    View { id: ViewId, new: Option<ViewDef> },
 }
 
 impl CatalogChange {
@@ -99,6 +103,10 @@ impl CatalogChange {
                 let change = index_change(old, new);
                 Ok(change.map(|(key, new)| Self::Index { key, new }))
             }
+            PicoView::TABLE_ID => {
+                let change = view_change(old, new);
+                Ok(change.map(|(id, new)| Self::View { id, new }))
+            }
             _ => return Ok(None),
         }
     }
@@ -117,15 +125,16 @@ fn decode_pair<T: DecodeOwned>(
 // debug check
 ////////////////////////////////////////////////////////////////////////////////
 
-/// Whether applying `entry` may change `_pico_table` or `_pico_index`: any
-/// entry except empty ones and DML into other tables. Doesn't depend on
-/// whether the cache noticed a change, as a write bypassing it would bypass
-/// such a flag as well.
+/// Whether applying `entry` may change `_pico_table`, `_pico_index` or
+/// `_pico_view`: any entry except empty ones and DML into other tables. Doesn't
+/// depend on whether the cache noticed a change, as a write bypassing it would
+/// bypass such a flag as well.
 pub fn may_change_catalog(entry: &traft::Entry) -> bool {
     let is_catalog = |dml: &Dml| {
         let id = dml.table_id();
         id == PicoTable::TABLE_ID
             || id == Indexes::TABLE_ID
+            || id == PicoView::TABLE_ID
             || id == SystemSpace::Truncate as SpaceId
     };
     match &entry.context {
@@ -165,7 +174,7 @@ mod tests {
         assert!(!may_change_catalog(&op(batch)));
 
         assert!(may_change_catalog(&op(Op::DdlCommit)));
-        for table in [512, 513, 330] {
+        for table in [512, 513, 536, 330] {
             assert!(may_change_catalog(&op(Op::Dml(dml(table)))));
             let batch = Op::BatchDml {
                 ops: vec![dml(516), dml(table)],

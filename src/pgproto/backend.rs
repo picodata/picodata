@@ -226,6 +226,14 @@ impl Backend {
         sql: &str,
         param_oids: Vec<Oid>,
     ) -> PgResult<Statement> {
+        let name: Key = name.unwrap_or_default().into();
+        let statement = Self::prepare(Key::clone(&name), sql, param_oids)?;
+        self.storage.put_statement(name, statement.clone())?;
+        Ok(statement)
+    }
+
+    /// Create a statement from a query. The statement is not stored.
+    fn prepare(name: Key, sql: &str, param_oids: Vec<Oid>) -> PgResult<Statement> {
         let router = RouterRuntime::new();
 
         let param_types: Vec<_> = param_oids
@@ -235,10 +243,34 @@ impl Backend {
 
         let prepared_statement = PreparedStatement::parse(&router, sql, &param_types)?;
 
-        let name = name.unwrap_or_default().into();
-        let statement = Statement::new(Key::clone(&name), prepared_statement, param_oids)?;
-        self.storage.put_statement(name, statement.clone())?;
-        Ok(statement)
+        Statement::new(name, prepared_statement, param_oids, sql.to_owned())
+    }
+
+    /// Prepare the statement again from its text, as the client would send
+    /// it anew, and replace the stored statement. Used when a view of the
+    /// statement changed and the client runs without the statement
+    /// invalidation option: the client must not see the error.
+    ///
+    /// The new statement must have the same description: the client keeps
+    /// the one that it got for the old statement and uses it to encode the
+    /// parameters and to decode the rows. As PostgreSQL fails a replanned
+    /// statement that changes its result type, this returns the
+    /// invalidation error instead of the new statement.
+    ///
+    /// On an error the old statement stays in the storage, so each Bind
+    /// fails until the statement can be prepared with the old description.
+    fn reprepare(&mut self, statement: &Statement) -> PgResult<Statement> {
+        let name: Key = statement.name().into();
+        let fresh = Self::prepare(
+            Key::clone(&name),
+            statement.sql(),
+            statement.specified_param_oids().to_vec(),
+        )?;
+        if !fresh.same_description(statement) {
+            return Err(statement.invalidated());
+        }
+        self.storage.replace_statement(name, fresh.clone());
+        Ok(fresh)
     }
 
     /// Handler for a Bind message.
@@ -291,9 +323,17 @@ impl Backend {
         params: Vec<SbroadValue>,
         result_format: Vec<FieldFormat>,
     ) -> PgResult<Portal> {
-        if self.params.statement_invalidation_enabled() {
+        let statement = if self.params.statement_invalidation_enabled() {
             statement.ensure_valid()?;
-        }
+            statement
+        } else if statement.views_are_current()? {
+            statement
+        } else {
+            // A client without the option knows nothing about statement
+            // invalidation. Prepare the statement again from its text, as
+            // the client itself would do after the error.
+            self.reprepare(&statement)?
+        };
 
         let Some(sql_options) = DYNAMIC_CONFIG.current_sql_options() else {
             return Err(PgError::other("Not initialized yet"));

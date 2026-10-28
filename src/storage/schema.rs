@@ -10,6 +10,7 @@ use crate::schema::{ADMIN_ID, PUBLIC_ID, UNIVERSE_ID};
 use crate::storage::local_schema_version;
 use crate::storage::Catalog;
 use crate::storage::RoutineId;
+use crate::storage::SYSTEM_TABLES_ID_RANGE;
 use crate::storage::{set_local_schema_version, space_by_id_unchecked};
 use crate::traft::error::Error;
 use crate::traft::op::Ddl;
@@ -157,6 +158,12 @@ pub fn ddl_abort_on_master(storage: &Catalog, ddl: &Ddl, version: u64) -> traft:
             ddl_rename_function_on_master(storage, routine_id, old_name)?;
         }
 
+        Ddl::CreateView { .. } | Ddl::DropView { .. } => {
+            // A view changes nothing in the tarantool schema, so there is
+            // nothing to undo. The `_pico_view` record is reverted when the
+            // DdlAbort raft op is applied.
+        }
+
         Ddl::CreateIndex {
             space_id, index_id, ..
         } => {
@@ -203,6 +210,13 @@ pub fn ddl_create_index_on_master(
     index_id: IndexId,
 ) -> traft::Result<()> {
     debug_assert!(unsafe { tarantool::ffi::tarantool::box_txn() });
+    // See `ddl_create_space_on_master`.
+    let sys_index = Space::from(SystemSpace::Index);
+    if SYSTEM_TABLES_ID_RANGE.contains(&space_id) && sys_index.get(&[space_id, index_id])?.is_some()
+    {
+        return Ok(());
+    }
+
     let pico_index_def = storage
         .indexes
         .get(space_id, index_id)?
@@ -411,6 +425,12 @@ pub fn ddl_create_space_on_master(
 ) -> traft::Result<Option<TntError>> {
     debug_assert!(unsafe { tarantool::ffi::tarantool::box_txn() });
     let sys_space = Space::from(SystemSpace::Space);
+
+    // An instance that joined before the catalog upgrade has the space of the
+    // system table, with its indexes, from its bootstrap.
+    if SYSTEM_TABLES_ID_RANGE.contains(&space_id) && sys_space.get(&[space_id])?.is_some() {
+        return Ok(None);
+    }
 
     let pico_table_def = storage
         .pico_table

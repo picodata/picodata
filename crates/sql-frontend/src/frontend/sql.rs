@@ -3,10 +3,13 @@
 //! Parses an SQL statement to the abstract syntax tree (AST)
 //! and builds the intermediate representation (IR).
 
-use crate::errors::{SbroadError, SbroadErrorInner};
+use crate::errors::{Entity, SbroadError, SbroadErrorInner};
 use crate::ir::metadata::Metadata;
+use crate::ir::node::Node32;
 use crate::ir::types::DerivedType;
-use crate::ir::Plan;
+use crate::ir::{Plan, PlanKind};
+use crate::utils::to_user;
+use smol_str::{format_smolstr, SmolStr};
 
 use sql_ast_new_to_ir::AstTranslator;
 
@@ -63,6 +66,69 @@ pub fn transform_into_plan(
     transform_into_plan_old(query, param_types, metadata)
 }
 
+/// Builds the plan of the query that defines a view.
+///
+/// `query` is the text of the view body as the user wrote it after `AS`, and
+/// `columns` is the optional list of explicit column names. The query must be
+/// a `SELECT` or `VALUES` without parameters. The plan is not optimized: it is
+/// inlined into other queries (see [`Plan::import_plan_as_sub_query`]) which
+/// are optimized as a whole.
+///
+/// # Errors
+/// - The query cannot be parsed or planned.
+/// - The query is not a `SELECT`/`VALUES`, or it has parameters.
+/// - There are more explicit column names than query columns.
+/// - Two columns of the view have the same name.
+pub fn build_view_plan(
+    name: &str,
+    query: &str,
+    columns: &[SmolStr],
+    metadata: &impl Metadata,
+) -> Result<Plan, SbroadError> {
+    let mut plan = transform_into_plan(query, &[], metadata)?;
+
+    if !plan.top_is(PlanKind::DQL)? {
+        return Err(SbroadError::Invalid(
+            Entity::View,
+            Some(format_smolstr!(
+                "the query of view {} must be a SELECT or VALUES",
+                to_user(name)
+            )),
+        ));
+    }
+    if plan
+        .nodes
+        .iter32()
+        .any(|node| matches!(node, Node32::Parameter(_)))
+    {
+        return Err(SbroadError::Invalid(
+            Entity::View,
+            Some(format_smolstr!(
+                "the query of view {} must not have parameters",
+                to_user(name)
+            )),
+        ));
+    }
+
+    let top_id = plan.get_top()?;
+    let top_id =
+        plan.transform_output_columns(top_id, name.into(), columns.to_vec(), Entity::View)?;
+    plan.set_top(top_id)?;
+
+    // As in PostgreSQL, the columns of a view have distinct names: a query
+    // could not refer to a column whose name is taken by another one.
+    let mut names = plan.get_relational_aliases(top_id)?;
+    names.sort_unstable();
+    if let Some(pair) = names.windows(2).find(|pair| pair[0] == pair[1]) {
+        return Err(SbroadError::DuplicatedValue(format_smolstr!(
+            "column {} specified more than once",
+            to_user(&pair[0])
+        )));
+    }
+
+    Ok(plan)
+}
+
 pub fn transform_into_plan_old(
     query: &str,
     param_types: &[DerivedType],
@@ -70,7 +136,10 @@ pub fn transform_into_plan_old(
 ) -> Result<Plan, SbroadError> {
     let mut ast = crate::frontend::sql::ast::AbstractSyntaxTree::new(query)?;
     ast = ast.analyze(metadata, param_types)?;
-    ast.build_ir(metadata, param_types)
+    let mut plan = ast.build_ir(metadata, param_types)?;
+    // The set of the imported nodes serves only the build passes above.
+    plan.forget_imported_nodes();
+    Ok(plan)
 }
 
 /// The IR-building stage on its own: everything [`transform_into_plan_old`] does

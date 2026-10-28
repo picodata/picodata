@@ -148,6 +148,8 @@ pub enum Entity {
     Update,
     /// general variant for value of some object
     Value,
+    /// an SQL view
+    View,
     /// corresponds to struct VirtualTable
     VirtualTable,
     /// corresponds to struct VTableKey
@@ -225,6 +227,7 @@ impl fmt::Display for Entity {
             Entity::Type => "type".to_smolstr(),
             Entity::Update => "Update node".to_smolstr(),
             Entity::Value => "value".to_smolstr(),
+            Entity::View => "view".to_smolstr(),
             Entity::VirtualTable => "virtual table".to_smolstr(),
             Entity::VTableKey => "virtual table key".to_smolstr(),
         };

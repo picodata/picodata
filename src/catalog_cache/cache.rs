@@ -2,9 +2,12 @@
 use super::change::CatalogChange;
 use super::index::IndexCache;
 use super::table::TableCache;
+use super::view::ViewCache;
 use crate::catalog::pico_bucket::BucketRecord;
 use crate::catalog::pico_resharding_state::ReshardingStateRecord;
 use crate::catalog::pico_table::PicoTable;
+use crate::catalog::pico_view::ViewDef;
+use crate::catalog::pico_view::ViewId;
 use crate::instance::Instance;
 use crate::instance::State;
 use crate::replicaset::Replicaset;
@@ -161,16 +164,29 @@ impl CatalogCache {
         self.inner.borrow_mut().index.set((table_id, id), None);
     }
 
+    /// A row of `_pico_view` returned by tarantool after a write.
+    pub fn put_view(&self, tuple: &Tuple) {
+        self.inner.borrow_mut().view.put(tuple);
+    }
+
+    /// The row with `id` was deleted from `_pico_view`.
+    pub fn remove_view(&self, id: ViewId) {
+        self.inner.borrow_mut().view.set(id, None);
+    }
+
     /// Returns a description of the first difference between the definitions
-    /// in the cache and `_pico_table`, `_pico_index` of `storage`, if any.
+    /// in the cache and `_pico_table`, `_pico_index`, `_pico_view` of `storage`,
+    /// if any.
     pub fn find_mismatch(&self, storage: &Catalog) -> Result<Option<String>> {
         let table = TableCache::load(storage)?;
         let index = IndexCache::load(storage)?;
+        let view = ViewCache::load(storage)?;
         let inner = self.inner.borrow();
         Ok(inner
             .table
             .diff(&table)
-            .or_else(|| inner.index.diff(&index)))
+            .or_else(|| inner.index.diff(&index))
+            .or_else(|| inner.view.diff(&view)))
     }
 
     /// Panics if the definitions in the cache differ from the tables. Used in
@@ -191,6 +207,7 @@ impl CatalogCache {
             let mut inner = res.inner.borrow_mut();
             inner.table = TableCache::load(storage).expect("storage shouldn't fail");
             inner.index = IndexCache::load(storage).expect("storage shouldn't fail");
+            inner.view = ViewCache::load(storage).expect("storage shouldn't fail");
         }
         res
     }
@@ -346,6 +363,7 @@ impl CatalogCache {
             }
             CatalogChange::Table { id, new } => self.inner.borrow_mut().table.set(id, new),
             CatalogChange::Index { key, new } => self.inner.borrow_mut().index.set(key, new),
+            CatalogChange::View { id, new } => self.inner.borrow_mut().view.set(id, new),
         }
     }
 
@@ -543,6 +561,9 @@ pub struct CatalogCacheMutable {
 
     /// Definitions from _pico_index.
     index: IndexCache,
+
+    /// Definitions from _pico_view.
+    view: ViewCache,
 }
 
 impl CatalogCacheMutable {
@@ -668,6 +689,7 @@ impl CatalogCacheMutable {
             buckets,
             table: TableCache::load(storage)?,
             index: IndexCache::load(storage)?,
+            view: ViewCache::load(storage)?,
         })
     }
 
@@ -696,6 +718,16 @@ impl CatalogCacheMutable {
     #[inline]
     pub fn index_by_name(&self, name: &str) -> Option<&IndexDef> {
         self.index.get_by_name(name)
+    }
+
+    #[inline]
+    pub fn view(&self, id: ViewId) -> Option<&ViewDef> {
+        self.view.get(id)
+    }
+
+    #[inline]
+    pub fn view_by_name(&self, name: &str) -> Option<&ViewDef> {
+        self.view.get_by_name(name)
     }
 
     /// Indexes of table `table_id` ordered by index id.

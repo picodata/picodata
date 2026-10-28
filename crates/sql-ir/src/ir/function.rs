@@ -235,6 +235,8 @@ impl Plan {
     /// We add these casts in order to avoid SQL errors on local execution stage.
     /// An argument that is already casted to the target type is left as is,
     /// so we don't produce redundant casts like `a::text::text`.
+    /// Nodes imported from views are skipped: they got their casts when the
+    /// view plan was built, and `type_analyzer` does not know them.
     pub fn explicit_cast_func_args(
         &mut self,
         type_analyzer: &TypeAnalyzer<NodeId>,
@@ -286,6 +288,7 @@ impl Plan {
                 };
                 Some((id, children, cast_target))
             }))
+            .filter(|(id, _, _)| !self.is_imported_node(*id))
             .collect::<Vec<ArgsToCast>>();
 
         for (node_id, args, cast_target) in func_args.into_iter() {

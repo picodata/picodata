@@ -36,7 +36,7 @@ def on_page_markdown(markdown: str, page: Page, config: MkDocsConfig, files: Fil
 
         if capture == "format":
             if line.startswith("*"):
-                match = re.search(r"(\* `[a-z_]+`: \([a-z_]+)[,\)]", line)
+                match = re.search(r"(\* `[a-z_]+`: \([a-z_]+(?:\[\]_?)?)[,\)]", line)
                 parsed_spec.append(match[1] + ")" if match else line)
         elif capture == "index":
             if line.startswith("*"):

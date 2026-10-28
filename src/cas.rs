@@ -1,4 +1,5 @@
 use crate::access_control;
+use crate::catalog::pico_view::PicoView;
 use crate::catalog_cache::CatalogCache;
 use crate::config;
 use crate::error_code::ErrorCode;
@@ -50,6 +51,7 @@ const PROHIBITED_TABLES: &[SpaceId] = &[
     storage::Users::TABLE_ID,
     storage::Privileges::TABLE_ID,
     storage::Routines::TABLE_ID,
+    PicoView::TABLE_ID,
 ];
 
 pub fn check_table_operable(cache: &CatalogCache, space_id: SpaceId) -> traft::Result<()> {
@@ -1408,7 +1410,9 @@ fn ddl_table_change(ddl: &Ddl) -> Option<DdlTableChange> {
         Ddl::Backup { .. }
         | Ddl::CreateProcedure { .. }
         | Ddl::DropProcedure { .. }
-        | Ddl::RenameProcedure { .. } => None,
+        | Ddl::RenameProcedure { .. }
+        | Ddl::CreateView { .. }
+        | Ddl::DropView { .. } => None,
     }
 }
 

@@ -1654,6 +1654,54 @@ impl Plan {
         self.add_relational(sq.into())
     }
 
+    /// Copies the whole plan `other` into this plan and adds a sub query
+    /// scan named `alias` over its top. This is how a view is inlined into
+    /// the query that references it.
+    ///
+    /// The relations, indexes and view versions of `other` are merged into
+    /// this plan, so the cache of the router can see every table and view the
+    /// query depends on. The copied nodes are marked as imported in the build
+    /// context: the build passes of `other` already processed them.
+    ///
+    /// # Errors
+    /// - `other` has no top.
+    /// - The subtree of `other` cannot be imported (see
+    ///   [`SubtreeCloner::import_subtree`]).
+    pub fn import_plan_as_sub_query(
+        &mut self,
+        other: &Plan,
+        alias: &str,
+    ) -> Result<NodeId, SbroadError> {
+        let other_top = other.get_top()?;
+        let (top_id, imported) = SubtreeCloner::import_subtree(other, self, other_top)?;
+        self.add_imported_nodes(imported);
+
+        for table in other.relations.tables.values() {
+            if self.relations.get(&table.name).is_none() {
+                self.add_rel(table.clone());
+            }
+        }
+        for (name, index) in &other.indexes.indexes {
+            self.indexes.insert(name.clone(), index.clone());
+        }
+        Rc::make_mut(&mut self.index_version_map)
+            .extend(other.index_version_map.iter().map(|(k, v)| (*k, *v)));
+        Rc::make_mut(&mut self.view_version_map)
+            .extend(other.view_version_map.iter().map(|(k, v)| (*k, *v)));
+
+        // `import_subtree` does not record the positions of `bucket_id` in the
+        // outputs of the nodes, and it cannot: the relations come after it.
+        let relational: Vec<NodeId> =
+            PostOrder::new(&self.nodes, |id| self.nodes.rel_iter(id), top_id)
+                .map(|(id, _)| id)
+                .collect();
+        for id in relational {
+            self.shard_columns.borrow_mut().update_node(id, self)?;
+        }
+
+        self.add_sub_query(top_id, Some(alias.into()))
+    }
+
     /// Adds a scan of a table function. The caller checks that `function`
     /// calls a function of the table function registry.
     ///
@@ -1703,6 +1751,26 @@ impl Plan {
         alias: SmolStr,
         columns: Vec<SmolStr>,
     ) -> Result<NodeId, SbroadError> {
+        self.transform_output_columns(child, alias, columns, Entity::Cte)
+    }
+
+    /// Renames the output columns of the relational node `child` to
+    /// `columns`, as the column list of a CTE or a view does. Returns the
+    /// node whose output has the new names: `child` itself, or a projection
+    /// over a sub query named `alias` when `child` is not a projection.
+    /// `entity` names the object in the error message. As in PostgreSQL, a
+    /// view may name only its first columns, the others keep their names.
+    ///
+    /// # Errors
+    /// - The number of names differs from the number of output columns, or
+    ///   exceeds it for a view.
+    pub fn transform_output_columns(
+        &mut self,
+        child: NodeId,
+        alias: SmolStr,
+        columns: Vec<SmolStr>,
+        entity: Entity,
+    ) -> Result<NodeId, SbroadError> {
         if columns.is_empty() {
             return Ok(child);
         }
@@ -1734,22 +1802,41 @@ impl Plan {
             .get_expression_node(child_output_id)
             .expect("output row")
             .clone_row_list()?;
-        if child_columns.len() != columns.len() {
+        let names_fit = if entity == Entity::View {
+            columns.len() <= child_columns.len()
+        } else {
+            columns.len() == child_columns.len()
+        };
+        if !names_fit {
             return Err(SbroadError::UnexpectedNumberOfValues(format_smolstr!(
-                "expected {} columns in CTE, got {}",
+                "expected {} columns in {entity}, got {}",
                 child_columns.len(),
                 columns.len()
             )));
         }
-        for (col_id, col_name) in child_columns.into_iter().zip(columns) {
+        let mut names = columns.into_iter();
+        for col_id in child_columns {
             let col_alias = self
                 .get_mut_expression_node(col_id)
                 .expect("column expression");
-            if let MutExpression::Alias(Alias { name, .. }) = col_alias {
-                *name = col_name;
-            } else {
+            let MutExpression::Alias(Alias { name, child }) = col_alias else {
                 panic!("Expected a row of aliases in the output tuple");
             };
+            if let Some(col_name) = names.next() {
+                *name = col_name;
+            }
+            // A renamed column is not a column of `*` any more: the local SQL
+            // must select it with its new name, and the outer query must refer
+            // to it by that name, not by the name of the table column. The
+            // local SQL writes one `*` for all the columns of an asterisk, so
+            // the columns that keep their names are not columns of `*` either.
+            let child = *child;
+            if let MutExpression::Reference(Reference {
+                asterisk_source, ..
+            }) = self.get_mut_expression_node(child)?
+            {
+                *asterisk_source = None;
+            }
         }
 
         Ok(child_id)

@@ -2,8 +2,8 @@
 
 Data Definition Language — команды языка SQL для изменения объектов в
 кластере. К таким командам относятся `ALTER`, `CREATE`, `DROP`, `TRUNCATE`
-применительно к объектам `INDEX`, `PLUGIN`, `PROCEDURE` и `TABLE`, а также
-служебная команда `BACKUP`.
+применительно к объектам `INDEX`, `PLUGIN`, `PROCEDURE`, `TABLE` и `VIEW`,
+а также служебная команда `BACKUP`.
 
 ## Синтаксис {: #syntax }
 

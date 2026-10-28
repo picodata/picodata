@@ -121,6 +121,7 @@ ACL = _{ DropRole | DropUser | CreateRole | CreateUser | AlterUser | GrantPrivil
             AuditPolicyOptionOff = { ^"except" ~ W ~ Identifier }
 
 DDL = _{ CreateTable | DropTable | TruncateTable | AlterTable
+         | CreateView | DropView
          | CreateIndex | DropIndex | RenameIndex
          | CreateSchema | DropSchema
          | CreateProc | DropProc | RenameProc | SetParam | SetTransaction | AlterSystem
@@ -174,6 +175,16 @@ DDL = _{ CreateTable | DropTable | TruncateTable | AlterTable
             PartitionBySpec = !{ "(" ~ Identifier ~ ("," ~ Identifier)* ~ ")" }
         Unlogged = @{ ^"unlogged" }
     DropTable = ${ ^"drop" ~ W ~ ^"table" ~ W ~ (IfExists ~ W)? ~ (PublicSchema)? ~ Table ~ (W ~ WaitApplied)? ~ (W ~ TimeoutOption)? }
+    // The body of a view is kept as text (see `ViewBody` in `AstCore::fill`)
+    // and parsed again when the view is created or used.
+    CreateView = ${
+        ^"create" ~ W ~ ^"view" ~ W ~ (IfNotExists ~ W)? ~ (PublicSchema)? ~ Identifier ~ (WO ~ ViewColumns)? ~ W ~
+        ^"as" ~ W ~ ViewBody ~ (W ~ WaitApplied)? ~ (W ~ TimeoutOption)?
+    }
+        ViewColumns = _{ "(" ~ WO ~ ViewColumn ~ (WO ~ "," ~ WO ~ ViewColumn)* ~ WO ~ ")" }
+        ViewColumn = @{ Identifier }
+        ViewBody = { SelectFull | Values }
+    DropView = ${ ^"drop" ~ W ~ ^"view" ~ W ~ (IfExists ~ W)? ~ (PublicSchema)? ~ Identifier ~ (W ~ WaitApplied)? ~ (W ~ TimeoutOption)? }
     TruncateTable = ${ ^"truncate" ~ W ~ (^"table" ~ W)? ~ (PublicSchema)? ~ Table ~ (W ~ WaitApplied)? ~ (W ~ TimeoutOption)? }
     AlterTable = ${ ^"alter" ~ W ~ ^"table" ~ W ~ (PublicSchema)? ~ TableNameIdentifier ~ W ~ AlterTableAction ~ (W ~ WaitApplied)? ~ (W ~ TimeoutOption)?}
             TableNameIdentifier = @{ Identifier }
@@ -354,11 +365,11 @@ Query = { (SelectFull | Values | Insert | Update | Delete) ~ WO ~ DqlOption? }
     Projection = ${ (Distinct ~ W)? ~ ProjectionElements }
         ProjectionElements = _{ ProjectionElement ~ (WO ~ "," ~ WO ~ ProjectionElement)* }
         ProjectionElement = _{ Asterisk | Column }
-        Column = ${ (PublicSchema)? ~ Expr ~ (W ~ (^"as" ~ W)? ~ Identifier)? }
+        Column = ${ (PublicSchema)? ~ Expr ~ (W ~ (^"as" ~ W)? ~ !(^"wait" ~ W ~ ^"applied" ~ W) ~ Identifier)? }
         Asterisk = ${ (Identifier ~ ".")? ~ "*" }
     WhereClause = _{ ^"where" ~ W ~ Selection }
     Selection = { Expr }
-    Scan = ${ (ScanFunction | ((PublicSchema)? ~ ScanCteOrTable) | SubQuery) ~ (W ~ (^"as" ~ W)? ~ !(^"indexed" ~ W ~ ^"by" ~ W) ~ !(^"cross" ~ W ~ ^"join" ~ W) ~ Identifier)? ~
+    Scan = ${ (ScanFunction | ((PublicSchema)? ~ ScanCteOrTable) | SubQuery) ~ (W ~ (^"as" ~ W)? ~ !(^"indexed" ~ W ~ ^"by" ~ W) ~ !(^"cross" ~ W ~ ^"join" ~ W) ~ !(^"wait" ~ W ~ ^"applied" ~ W) ~ Identifier)? ~
                 IndexedByExpr? }
         // A table function call. The name is resolved at the stage of `build_ir`.
         ScanFunction = ${ Identifier ~ WO ~ "(" ~ WO ~ (Expr ~ (WO ~ "," ~ WO ~ Expr)*)? ~ WO ~ ")" ~ (W ~ WithOrdinality)? }

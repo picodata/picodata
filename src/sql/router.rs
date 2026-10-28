@@ -4,6 +4,7 @@
 
 use arrayvec::ArrayVec;
 use smol_str::{format_smolstr, SmolStr, ToSmolStr};
+use sql::errors::SbroadErrorInner;
 use sql::errors::{Action, Entity, SbroadError};
 use sql::executor::engine::helpers::vshard::get_random_bucket;
 use sql::executor::engine::helpers::{
@@ -17,6 +18,7 @@ use sql::executor::ir::ExecutionPlan;
 use sql::executor::lru::{Cache, EvictFn, LRUCache, DEFAULT_CAPACITY};
 use sql::executor::preemption::SchedulerOptions;
 use sql::executor::vtable::VirtualTable;
+use sql::frontend;
 use sql::ir::bucket::{BucketSet, Buckets};
 use sql::ir::helpers::RepeatableState;
 use sql::ir::node::NodeId;
@@ -24,7 +26,7 @@ use sql::ir::options::Forward;
 use sql::ir::value::Value;
 use sql::ir::Plan;
 use sql::ir::PlanKind;
-use sql::utils::MutexLike;
+use sql::utils::{to_user, MutexLike};
 use tarantool::fiber::Mutex;
 use tarantool::session::with_su;
 use tarantool::time::Instant;
@@ -37,6 +39,7 @@ use std::time::Duration;
 
 use crate::audit;
 use crate::catalog::pico_bucket::DEFAULT_BUCKET_ID_COLUMN_NAME;
+use crate::catalog::pico_view::{ViewDef, ViewId};
 use crate::catalog_cache::CatalogCacheRef;
 use crate::preemption::scheduler_options;
 use crate::schema::{Distribution, ShardingFn, TableDef, ADMIN_ID};
@@ -70,13 +73,122 @@ pub type VersionMap = HashMap<u32, u64, RepeatableState>;
 thread_local! {
     static PLAN_CACHE: Rc<Mutex<PicoRouterCache>> = Rc::new(
         Mutex::new(PicoRouterCache::new(DEFAULT_CAPACITY).unwrap()));
+
+    /// The plans of the view queries by view id, see
+    /// [`RouterMetadata::view_plan`]. A view is planned once and then copied
+    /// into every query that references it, until the view or one of the
+    /// tables, indexes or views it depends on changes.
+    static VIEW_PLAN_CACHE: RefCell<LRUCache<ViewId, Rc<Plan>>> =
+        RefCell::new(LRUCache::new(VIEW_PLAN_CACHE_CAPACITY, None).unwrap());
 }
+
+/// How many view plans are kept in [`VIEW_PLAN_CACHE`].
+const VIEW_PLAN_CACHE_CAPACITY: usize = 128;
 
 /// Flush the node-local router plan (IR) cache.
 ///
 /// Returns the number of cached plans that were removed.
 pub fn flush_plan_cache() -> Result<usize, SbroadError> {
+    VIEW_PLAN_CACHE.with(|cache| cache.borrow_mut().clear())?;
     PLAN_CACHE.with(|cache| cache.lock().flush())
+}
+
+/// Checks that every table, index and view the plan depends on still has the
+/// schema version recorded in the plan. A cached plan built for an older
+/// schema must not be used.
+///
+/// System tables do not change and are not checked.
+pub(crate) fn plan_schema_is_current(plan: &Plan) -> Result<bool, SbroadError> {
+    let catalog = catalog_cache()?;
+    for tbl in plan.relations.tables.values() {
+        if tbl.is_system() {
+            continue;
+        }
+        let cached_version = *plan.table_version_map.get(&tbl.id).ok_or_else(|| {
+            SbroadError::NotFound(
+                Entity::Table,
+                format_smolstr!("in version map with name: {}", tbl.name),
+            )
+        })?;
+        let Some(schema_version) = catalog.table(tbl.id).map(|t| t.schema_version) else {
+            return Ok(false);
+        };
+        if cached_version != schema_version {
+            return Ok(false);
+        }
+    }
+
+    for index in plan.indexes.indexes.values() {
+        let Some(cached_version) = plan.index_version_map.get(&[index.table_id, index.id]) else {
+            return Ok(false);
+        };
+        // A dropped index makes the plan stale, like a changed one. The
+        // lookup must not fail: a Bind reports a stale statement with its
+        // own error, so that the client prepares the statement again.
+        let Some(current) = catalog.index(index.table_id, index.id) else {
+            return Ok(false);
+        };
+        if *cached_version != current.schema_version {
+            return Ok(false);
+        }
+    }
+
+    drop(catalog);
+    plan_views_are_current(plan)
+}
+
+/// Checks that every view inlined into the plan still has the schema version
+/// recorded in the plan. A storage checks the versions of the tables of a
+/// request, but a view leaves no trace in the request.
+pub(crate) fn plan_views_are_current(plan: &Plan) -> Result<bool, SbroadError> {
+    // Each Bind and Execute of pgproto calls this, and most plans have no
+    // views: do not take the catalog for them.
+    if plan.view_version_map.is_empty() {
+        return Ok(true);
+    }
+
+    let catalog = catalog_cache()?;
+    for (view_id, cached_version) in plan.view_version_map.iter() {
+        let Some(view) = catalog.view(*view_id) else {
+            return Ok(false);
+        };
+        if *cached_version != view.schema_version {
+            return Ok(false);
+        }
+    }
+
+    Ok(true)
+}
+
+/// The cached plan of the view, if the plan is still current.
+fn cached_view_plan(view: &ViewDef) -> Result<Option<Rc<Plan>>, SbroadError> {
+    VIEW_PLAN_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        let Some(plan) = cache.get(&view.id)? else {
+            return Ok(None);
+        };
+        if plan_schema_is_current(plan)? {
+            return Ok(Some(Rc::clone(plan)));
+        }
+        Ok(None)
+    })
+}
+
+/// Builds the plan of the view query and records the schema versions of
+/// everything it depends on, so that the cache can see when it goes stale.
+/// The versions of the tables and indexes are recorded by the same code as
+/// for any other plan, see [`sql::record_schema_versions`].
+fn build_view_plan(view: &ViewDef, metadata: &RouterMetadata) -> Result<Plan, SbroadError> {
+    let mut plan =
+        frontend::sql::build_view_plan(&view.name, &view.query, &view.columns, metadata)?;
+
+    let router = RouterRuntime::new();
+    sql::record_schema_versions(&mut plan, &router)?;
+
+    // The map already holds the views this view references.
+    Rc::make_mut(&mut plan.view_version_map).insert(view.id, view.schema_version);
+
+    Ok(plan)
 }
 
 pub fn get_tier_info(tier_name: &str) -> Result<Tier, SbroadError> {
@@ -304,38 +416,11 @@ impl Cache<SmolStr, Rc<Plan>> for PicoRouterCache {
             let Some(ir) = cache.get(key)? else {
                 return Ok(None);
             };
-            // check Plan's tables have up to date schema
-            let catalog = catalog_cache()?;
-            for tbl in ir.relations.tables.values() {
-                if tbl.is_system() {
-                    continue;
-                }
-                let cached_version = *ir.table_version_map.get(&tbl.id).ok_or_else(|| {
-                    SbroadError::NotFound(
-                        Entity::Table,
-                        format_smolstr!("in version map with name: {}", tbl.name),
-                    )
-                })?;
-                let Some(schema_version) = catalog.table(tbl.id).map(|t| t.schema_version) else {
-                    return Ok(None);
-                };
-                // The outdated entry will be replaced when
-                // `put` is called (which is always called
-                // after cache miss).
-                if cached_version != schema_version {
-                    return Ok(None);
-                }
-            }
-
-            for index in ir.indexes.indexes.values() {
-                let version = get_index_version_by_pk(index.table_id, index.id)?;
-                let Some(cached_version) = ir.index_version_map.get(&[index.table_id, index.id])
-                else {
-                    return Ok(None);
-                };
-                if *cached_version != version {
-                    return Ok(None);
-                }
+            // Check that the tables, indexes and views of the plan have an
+            // up to date schema. The outdated entry will be replaced when
+            // `put` is called (which is always called after cache miss).
+            if !plan_schema_is_current(ir)? {
+                return Ok(None);
             }
 
             Ok(Some(ir))
@@ -812,6 +897,48 @@ impl Metadata for RouterMetadata {
             .table_by_name(table_name)
             .ok_or_else(|| SbroadError::NotFound(Entity::Space, table_name.to_smolstr()))?;
         table_from_def(table)
+    }
+
+    /// Whether the name is an operable view. A view that is being created
+    /// or dropped is not visible, as in [`Self::view_plan`].
+    fn is_view(&self, name: &str) -> Result<bool, SbroadError> {
+        Ok(catalog_cache()?
+            .view_by_name(name)
+            .is_some_and(|view| view.operable))
+    }
+
+    /// The plan of the view query, from [`VIEW_PLAN_CACHE`] or built from
+    /// the text of the query. A view that is being created or dropped is
+    /// not visible.
+    fn view_plan(&self, view_name: &str) -> Result<Option<Rc<Plan>>, SbroadError> {
+        // A copy: building the plan reads the catalog cache again, and the
+        // reference to it must not live that long.
+        let view = catalog_cache()?.view_by_name(view_name).cloned();
+        let Some(view) = view else {
+            return Ok(None);
+        };
+        if !view.operable {
+            return Ok(None);
+        }
+
+        if let Some(plan) = cached_view_plan(&view)? {
+            return Ok(Some(plan));
+        }
+
+        let plan = Rc::new(build_view_plan(&view, self).map_err(|e| match e.kind() {
+            // The error of a view this view references names that view.
+            SbroadErrorInner::Invalid(Entity::View, _) => e,
+            _ => SbroadError::Invalid(
+                Entity::View,
+                Some(format_smolstr!(
+                    "cannot plan the query of view {}: {e}",
+                    to_user(&view.name)
+                )),
+            ),
+        })?);
+
+        VIEW_PLAN_CACHE.with(|cache| cache.borrow_mut().put(view.id, Rc::clone(&plan)))?;
+        Ok(Some(plan))
     }
 
     fn get_index_id(&self, index_name: &str, table_name: &str) -> Result<u32, SbroadError> {

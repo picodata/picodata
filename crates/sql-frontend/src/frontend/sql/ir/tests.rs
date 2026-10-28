@@ -5465,6 +5465,7 @@ mod text_literal_parsing;
 mod trim;
 mod union;
 mod update;
+mod view;
 mod window_frame;
 
 /// Two stage aggregation replaces the parts of `BETWEEN` like those of any other

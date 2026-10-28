@@ -1,6 +1,7 @@
 use crate::catalog::pico_bucket::PicoBucket;
 use crate::catalog::pico_resharding_state::PicoReshardingState;
 use crate::catalog::pico_table::PicoTable;
+use crate::catalog::pico_view::PicoView;
 use crate::catalog::revoked_jwt::RevokedJwt;
 use crate::config::apply_alter_system_parameter;
 use crate::config::DEFAULT_EXPERIMENTAL_SHARDING_IMPLEMENTATION;
@@ -197,6 +198,10 @@ pub const CATALOG_UPGRADE_LIST: &'static [(
             ("proc_name", "proc_sql_pretty"),
             // format.
             ("proc_name", "proc_format"),
+            // Views (CREATE VIEW) are stored in `_pico_view`.
+            ("sql", PicoView::SQL_CREATE),
+            ("sql", PicoView::SQL_RENAME_PRIMARY_INDEX),
+            ("sql", PicoView::SQL_CREATE_NAME_INDEX),
         ],
     ),
 ];

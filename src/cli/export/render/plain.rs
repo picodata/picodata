@@ -51,7 +51,7 @@ impl<W: Write> ExportFormat for PlainTextFormat<W> {
              -- Catalog version: {catalog}\n\
              -- Dumped at:       {taken_at}\n\
              --\n\
-             -- Tables and indexes only. Users, roles, privileges, procedures,\n\
+             -- Tables and indexes only. Users, roles, privileges, procedures, views,\n\
              -- audit policies, plugins, ALTER SYSTEM settings and the table data\n\
              -- itself are not part of this dump.\n\
              --\n",

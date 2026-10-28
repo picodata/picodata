@@ -313,6 +313,7 @@ impl Nodes {
                     Node64::DropIndex(drop_index) => Node::Ddl(Ddl::DropIndex(drop_index)),
                     Node64::DropRole(drop_role) => Node::Acl(Acl::DropRole(drop_role)),
                     Node64::DropTable(drop_table) => Node::Ddl(Ddl::DropTable(drop_table)),
+                    Node64::DropView(drop_view) => Node::Ddl(Ddl::DropView(drop_view)),
                     Node64::TruncateTable(truncate_table) => {
                         Node::Ddl(Ddl::TruncateTable(truncate_table))
                     }
@@ -367,6 +368,7 @@ impl Nodes {
                     Node136::AlterUser(alter_user) => Node::Acl(Acl::AlterUser(alter_user)),
                     Node136::AlterTable(alter_table) => Node::Ddl(Ddl::AlterTable(alter_table)),
                     Node136::CreateProc(create_proc) => Node::Ddl(Ddl::CreateProc(create_proc)),
+                    Node136::CreateView(create_view) => Node::Ddl(Ddl::CreateView(create_view)),
                     Node136::RevokePrivilege(revoke_priv) => {
                         Node::Acl(Acl::RevokePrivilege(revoke_priv))
                     }
@@ -487,6 +489,7 @@ impl Nodes {
                     Node64::Row(row) => MutNode::Expression(MutExpression::Row(row)),
                     Node64::DropRole(drop_role) => MutNode::Acl(MutAcl::DropRole(drop_role)),
                     Node64::DropTable(drop_table) => MutNode::Ddl(MutDdl::DropTable(drop_table)),
+                    Node64::DropView(drop_view) => MutNode::Ddl(MutDdl::DropView(drop_view)),
                     Node64::TruncateTable(truncate_table) => {
                         MutNode::Ddl(MutDdl::TruncateTable(truncate_table))
                     }
@@ -553,6 +556,9 @@ impl Nodes {
                     }
                     Node136::CreateProc(create_proc) => {
                         MutNode::Ddl(MutDdl::CreateProc(create_proc))
+                    }
+                    Node136::CreateView(create_view) => {
+                        MutNode::Ddl(MutDdl::CreateView(create_view))
                     }
                     Node136::GrantPrivilege(grant_priv) => {
                         MutNode::Acl(MutAcl::GrantPrivilege(grant_priv))
@@ -924,6 +930,17 @@ pub struct Plan {
     pub effective_options: Options,
     pub table_version_map: Rc<VersionMap>,
     pub index_version_map: Rc<HashMap<[u32; 2], u64, RepeatableState>>,
+    /// Map of view id -> schema version of the view at the time its query
+    /// was inlined into this plan. Views are inlined as subqueries, so this
+    /// is the only trace they leave in the plan. The router cache uses it to
+    /// find out that the plan is stale.
+    pub view_version_map: Rc<VersionMap>,
+    /// Nodes copied from the plans of views (see
+    /// [`Plan::import_plan_as_sub_query`]). The build passes of the view
+    /// plan already processed them, and the type report of this query does
+    /// not know them. Only the build passes need them: the set is dropped
+    /// when the build ends.
+    pub(crate) imported_nodes: HashSet<NodeId>,
     /// Positions of the `bucket_id` column in the output of each relational
     /// node, kept up to date as nodes are added. Bucket discovery reads it on
     /// every execution, so it stays with the plan. Planning-only state lives
@@ -1111,6 +1128,27 @@ impl Plan {
         Ok(self.shard_columns.borrow_mut().get(node_id, self)?.copied())
     }
 
+    /// Whether the node was copied from the plan of a view (see
+    /// [`Plan::import_plan_as_sub_query`]). The type report of the query
+    /// does not know such nodes, so the passes that read it skip them.
+    pub fn is_imported_node(&self, node_id: NodeId) -> bool {
+        self.imported_nodes.contains(&node_id)
+    }
+
+    pub fn add_imported_nodes(&mut self, nodes: impl IntoIterator<Item = NodeId>) {
+        self.imported_nodes.extend(nodes);
+    }
+
+    pub fn imported_nodes_len(&self) -> usize {
+        self.imported_nodes.len()
+    }
+
+    /// For the end of the build: only the build passes need the nodes, and
+    /// a cached plan has no use for the set.
+    pub fn forget_imported_nodes(&mut self) {
+        self.imported_nodes = HashSet::new();
+    }
+
     pub fn get_nodes(&self) -> &Nodes {
         &self.nodes
     }
@@ -1192,6 +1230,8 @@ impl Plan {
             effective_options: Options::default(),
             table_version_map: Rc::default(),
             index_version_map: Rc::default(),
+            view_version_map: Rc::default(),
+            imported_nodes: HashSet::new(),
             shard_columns: RefCell::default(),
             tier: None,
             shapes: PlanShapes::default(),

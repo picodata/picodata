@@ -325,6 +325,12 @@ pub fn apply_schema_change(
             }
         }
 
+        Ddl::CreateView { .. } | Ddl::DropView { .. } => {
+            // A view is only a record in `_pico_view`, which raft replicates.
+            // There is nothing to change in the tarantool schema, only the
+            // local schema version is updated at the end.
+        }
+
         Ddl::CreateIndex {
             space_id, index_id, ..
         } => {

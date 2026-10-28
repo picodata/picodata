@@ -862,10 +862,15 @@ fn annotate_composite_types(
     // A window function is analyzed under its `Over` node, so the wrapped function has no
     // entry of its own and takes the window's type. Resolve which node each return type
     // belongs to before taking a mutable borrow of the plan.
+    // The walk goes into subqueries, which may hold the nodes of a view. The
+    // view plan annotated them already, and the report does not know them.
     let mut targets = Vec::new();
     let mut func_types: Vec<(NodeId, Type)> = Vec::new();
     let post_order = PostOrder::new(&plan.nodes, |node| plan.subtree_iter(node), expr_id);
     for (id, expr) in post_order.expressions() {
+        if plan.is_imported_node(id) {
+            continue;
+        }
         match expr {
             Expression::ArrayLiteral(_) | Expression::Index(_) | Expression::Parameter(_) => {}
             Expression::ScalarFunction(ScalarFunction { is_window, .. }) => {

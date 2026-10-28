@@ -1,4 +1,5 @@
 use crate::audit::policy::AuditPolicyId;
+use crate::catalog::pico_view::ViewId;
 use crate::plugin::PluginIdentifier;
 use crate::schema::{
     Distribution, IndexDef, IndexOption, PrivilegeDef, RoutineLanguage, RoutineParams,
@@ -248,6 +249,20 @@ impl std::fmt::Display for Op {
                     f,
                     "DdlPrepare({schema_version}, RenameProcedure({routine_id}, {old_name} -> {new_name}))"
                 )
+            }
+            Self::DdlPrepare {
+                schema_version,
+                ddl: Ddl::CreateView { id, name, .. },
+                ..
+            } => {
+                write!(f, "DdlPrepare({schema_version}, CreateView({id}, {name}))")
+            }
+            Self::DdlPrepare {
+                schema_version,
+                ddl: Ddl::DropView { id, .. },
+                ..
+            } => {
+                write!(f, "DdlPrepare({schema_version}, DropView({id}))")
             }
             Self::DdlCommit => write!(f, "DdlCommit"),
             Self::DdlAbort { cause } => write!(f, "DdlAbort({cause})"),
@@ -1125,6 +1140,17 @@ pub enum Ddl {
     },
     Backup {
         timestamp: i64,
+    },
+    CreateView {
+        id: ViewId,
+        name: SmolStr,
+        columns: Vec<SmolStr>,
+        query: SmolStr,
+        owner: UserId,
+    },
+    DropView {
+        id: ViewId,
+        initiator: UserId,
     },
 }
 

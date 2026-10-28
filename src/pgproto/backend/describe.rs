@@ -50,6 +50,7 @@ pub enum CommandTag {
     CreateProcedure,
     CreateRole,
     CreateTable,
+    CreateView,
     CreateIndex,
     CreatePlugin,
     CreateSchema,
@@ -58,6 +59,7 @@ pub enum CommandTag {
     DropProcedure,
     DropRole,
     DropTable,
+    DropView,
     Deallocate,
     DeallocateAll,
     Delete,
@@ -128,6 +130,8 @@ impl CommandTag {
             Self::Update => "UPDATE",
             Self::CreateProcedure => "CREATE PROCEDURE",
             Self::DropProcedure => "DROP PROCEDURE",
+            Self::CreateView => "CREATE VIEW",
+            Self::DropView => "DROP VIEW",
             Self::CallProcedure => "CALL",
             Self::RenameIndex => "RENAME INDEX",
             Self::RenameRoutine => "RENAME ROUTINE",
@@ -189,6 +193,8 @@ impl From<CommandTag> for QueryType {
             | CommandTag::RemoveTier
             | CommandTag::ChangeConfig
             | CommandTag::DropProcedure
+            | CommandTag::CreateView
+            | CommandTag::DropView
             | CommandTag::AlterSystemLocal => QueryType::Ddl,
             CommandTag::Delete
             | CommandTag::Insert
@@ -243,6 +249,8 @@ impl TryFrom<&Node<'_>> for CommandTag {
                 Ddl::CreateSchema => Ok(CommandTag::CreateSchema),
                 Ddl::DropSchema => Ok(CommandTag::DropSchema),
                 Ddl::DropProc { .. } => Ok(CommandTag::DropProcedure),
+                Ddl::CreateView { .. } => Ok(CommandTag::CreateView),
+                Ddl::DropView { .. } => Ok(CommandTag::DropView),
                 Ddl::DropIndex { .. } => Ok(CommandTag::DropIndex),
                 Ddl::RenameIndex { .. } => Ok(CommandTag::RenameIndex),
                 Ddl::RenameRoutine { .. } => Ok(CommandTag::RenameRoutine),

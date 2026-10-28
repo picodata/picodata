@@ -1064,6 +1064,12 @@ pub fn get_op_type_and_table(op: &Op) -> Vec<(&str, SmolStr)> {
             Ddl::DropProcedure { id, .. } => {
                 operations.push(("ddl_drop_procedure", id.to_smolstr()));
             }
+            Ddl::CreateView { name, .. } => {
+                operations.push(("ddl_create_view", name.clone()));
+            }
+            Ddl::DropView { id, .. } => {
+                operations.push(("ddl_drop_view", id.to_smolstr()));
+            }
             Ddl::RenameProcedure {
                 old_name, new_name, ..
             } => {
