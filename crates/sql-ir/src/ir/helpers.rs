@@ -535,19 +535,15 @@ impl Plan {
                         writeln!(buf, "OrderBy")?;
                         writeln_with_tabulation(buf, tabulation_number + 1, "Order_by_elements:")?;
                         for element in order_by_elements {
-                            let order_by_entity_str = match element.entity {
-                                OrderByEntity::Expression { expr_id } => {
-                                    let order_by_expr = self.get_expression_node(expr_id);
-                                    if let Ok(order_by_expr) = order_by_expr {
-                                        format!("{order_by_expr:?}")
-                                    } else {
-                                        "?".to_string()
-                                    }
-                                }
-                                OrderByEntity::Index { value } => format!("{value}"),
-                            };
-                            let order_by_type = element.order_type;
-                            writeln_with_tabulation(buf, tabulation_number + 2, format!("Order_by_element: {order_by_entity_str} [order_type = {order_by_type:?}]").as_str())?;
+                            formatted_tabulate(buf, tabulation_number + 2)?;
+                            write!(buf, "Order_by_element: ")?;
+                            if let OrderByEntity::Index { value } = element.entity {
+                                write!(buf, "{value} ")?;
+                            }
+                            writeln!(buf, "[order_type = {:?}]", element.order_type)?;
+                            if let OrderByEntity::Expression { expr_id } = element.entity {
+                                self.formatted_arena_node(buf, tabulation_number + 3, expr_id)?;
+                            }
                         }
                     }
                     Relational::Values(Values { rows, .. }) => {

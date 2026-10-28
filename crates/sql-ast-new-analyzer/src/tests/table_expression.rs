@@ -1439,9 +1439,19 @@ fn group_by_same_exists_subquery() {
 
 #[test]
 fn group_by_whole_multiset_match() {
-    insta::assert_snapshot!(
-        analyzed(r#"WITH x AS (VALUES (1)) SELECT (SELECT x."COLUMN_1" ORDER BY x."COLUMN_1" LIMIT 1) FROM x GROUP BY (SELECT x."COLUMN_1" ORDER BY x."COLUMN_1" LIMIT 1)"#, &[]),
-        @r#"WITH x AS (VALUES (1::int)) SELECT (SELECT x."COLUMN_1"::int ORDER BY x."COLUMN_1"::int ASC LIMIT 1)::int FROM x GROUP BY (SELECT x."COLUMN_1"::int ORDER BY x."COLUMN_1"::int ASC LIMIT 1)::int"#
+    let query = concat!(
+        r#"WITH x AS (VALUES (1)) "#,
+        r#"SELECT (SELECT x."COLUMN_1" ORDER BY x."COLUMN_1" LIMIT 1) FROM x "#,
+        r#"GROUP BY (SELECT x."COLUMN_1" ORDER BY x."COLUMN_1" LIMIT 1)"#,
+    );
+    assert_eq!(
+        analyzed(query, &[]),
+        concat!(
+            r#"WITH x AS (VALUES (1::int)) "#,
+            r#"SELECT (SELECT x."COLUMN_1"::int ORDER BY x."COLUMN_1"::int ASC LIMIT 1)::int "#,
+            r#"FROM x "#,
+            r#"GROUP BY (SELECT x."COLUMN_1"::int ORDER BY x."COLUMN_1"::int ASC LIMIT 1)::int"#,
+        )
     );
 }
 

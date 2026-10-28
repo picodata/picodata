@@ -8,10 +8,10 @@ use sql_frontend::frontend::sql::Ast;
 use sql_ir::ir::metadata::Metadata;
 use sql_ir::ir::node::expression::Expression;
 use sql_ir::ir::node::relational::Relational;
-use sql_ir::ir::node::{Projection, ReferenceAsteriskSource};
+use sql_ir::ir::node::{Projection, Reference, ReferenceAsteriskSource, ReferenceTarget};
 use sql_ir::ir::relation::{ColumnRole, SpaceEngine};
 use sql_ir::ir::tree::traversal::PostOrder;
-use sql_ir::ir::types::{DerivedType, UnrestrictedType};
+use sql_ir::ir::types::{DerivedType, NestedType, UnrestrictedType};
 use sql_ir::ir::Plan;
 
 use super::{AnalyzedAst, AstTranslator};
@@ -425,6 +425,18 @@ fn star_tags(plan: &Plan) -> Vec<Vec<Option<ReferenceAsteriskSource>>> {
         .collect()
 }
 
+/// DISTINCT flag of every projection, in post-order: `formatted_arena` does
+/// not print it.
+fn distinct_flags(plan: &Plan) -> Vec<bool> {
+    let top = plan.get_top().expect("expected plan top");
+    PostOrder::new(&plan.nodes, |node| plan.nodes.rel_iter(node), top)
+        .filter_map(|(id, _)| match plan.get_relation_node(id) {
+            Ok(Relational::Projection(Projection { is_distinct, .. })) => Some(*is_distinct),
+            _ => None,
+        })
+        .collect()
+}
+
 fn new_star_tags(query: &str) -> Vec<Vec<Option<ReferenceAsteriskSource>>> {
     let meta = catalog();
     let plan = analyzed(query, &[], &meta)
@@ -442,6 +454,8 @@ fn assert_same_as_old(query: &str) {
     );
     let old = transform_into_plan_old(query, &[], &meta).expect("expected old plan");
     pretty_assertions::assert_eq!(new_star_tags(query), star_tags(&old), "asterisk marks");
+    let new = analyzed(query, &[], &meta).translate().unwrap();
+    assert_eq!(distinct_flags(&new), distinct_flags(&old), "DISTINCT");
 }
 
 /// An unaliased item is named after the column it reads, otherwise `col_N`
@@ -1006,19 +1020,507 @@ fn set_operation_operand_with_own_with() {
     assert!(arena.contains("Alias [name = b]"));
 }
 
-/// ORDER BY and LIMIT are not translated yet, so they must not be dropped silently.
+/// SQL applies ORDER BY and LIMIT written after an operand to the whole
+/// operation, so such an operand is read as `SELECT * FROM (operand)`; the
+/// old grammar parses only that form.
 #[test]
-fn order_by_and_limit_unsupported() {
+fn set_operation_operand_with_order_by_or_limit() {
     let meta = catalog();
-    for query in [
-        "SELECT a AS a FROM t1 LIMIT 1",
-        "SELECT a AS a FROM t1 ORDER BY 1",
-        "SELECT a AS a FROM t1 UNION SELECT a AS a FROM t3 LIMIT 1",
-        "SELECT a AS a FROM t1 UNION SELECT a AS a FROM t3 ORDER BY 1",
-        "(SELECT a AS a FROM t1 LIMIT 1) UNION ALL SELECT a AS a FROM t3",
+    for (query, explicit) in [
+        (
+            "SELECT a AS a FROM t1 UNION ALL (SELECT a AS a FROM t3 LIMIT 1)",
+            "SELECT a AS a FROM t1 UNION ALL SELECT * FROM (SELECT a AS a FROM t3 LIMIT 1)",
+        ),
+        (
+            "(SELECT a AS a FROM t1 LIMIT 1) UNION ALL SELECT a AS a FROM t3",
+            "SELECT * FROM (SELECT a AS a FROM t1 LIMIT 1) UNION ALL SELECT a AS a FROM t3",
+        ),
+        (
+            "SELECT a AS a FROM t1 EXCEPT (SELECT a AS a FROM t3 ORDER BY 1 DESC LIMIT 1)",
+            "SELECT a AS a FROM t1 EXCEPT \
+             SELECT * FROM (SELECT a AS a FROM t3 ORDER BY 1 DESC LIMIT 1)",
+        ),
+        (
+            "(SELECT a AS a FROM t1 ORDER BY 1) UNION SELECT a AS a FROM t3",
+            "SELECT * FROM (SELECT a AS a FROM t1 ORDER BY 1) UNION SELECT a AS a FROM t3",
+        ),
+        // An operation in parentheses with its own LIMIT.
+        (
+            "SELECT a AS a FROM t1 \
+             UNION ALL (SELECT a AS a FROM t3 UNION ALL SELECT a AS a FROM t4 LIMIT 1)",
+            "SELECT a AS a FROM t1 UNION ALL \
+             SELECT * FROM (SELECT a AS a FROM t3 UNION ALL SELECT a AS a FROM t4 LIMIT 1)",
+        ),
+        // Only `*` reads duplicate names by position.
+        (
+            "SELECT a AS x, b AS x FROM t3 UNION ALL (SELECT a AS x, b AS x FROM t4 LIMIT 1)",
+            "SELECT a AS x, b AS x FROM t3 UNION ALL \
+             SELECT * FROM (SELECT a AS x, b AS x FROM t4 LIMIT 1)",
+        ),
     ] {
-        assert!(analyzed(query, &[], &meta).translate().is_err(), "{query}");
+        pretty_assertions::assert_eq!(
+            normalized(&new_arena(query, &meta)),
+            normalized(&old_arena(explicit, &meta)),
+            "{query}"
+        );
+        let old = transform_into_plan_old(explicit, &[], &meta).unwrap();
+        assert_eq!(new_star_tags(query), star_tags(&old), "{query}");
     }
+}
+
+// --------------------------- ORDER BY / LIMIT ---------------------------
+
+#[test]
+fn order_by_and_limit() {
+    for query in [
+        "SELECT a AS a, b AS b FROM t1 ORDER BY 2 DESC, 1",
+        // An expression sorts by the projected columns it reads.
+        "SELECT a AS a, b AS b FROM t1 ORDER BY a + b",
+        "SELECT a AS a FROM t1 ORDER BY t1.a",
+        "SELECT a AS a, count(*) AS c FROM t1 GROUP BY a ORDER BY t1.a + 1",
+        "SELECT a AS a FROM t1 ORDER BY (SELECT 1), t1.a DESC",
+        // NULLS ordering sorts by IS NULL first.
+        "SELECT a AS a FROM t1 ORDER BY a DESC NULLS FIRST",
+        "SELECT a AS a FROM t1 ORDER BY a NULLS LAST",
+        "SELECT a AS a, b AS b FROM t1 ORDER BY a + b DESC NULLS FIRST",
+        "SELECT a AS a FROM t1 LIMIT 0",
+        "SELECT a AS a FROM t1 LIMIT ALL",
+        "SELECT a AS a FROM t1 ORDER BY 1 LIMIT 2",
+        "SELECT DISTINCT a AS a FROM t1 ORDER BY 1",
+        "SELECT 1 AS x ORDER BY 1",
+        "SELECT a AS a, count(*) AS c FROM t1 GROUP BY a ORDER BY 2 DESC",
+        "SELECT a AS a FROM t1 UNION ALL SELECT a AS a FROM t3 ORDER BY 1 LIMIT 1",
+        "SELECT a AS a FROM t1 EXCEPT SELECT a AS a FROM t3 LIMIT 1",
+        "SELECT x AS x FROM (SELECT a AS x FROM t1 ORDER BY 1 LIMIT 3)",
+        "WITH c AS (SELECT a AS a FROM t1 ORDER BY 1 LIMIT 1) SELECT a AS a FROM c",
+        "SELECT a AS a FROM t1 WHERE a = (SELECT a AS a FROM t3 ORDER BY 1 LIMIT 1)",
+    ] {
+        assert_same_as_old(query);
+    }
+}
+
+/// The old grammar parses neither form.
+#[test]
+fn order_by_and_limit_new_only() {
+    let meta = catalog();
+    let arena = new_arena("VALUES (1), (2) ORDER BY 1 LIMIT 1", &meta);
+    assert!(arena.contains("Order_by_element: 1"), "{arena}");
+    assert!(arena.contains("Limit 1"), "{arena}");
+}
+
+/// A bare output name sorts by position; old by a reference to the column.
+#[test]
+fn order_by_name_diverges_from_old() {
+    let meta = catalog();
+    pretty_assertions::assert_eq!(
+        normalized(&new_arena(
+            "SELECT a AS a, b AS b FROM t1 ORDER BY b",
+            &meta
+        )),
+        normalized(&old_arena(
+            "SELECT a AS a, b AS b FROM t1 ORDER BY 2",
+            &meta
+        )),
+    );
+}
+
+/// The AST does not keep an omitted direction apart from ASC.
+#[test]
+fn order_by_explicit_asc_diverges_from_old() {
+    let meta = catalog();
+    pretty_assertions::assert_eq!(
+        normalized(&new_arena("SELECT a AS a FROM t1 ORDER BY 1 ASC", &meta)),
+        normalized(&old_arena("SELECT a AS a FROM t1 ORDER BY 1", &meta)),
+    );
+}
+
+/// A name in a sort expression reads the input column (PostgreSQL); old reads
+/// the output column of that name, here `t1.b`.
+#[test]
+fn order_by_input_column_diverges_from_old() {
+    let meta = catalog();
+    pretty_assertions::assert_eq!(
+        normalized(&new_arena(
+            "SELECT b AS a, a AS b FROM t1 ORDER BY a + 1",
+            &meta
+        )),
+        normalized(&old_arena(
+            "SELECT b AS a, a AS b FROM t1 ORDER BY b + 1",
+            &meta
+        )),
+    );
+}
+
+fn top_names(plan: &Plan) -> Vec<String> {
+    let columns = plan.columns_of(plan.get_top().unwrap()).unwrap();
+    columns.map(|column| column.unwrap().name.into()).collect()
+}
+
+/// `query` sorts by keys outside its select list (old rejects it), so its plan
+/// is old's one for `explicit`, which projects them as trailing items, under a
+/// projection of the first `visible` columns read through a subquery.
+fn assert_hidden_same_as_old(query: &str, explicit: &str, visible: usize) {
+    let old = transform_into_plan_old(explicit, &[], &catalog()).unwrap();
+    assert_projected_back_same_as_old(query, explicit, &top_names(&old)[..visible]);
+}
+
+/// The plan of `query` is old's one for `explicit` under a projection of
+/// `names` read through a subquery.
+fn assert_projected_back_same_as_old(query: &str, explicit: &str, names: &[String]) {
+    let meta = catalog();
+    let mut new = analyzed(query, &[], &meta).translate().unwrap();
+    let old = transform_into_plan_old(explicit, &[], &meta).unwrap();
+    assert_eq!(top_names(&new), names, "{query}");
+    let top = new.get_top().unwrap();
+    let sq = new.get_first_rel_child(top).unwrap();
+    assert!(
+        matches!(new.get_relation_node(sq), Ok(Relational::ScanSubQuery(_))),
+        "{query}"
+    );
+    // Top item `i` reads the subquery column `i`.
+    let items = new
+        .get_row_list(new.get_relational_output(top).unwrap())
+        .unwrap();
+    for (pos, &item) in items.iter().enumerate() {
+        let child = new.get_child_under_alias(item).unwrap();
+        assert!(
+            matches!(
+                new.get_expression_node(child),
+                Ok(Expression::Reference(Reference {
+                    target: ReferenceTarget::Single(t),
+                    position,
+                    ..
+                })) if *t == sq && *position == pos
+            ),
+            "{query}"
+        );
+    }
+    let below = new.get_first_rel_child(sq).unwrap();
+    pretty_assertions::assert_eq!(
+        normalized(&new.formatted_arena_subtree(below).unwrap()),
+        normalized(&old.formatted_arena().unwrap()),
+        "{query}"
+    );
+    // The top projection comes last in post-order.
+    let tags = star_tags(&new);
+    assert_eq!(tags[..tags.len() - 1], star_tags(&old), "{query}");
+    let flags = distinct_flags(&new);
+    assert_eq!(flags[..flags.len() - 1], distinct_flags(&old), "{query}");
+    // LIMIT pushdown expects the projection over ORDER BY to keep every column.
+    new.optimize().unwrap();
+}
+
+/// ORDER BY reads the body by name, so a duplicate name is renamed under it
+/// and restored above it.
+#[test]
+fn order_by_duplicate_names() {
+    for (query, explicit, names) in [
+        (
+            "SELECT a AS c, b AS c FROM t1 ORDER BY 1",
+            "SELECT a AS c, b AS col_1 FROM t1 ORDER BY 1",
+            &["c", "c"][..],
+        ),
+        (
+            "SELECT a AS c, b AS c FROM t1 ORDER BY 2 LIMIT 1",
+            "SELECT a AS c, b AS col_1 FROM t1 ORDER BY 2 LIMIT 1",
+            &["c", "c"],
+        ),
+        // The new name does not clash with an item.
+        (
+            "SELECT a AS c, b AS c, c AS col_1 FROM t1 ORDER BY 1",
+            "SELECT a AS c, b AS col_2, c AS col_1 FROM t1 ORDER BY 1",
+            &["c", "c", "col_1"],
+        ),
+        // Nor does a hidden key.
+        (
+            "SELECT a AS c, b AS c FROM t1 ORDER BY e",
+            "SELECT a AS c, b AS col_1, e AS col_2 FROM t1 ORDER BY col_2",
+            &["c", "c"],
+        ),
+        (
+            "SELECT 1 AS c, 2 AS c ORDER BY 1",
+            "SELECT 1 AS c, 2 AS col_1 ORDER BY 1",
+            &["c", "c"],
+        ),
+        // A set operation is named by its left operand.
+        (
+            "SELECT a AS c, a AS c FROM t1 UNION ALL SELECT a AS x, a AS y FROM t3 ORDER BY 1",
+            "SELECT a AS c, a AS col_1 FROM t1 UNION ALL SELECT a AS x, a AS y FROM t3 ORDER BY 1",
+            &["c", "c"],
+        ),
+    ] {
+        let names: Vec<String> = names.iter().map(|name| name.to_string()).collect();
+        assert_projected_back_same_as_old(query, explicit, &names);
+    }
+    // An operand under LIMIT, which old does not parse.
+    let query = "(SELECT a AS c, a AS c FROM t1 LIMIT 1) \
+                 UNION ALL SELECT a AS x, a AS y FROM t3 ORDER BY 1";
+    let new = analyzed(query, &[], &catalog()).translate().unwrap();
+    assert_eq!(top_names(&new), ["c", "c"]);
+}
+
+/// SQL writes the items of `*` back as `*`, so a `*` with a duplicate name
+/// is expanded into references before it is renamed.
+#[test]
+fn order_by_duplicate_names_of_asterisk() {
+    for (query, explicit, names) in [
+        (
+            "SELECT * FROM t3 JOIN t4 ON true ORDER BY 3",
+            "SELECT t3.a AS a, t3.b AS b, t4.a AS col_1, t4.b AS col_2 \
+             FROM t3 JOIN t4 ON true ORDER BY 3",
+            &["a", "b", "a", "b"][..],
+        ),
+        (
+            "SELECT * FROM t3 JOIN t4 ON true ORDER BY 3 LIMIT 1",
+            "SELECT t3.a AS a, t3.b AS b, t4.a AS col_1, t4.b AS col_2 \
+             FROM t3 JOIN t4 ON true ORDER BY 3 LIMIT 1",
+            &["a", "b", "a", "b"],
+        ),
+        (
+            "SELECT * FROM t3 JOIN t4 ON true ORDER BY 1 + 1",
+            "SELECT t3.a AS a, t3.b AS b, t4.a AS col_1, t4.b AS col_2, 1 + 1 AS col_3 \
+             FROM t3 JOIN t4 ON true ORDER BY col_3",
+            &["a", "b", "a", "b"],
+        ),
+        // A `*` without a duplicate stays.
+        (
+            "SELECT t3.*, t4.* FROM t3 JOIN t4 ON true ORDER BY 3",
+            "SELECT t3.*, t4.a AS col_1, t4.b AS col_2 FROM t3 JOIN t4 ON true ORDER BY 3",
+            &["a", "b", "a", "b"],
+        ),
+        // The whole `*` is expanded, not only its duplicate.
+        (
+            "SELECT a, * FROM t3 ORDER BY 1",
+            "SELECT a, t3.a AS col_1, t3.b AS b FROM t3 ORDER BY 1",
+            &["a", "a", "b"],
+        ),
+    ] {
+        let names: Vec<String> = names.iter().map(|name| name.to_string()).collect();
+        assert_projected_back_same_as_old(query, explicit, &names);
+    }
+}
+
+/// Storage cannot compare arrays, so an array sort key is rejected: a column
+/// by name, by position, under NULLS ordering and as a hidden key, and an
+/// expression read in place.
+#[test]
+fn order_by_array_column() {
+    let mut meta = catalog();
+    meta.add_sharded(
+        "arr",
+        &[
+            ("a", UnrestrictedType::Integer, false),
+            ("xs", UnrestrictedType::Array(NestedType::Integer), true),
+        ],
+        &["a"],
+        &["a"],
+    );
+    for query in [
+        "SELECT * FROM arr ORDER BY xs",
+        "SELECT * FROM arr ORDER BY 2",
+        "SELECT * FROM arr ORDER BY 2 NULLS LAST",
+        "SELECT * FROM arr ORDER BY arr.xs",
+        "SELECT a FROM arr ORDER BY xs",
+        "SELECT xs FROM arr UNION ALL SELECT xs FROM arr ORDER BY 1",
+        "SELECT a FROM arr ORDER BY ARRAY[a]",
+        "SELECT a FROM arr ORDER BY ARRAY[a] NULLS LAST",
+        "SELECT a FROM arr ORDER BY (SELECT xs FROM arr LIMIT 1)",
+    ] {
+        let err = analyzed(query, &[], &meta).translate().unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "invalid expression: Array is not supported as a sort type for ORDER BY",
+            "{query}"
+        );
+    }
+    for query in [
+        "SELECT * FROM arr ORDER BY 1",
+        "SELECT a FROM arr ORDER BY ARRAY[a][1] DESC",
+    ] {
+        analyzed(query, &[], &meta).translate().unwrap();
+    }
+}
+
+/// Only `*` reads a name its source repeats, so the source is renamed first
+/// and the `*` is expanded over it.
+#[test]
+fn order_by_duplicate_names_of_asterisk_over_duplicates() {
+    for (query, explicit, names) in [
+        (
+            "SELECT * FROM (SELECT a AS x, b AS x FROM t3) AS s ORDER BY 2",
+            "SELECT s.x AS x, s.col_1 AS col_1 \
+             FROM (SELECT a AS x, b AS col_1 FROM t3) AS s ORDER BY 2",
+            &["x", "x"][..],
+        ),
+        (
+            "SELECT * FROM (SELECT * FROM t3 JOIN t4 ON true) AS s ORDER BY 3",
+            "SELECT s.a AS a, s.b AS b, s.col_1 AS col_1, s.col_2 AS col_2 \
+             FROM (SELECT t3.a AS a, t3.b AS b, t4.a AS col_1, t4.b AS col_2 \
+             FROM t3 JOIN t4 ON true) AS s ORDER BY 3",
+            &["a", "b", "a", "b"],
+        ),
+        (
+            "SELECT * FROM (SELECT a AS x, b AS x FROM t3) AS s ORDER BY 1 + 1",
+            "SELECT s.x AS x, s.col_1 AS col_1, 1 + 1 AS col_2 \
+             FROM (SELECT a AS x, b AS col_1 FROM t3) AS s ORDER BY col_2",
+            &["x", "x"],
+        ),
+        (
+            "SELECT * FROM (SELECT a AS id, a AS x, b AS x FROM t3) AS s WHERE id > 2 ORDER BY 3",
+            "SELECT s.id AS id, s.x AS x, s.col_1 AS col_1 FROM \
+             (SELECT a AS id, a AS x, b AS col_1 FROM t3) AS s WHERE id > 2 ORDER BY 3",
+            &["id", "x", "x"],
+        ),
+        (
+            "SELECT * FROM (SELECT 1 AS x) JOIN (SELECT 2 AS x) ON true ORDER BY 2",
+            "SELECT unnamed_subquery.x AS x, unnamed_subquery_1.x AS col_1 \
+             FROM (SELECT 1 AS x) AS unnamed_subquery \
+             JOIN (SELECT 2 AS x) AS unnamed_subquery_1 ON true ORDER BY 2",
+            &["x", "x"],
+        ),
+        (
+            "SELECT * FROM (SELECT a AS x FROM t3) JOIN (SELECT a AS x FROM t4) ON true \
+             WHERE true ORDER BY 1 + 1",
+            "SELECT unnamed_subquery.x AS x, unnamed_subquery_1.x AS col_1, 1 + 1 AS col_2 \
+             FROM (SELECT a AS x FROM t3) AS unnamed_subquery \
+             JOIN (SELECT a AS x FROM t4) AS unnamed_subquery_1 \
+             ON true WHERE true ORDER BY col_2",
+            &["x", "x"],
+        ),
+        // The source is one side of a join.
+        (
+            "SELECT s.* FROM (SELECT a AS x, b AS x FROM t3) AS s JOIN t4 ON true ORDER BY 2",
+            "SELECT s.x AS x, s.col_1 AS col_1 \
+             FROM (SELECT a AS x, b AS col_1 FROM t3) AS s JOIN t4 ON true ORDER BY 2",
+            &["x", "x"],
+        ),
+        // The source restored its names after its own ORDER BY: it is read
+        // below the restore, which would only be renamed again.
+        (
+            "SELECT * FROM (SELECT a AS x, b AS x FROM t3 ORDER BY 2) AS s ORDER BY 2",
+            "SELECT s.x AS x, s.col_1 AS col_1 \
+             FROM (SELECT a AS x, b AS col_1 FROM t3 ORDER BY 2) AS s ORDER BY 2",
+            &["x", "x"],
+        ),
+        (
+            "SELECT * FROM (SELECT a AS x, b AS x FROM t3 ORDER BY 2 LIMIT 1) AS s ORDER BY 2",
+            "SELECT s.x AS x, s.col_1 AS col_1 \
+             FROM (SELECT a AS x, b AS col_1 FROM t3 ORDER BY 2 LIMIT 1) AS s ORDER BY 2",
+            &["x", "x"],
+        ),
+    ] {
+        let names: Vec<String> = names.iter().map(|name| name.to_string()).collect();
+        assert_projected_back_same_as_old(query, explicit, &names);
+    }
+
+    // The wrapper of an operand with ORDER BY reads names its operand
+    // restored (old does not parse the operand).
+    let meta = catalog();
+    let query =
+        "(SELECT a AS x, b AS x FROM t3 ORDER BY 2) UNION ALL SELECT a, b FROM t4 ORDER BY 2";
+    let plan = analyzed(query, &[], &meta).translate().unwrap();
+    assert_eq!(top_names(&plan), ["x", "x"]);
+    let sq = plan.get_first_rel_child(plan.get_top().unwrap()).unwrap();
+    let sorted = plan.get_first_rel_child(sq).unwrap();
+    let names = plan.columns_of(sorted).unwrap();
+    let names: Vec<String> = names.map(|column| column.unwrap().name.into()).collect();
+    assert_eq!(names, ["x", "col_1"]);
+}
+
+/// A key the select list does not project sorts by a hidden item.
+#[test]
+fn order_by_hidden_column() {
+    for (query, explicit, visible) in [
+        (
+            "SELECT a AS a FROM t1 ORDER BY b",
+            "SELECT a AS a, b AS col_1 FROM t1 ORDER BY col_1",
+            1,
+        ),
+        (
+            "SELECT a AS a FROM t1 ORDER BY a + b DESC",
+            "SELECT a AS a, a + b AS col_1 FROM t1 ORDER BY col_1 DESC",
+            1,
+        ),
+        (
+            "SELECT a AS a, b AS b FROM t1 ORDER BY 2, c, e",
+            "SELECT a AS a, b AS b, c AS col_1, e AS col_2 FROM t1 ORDER BY 2, col_1, col_2",
+            2,
+        ),
+        // A later key reads the hidden item of an earlier one.
+        (
+            "SELECT a AS a FROM t1 ORDER BY b, b + 1",
+            "SELECT a AS a, b AS col_1 FROM t1 ORDER BY col_1, col_1 + 1",
+            1,
+        ),
+        // The name does not clash with an item.
+        (
+            "SELECT a AS col_1 FROM t1 ORDER BY b",
+            "SELECT a AS col_1, b AS col_2 FROM t1 ORDER BY col_2",
+            1,
+        ),
+        (
+            "SELECT a AS a FROM t1 ORDER BY b NULLS FIRST LIMIT 1",
+            "SELECT a AS a, b AS col_1 FROM t1 ORDER BY col_1 NULLS FIRST LIMIT 1",
+            1,
+        ),
+        (
+            "SELECT a AS a FROM t1 GROUP BY a ORDER BY count(*)",
+            "SELECT a AS a, count(*) AS col_1 FROM t1 GROUP BY a ORDER BY col_1",
+            1,
+        ),
+        (
+            "SELECT a AS a FROM t1 GROUP BY a ORDER BY count(*) LIMIT 2",
+            "SELECT a AS a, count(*) AS col_1 FROM t1 GROUP BY a ORDER BY col_1 LIMIT 2",
+            1,
+        ),
+        // The projection owns the subquery of a hidden key.
+        (
+            "SELECT a AS a FROM t1 ORDER BY b + (SELECT 1) LIMIT 1",
+            "SELECT a AS a, b + (SELECT 1) AS col_1 FROM t1 ORDER BY col_1 LIMIT 1",
+            1,
+        ),
+        // A key without columns may reach storage as a position: it is hidden too.
+        (
+            "SELECT a AS a FROM t1 ORDER BY 1 + 1",
+            "SELECT a AS a, 1 + 1 AS col_1 FROM t1 ORDER BY col_1",
+            1,
+        ),
+        (
+            "SELECT 1 AS x ORDER BY 1 + 1",
+            "SELECT 1 AS x, 1 + 1 AS col_1 ORDER BY col_1",
+            1,
+        ),
+        // A parameter is a constant key, as in PostgreSQL; old rejects it.
+        (
+            "SELECT a AS a FROM t1 ORDER BY $1",
+            "SELECT a AS a, $1 AS col_1 FROM t1 ORDER BY col_1",
+            1,
+        ),
+        // A projected key under DISTINCT repeats the item, so the groups stay.
+        (
+            "SELECT DISTINCT a + 1 AS x FROM t1 ORDER BY a + 1",
+            "SELECT DISTINCT a + 1 AS x, a + 1 AS col_1 FROM t1 ORDER BY col_1",
+            1,
+        ),
+    ] {
+        assert_hidden_same_as_old(query, explicit, visible);
+    }
+}
+
+/// Old sums the sorted output, not each group (PostgreSQL).
+#[test]
+fn order_by_aggregate_diverges_from_old() {
+    let meta = catalog();
+    let query = "SELECT a AS a, count(*) AS c FROM t1 GROUP BY a ORDER BY sum(a)";
+    let old = old_arena(query, &meta);
+    let old_order_by = old.split("relation: OrderBy").nth(1).unwrap();
+    let old_order_by = old_order_by.split("Children:").next().unwrap();
+    assert!(old_order_by.contains("ScalarFunction [name = sum"), "{old}");
+    assert_hidden_same_as_old(
+        query,
+        "SELECT a AS a, count(*) AS c, sum(a) AS col_1 FROM t1 GROUP BY a ORDER BY col_1",
+        2,
+    );
 }
 
 /// Operands keep their own types: the plan unifies them at the set operation
@@ -1606,9 +2108,11 @@ fn volatile_functions() {
         "SELECT count(pico_instance_uuid()) AS x FROM t1",
         "VALUES (pico_instance_uuid())",
         "SELECT pico_instance_uuid() AS x FROM t1 GROUP BY x",
+        "SELECT pico_instance_uuid() AS x FROM t1 ORDER BY 1",
         "SELECT CASE pico_instance_uuid() WHEN 'x' THEN 1 ELSE 2 END AS x",
         "SELECT CASE WHEN true THEN pico_instance_uuid() ELSE 'x' END AS x",
         "SELECT a AS a FROM t1 WHERE (SELECT pico_instance_uuid() AS x) = 'x'",
+        "SELECT a AS a FROM t1 ORDER BY (SELECT pico_instance_uuid() AS x)",
     ] {
         assert_typed_same_as_old(query);
     }
@@ -1623,6 +2127,12 @@ fn volatile_functions() {
         .explicit_output()
         .unwrap();
     assert!(plan.contains_volatile(output, true).unwrap());
+
+    // Output names sort by position in the new pipeline, by reference in the old one.
+    assert_eq!(
+        new_arena("SELECT pico_instance_uuid() AS x FROM t1 ORDER BY x", &meta),
+        new_arena("SELECT pico_instance_uuid() AS x FROM t1 ORDER BY 1", &meta)
+    );
 }
 
 /// Old leaves an expression's GROUP BY ordinal as a constant, even for a volatile call.

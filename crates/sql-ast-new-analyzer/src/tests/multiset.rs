@@ -816,9 +816,15 @@ fn values_limit() {
 
 #[test]
 fn values_in_from() {
-    insta::assert_snapshot!(
-        analyzed(r#"SELECT "COLUMN_2", "COLUMN_1" FROM (VALUES (1, 'a'), (2, 'b'))"#, &[]),
-        @r#"SELECT "COLUMN_2"::text, "COLUMN_1"::int FROM (VALUES (1::int, 'a'::text), (2::int, 'b'::text))"#
+    assert_eq!(
+        analyzed(
+            r#"SELECT "COLUMN_2", "COLUMN_1" FROM (VALUES (1, 'a'), (2, 'b'))"#,
+            &[]
+        ),
+        concat!(
+            r#"SELECT "COLUMN_2"::text, "COLUMN_1"::int "#,
+            r#"FROM (VALUES (1::int, 'a'::text), (2::int, 'b'::text))"#,
+        )
     );
 }
 

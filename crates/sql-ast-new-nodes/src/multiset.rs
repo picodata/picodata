@@ -430,8 +430,10 @@ impl<'q> OrderBy<'q, Raw> {
     pub fn len(&self) -> usize {
         self.elems.len()
     }
+}
 
-    pub fn into_elements(self) -> Vec<OrderByElement<'q, Raw>> {
+impl<'q, State: AstState<'q>> OrderBy<'q, State> {
+    pub fn into_elements(self) -> Vec<OrderByElement<'q, State>> {
         self.elems
     }
 }
@@ -473,8 +475,8 @@ impl<'q, State: AstState<'q>> Render<'q, State> for OrderByElement<'q, State> {
     }
 }
 
-impl<'q> OrderByElement<'q, Raw> {
-    pub fn into_parts(self) -> (OrdrByGrpByElem<'q, Raw>, OrderByDirection, OrderByNulls) {
+impl<'q, State: AstState<'q>> OrderByElement<'q, State> {
+    pub fn into_parts(self) -> (OrdrByGrpByElem<'q, State>, OrderByDirection, OrderByNulls) {
         (self.expr, self.direction, self.nulls)
     }
 }
@@ -703,10 +705,11 @@ impl<'q> Cte<'q, Raw> {
 pub struct ValuesStmt<'q, State: AstState<'q>> {
     // This is [`Vec<Vec<Expr>>`] and this is bad (but how bad?), some day improve it
     rows: Vec<ValuesRow<'q, State>>,
-    /// The output columns the statement derives, PostgreSQL-style: the `k`-th
-    /// column is named `COLUMN_{k}` (1-based) and typed with the common type of
-    /// every row's `k`-th expression. Names are filled at binding. Types stay
-    /// unknown until type derivation. Nothing in the [`Raw`] state.
+    /// The output columns the statement derives: the `k`-th column is named
+    /// `COLUMN_{k}` (1-based), as in the old pipeline (PostgreSQL names it
+    /// `column{k}`), and typed with the common type of every row's `k`-th
+    /// expression. Names are filled at binding. Types stay unknown until type
+    /// derivation. Nothing in the [`Raw`] state.
     columns: State::ValuesColumnsT,
 }
 

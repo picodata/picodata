@@ -1,4 +1,3 @@
-// `clippy::todo` joins the list once the remaining `todo!()` are translated.
 #![cfg_attr(
     not(test),
     deny(
@@ -17,7 +16,7 @@
 )]
 #![allow(rustdoc::private_intra_doc_links)]
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use smol_str::{format_smolstr, SmolStr};
 
@@ -28,7 +27,8 @@ use sql_ast_new_nodes::expr::{
     TimeFunction, Trim, TrimKind, UnaryOp, UnaryOperation, ValuesRow,
 };
 use sql_ast_new_nodes::multiset::{
-    Cte, MultisetInner, MultisetStmt, OpDupElimination, Operation, OperationKind, ValuesStmt,
+    Cte, Limit, MultisetInner, MultisetStmt, OpDupElimination, Operation, OperationKind, OrderBy,
+    OrderByDirection, OrderByElement, OrderByNulls, ValuesStmt,
 };
 use sql_ast_new_nodes::select::{ProjectionExpr, SelectStmt};
 use sql_ast_new_nodes::table_expression::{
@@ -39,21 +39,30 @@ use sql_ast_new_nodes::{Analyzed, Ident, Node, SqlOption, SqlOptionParameter, Sq
 
 use sql_ast_new_nodes::AbstractSyntaxTree;
 
+use sql_ir::errors::{Entity, SbroadError};
 use sql_ir::ir::aliases::AliasGenerator;
+use sql_ir::ir::columns::RelColumn;
 use sql_ir::ir::expression::{FunctionFeature, Substring as IrSubstring, TrimKind as IrTrimKind};
 use sql_ir::ir::function::Function;
 use sql_ir::ir::index::Index;
-use sql_ir::ir::node::expression::MutExpression;
+use sql_ir::ir::node::expression::{Expression, MutExpression};
+use sql_ir::ir::node::relational::Relational;
 use sql_ir::ir::node::{
-    ArrayLiteral, BoolExpr, CountAsterisk, CurrentUser, IndexExpr, NodeId, ReferenceAsteriskSource,
-    ReferenceTarget, ScalarFunction, TimeParameters, Timestamp, Trim as IrTrim,
+    Alias, ArrayLiteral, BoolExpr, CountAsterisk, CurrentUser, IndexExpr, NodeId, Projection,
+    Reference, ReferenceAsteriskSource, ReferenceTarget, ScalarFunction, SelectWithoutScan,
+    TimeParameters, Timestamp, Trim as IrTrim,
 };
-use sql_ir::ir::operator::{Bool, JoinKind as IrJoinKind, Unary};
+use sql_ir::ir::operator::{
+    Bool, JoinKind as IrJoinKind, OrderByElement as IrOrderByElement, OrderByEntity, OrderByType,
+    Unary,
+};
 use sql_ir::ir::options::{OptionKind, OptionParamValue, OptionSpec};
 use sql_ir::ir::subtree_cloner::SubtreeCloner;
-use sql_ir::ir::types::{CastType, DerivedType};
+use sql_ir::ir::tree::traversal::{NodeIter, PostOrder};
+use sql_ir::ir::types::{CastType, DerivedType, UnrestrictedType};
 use sql_ir::ir::value::Value;
 use sql_ir::ir::Plan;
+use sql_ir::utils::get_unnamed_column_alias;
 
 /// A valid query the translator does not support yet (a limitation, not a bug).
 pub(crate) fn unsupported_err(msg: SmolStr) -> AstErr {
@@ -91,6 +100,9 @@ pub(crate) struct Ctx<'q> {
     used_aliases: HashSet<SmolStr>,
     /// Unaliased FROM subqueries, named once every alias is known.
     unnamed_subqueries: Vec<NodeId>,
+    /// Projection that only gives back the names its ORDER BY renamed ->
+    /// the node it reads through a subquery.
+    restores: HashMap<NodeId, NodeId>,
 }
 
 /// Translation state of one statement depth.
@@ -113,6 +125,7 @@ impl Ctx<'_> {
             proj_exprs: Vec::new(),
             used_aliases: HashSet::new(),
             unnamed_subqueries: Vec::new(),
+            restores: HashMap::new(),
         }
     }
 
@@ -252,13 +265,6 @@ impl<'q> NodeTranslator<'q> for MultisetStmt<'q, Analyzed> {
         // Split the whole statement into parts and handle them separately.
         let (ctes, inner, order_by, limit) = self.into_parts();
 
-        // shortcut: reject rather than drop ORDER BY/LIMIT, lift once they are translated.
-        if order_by.is_some() || limit.is_some() {
-            return Err(unsupported_err(format_smolstr!(
-                "ORDER BY and LIMIT are not supported"
-            )));
-        }
-
         // Initialize scope we are entering
         ctx.frames.push(Frame::default());
 
@@ -274,6 +280,37 @@ impl<'q> NodeTranslator<'q> for MultisetStmt<'q, Analyzed> {
             MultisetInner::Values(values) => values.translate(ir, ctx)?,
             MultisetInner::Operation(operation) => operation.translate(ir, ctx)?,
         };
+
+        // Sort keys read the FROM of this scope.
+        let names = match order_by {
+            Some(order_by) => order_by.translate(ir, ctx)?,
+            None => None,
+        };
+
+        // LIMIT ALL is no limit.
+        if let Some(Limit::Value(limit)) = limit {
+            let limit_id = ir.add_limit(ir.get_top()?, limit as u64)?;
+            ir.set_top(limit_id)?;
+        }
+
+        // Hidden sort columns are cut and renamed items get their names back
+        // above LIMIT: its pushdown expects the projection over ORDER BY to
+        // pass every sorted column.
+        if let Some(names) = names {
+            let below = ir.get_top()?;
+            let renames_only = ir.columns_len(below)? == names.len();
+            let top = ir.add_sub_query(below, None)?;
+            let output = ir.add_row_by_indices(top, (0..names.len()).collect(), true, None)?;
+            let items = ir.get_row_list(output)?.to_vec();
+            for (item, name) in items.into_iter().zip(names) {
+                rename_alias(ir, item, name)?;
+            }
+            let proj_id = ir.add_projection(top, output, vec![], vec![], false)?;
+            if renames_only {
+                ctx.restores.insert(proj_id, below);
+            }
+            ir.set_top(proj_id)?;
+        }
 
         // Drop the scope we are leaving; each of its subqueries has an owner.
         let frame = ctx.frames.pop();
@@ -308,6 +345,360 @@ impl<'q> NodeTranslator<'q> for Cte<'q, Analyzed> {
 
         Ok(cte_id)
     }
+}
+
+impl<'q> NodeTranslator<'q> for OrderBy<'q, Analyzed> {
+    /// Names of the body columns when the statement projects them back:
+    /// hidden sort columns follow them or a duplicate name was renamed.
+    type ResType = Option<Vec<SmolStr>>;
+
+    fn translate(self, ir: &mut Plan, ctx: &mut Ctx<'q>) -> AstResult<Self::ResType> {
+        let body = ir.get_top()?;
+        let names = column_names(ir, body)?;
+        let renamed = rename_duplicates(ir, &ctx.restores, body, &names)?;
+        let taken: HashSet<_> = column_names(ir, body)?.into_iter().collect();
+        let mut free = (1..)
+            .map(get_unnamed_column_alias)
+            .filter(|name| !taken.contains(name));
+        let sq = ir.add_sub_query(body, None)?;
+        let types = ir
+            .columns_of(body)?
+            .map(|column| column.map(|column| column.r#type))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut item_pos = HashMap::new();
+        let mut scanned = 0;
+        let mut elems = Vec::new();
+        for elem in self.into_elements() {
+            let key = SortKey {
+                elem,
+                body,
+                sq,
+                types: &types,
+                item_pos: &mut item_pos,
+                scanned: &mut scanned,
+                free: &mut free,
+            };
+            elems.extend(key.translate(ir, ctx)?);
+        }
+        let (order_by_id, proj_id) = ir.add_order_by(sq, elems)?;
+        ctx.attach_subqueries(ir, order_by_id)?;
+        ir.set_top(proj_id)?;
+        let hidden = ir.columns_len(proj_id)? > names.len();
+        Ok((renamed || hidden).then_some(names))
+    }
+}
+
+/// Gives a unique name to each body item whose name an earlier item has:
+/// SQL reads the columns of a subquery by name, so a duplicate name reads
+/// the first column. Returns whether an item was renamed.
+fn rename_duplicates(
+    ir: &mut Plan,
+    restores: &HashMap<NodeId, NodeId>,
+    body: NodeId,
+    names: &[SmolStr],
+) -> AstResult<bool> {
+    let mut taken = HashSet::with_capacity(names.len());
+    let dups: Vec<usize> = (0..names.len())
+        .filter(|&pos| !taken.insert(&names[pos]))
+        .collect();
+    if dups.is_empty() {
+        return Ok(false);
+    }
+    // LIMIT, a set operation and a scan take the names of their (left) child.
+    let mut named = body;
+    while let Relational::Limit(_)
+    | Relational::Union(_)
+    | Relational::UnionAll(_)
+    | Relational::Except(_)
+    | Relational::Intersect(_)
+    | Relational::ScanSubQuery(_)
+    | Relational::ScanCte(_) = ir.get_relation_node(named)?
+    {
+        named = ir.get_first_rel_child(named)?;
+    }
+    let (Relational::Projection(Projection { output, .. })
+    | Relational::SelectWithoutScan(SelectWithoutScan { output, .. })) =
+        ir.get_relation_node(named)?
+    else {
+        return Err(internal_err(format_smolstr!("expected a select list")));
+    };
+    let items = ir.get_row_list(*output)?.to_vec();
+    let dups = dups
+        .into_iter()
+        .map(|pos| items.get(pos).copied())
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(|| internal_err(format_smolstr!("expected an item per column")))?;
+
+    // SQL writes the items of a `*` back as `*`, so each `*` with a duplicate
+    // is expanded into plain references before the renaming.
+    let mut stars = HashSet::new();
+    for &dup in &dups {
+        if let Expression::Reference(Reference {
+            asterisk_source: Some(star),
+            ..
+        }) = ir.get_expression_node(ir.get_child_under_alias(dup)?)?
+        {
+            stars.insert(star.clone());
+        }
+    }
+    let mut sources = HashSet::new();
+    for item in items {
+        let ref_id = ir.get_child_under_alias(item)?;
+        let Expression::Reference(Reference {
+            target,
+            position,
+            asterisk_source: Some(star),
+            ..
+        }) = ir.get_expression_node(ref_id)?
+        else {
+            continue;
+        };
+        if !stars.contains(star) {
+            continue;
+        }
+        let &source = target
+            .first()
+            .ok_or_else(|| internal_err(format_smolstr!("expected a wildcard source")))?;
+        let mut col = RelColumn::new(source, *position);
+        // Each FROM scan will have its own qualifier, including currently unnamed subqueries.
+        while matches!(
+            ir.get_relation_node(col.rel_id)?,
+            Relational::Join(_)
+                | Relational::Selection(_)
+                | Relational::Having(_)
+                | Relational::GroupBy(_)
+        ) {
+            col = ir
+                .column_source(col)?
+                .ok_or_else(|| internal_err(format_smolstr!("expected an input column")))?;
+        }
+        if sources.insert(col.rel_id) {
+            // The names a restore gives back would be renamed again: read below it.
+            if let Relational::ScanSubQuery(_) = ir.get_relation_node(col.rel_id)? {
+                let child = ir.get_first_rel_child(col.rel_id)?;
+                if let Some(&below) = restores.get(&child) {
+                    ir.change_child(col.rel_id, child, below)?;
+                }
+            }
+            let names = column_names(ir, col.rel_id)?;
+            rename_duplicates(ir, restores, col.rel_id, &names)?;
+        }
+        if let MutExpression::Reference(Reference {
+            asterisk_source, ..
+        }) = ir.get_mut_expression_node(ref_id)?
+        {
+            *asterisk_source = None;
+        }
+    }
+
+    // Use anonymous names skipping already used aliases (via `filter`).
+    let mut free = (1..)
+        .map(get_unnamed_column_alias)
+        .filter(|name| !taken.contains(name));
+
+    for dup in dups {
+        let name = free
+            .next()
+            .ok_or_else(|| internal_err(format_smolstr!("expected free name")))?;
+        rename_alias(ir, dup, name)?;
+    }
+
+    Ok(true)
+}
+
+fn column_names(ir: &Plan, rel: NodeId) -> AstResult<Vec<SmolStr>> {
+    Ok(ir
+        .columns_of(rel)?
+        .map(|column| column.map(|column| SmolStr::from(column.name.as_ref())))
+        .collect::<Result<Vec<_>, _>>()?)
+}
+
+fn rename_alias(ir: &mut Plan, alias_id: NodeId, new_name: SmolStr) -> AstResult<()> {
+    match ir.get_mut_expression_node(alias_id)? {
+        MutExpression::Alias(Alias { name, .. }) => {
+            *name = new_name;
+            Ok(())
+        }
+        _ => Err(internal_err(format_smolstr!("expected alias"))),
+    }
+}
+
+/// ORDER BY element over the statement body `body`, read through `sq`.
+struct SortKey<'a, 'q> {
+    elem: OrderByElement<'q, Analyzed>,
+    body: NodeId,
+    sq: NodeId,
+    /// Types of the body columns, before hidden items.
+    types: &'a [DerivedType],
+    /// Input column position -> position of the first item projecting it.
+    item_pos: &'a mut HashMap<usize, usize>,
+    /// Number of items `item_pos` has seen; earlier keys add hidden items.
+    scanned: &'a mut usize,
+    /// Names no body column has, for hidden items.
+    free: &'a mut dyn Iterator<Item = SmolStr>,
+}
+
+impl<'q> NodeTranslator<'q> for SortKey<'_, 'q> {
+    /// The element, preceded by its NULLS ordering if any.
+    type ResType = Vec<IrOrderByElement>;
+
+    fn translate(self, ir: &mut Plan, ctx: &mut Ctx<'q>) -> AstResult<Self::ResType> {
+        let Self {
+            elem,
+            body,
+            sq,
+            types,
+            item_pos,
+            scanned,
+            free,
+        } = self;
+        let (key, direction, nulls) = elem.into_parts();
+        let order_type = match direction {
+            // The AST does not keep an omitted direction apart from ASC.
+            OrderByDirection::Asc => None,
+            OrderByDirection::Desc => Some(OrderByType::Desc),
+        };
+
+        let column = |ir: &mut Plan, pos, col_type| {
+            ir.nodes
+                .add_ref(ReferenceTarget::Single(sq), pos, col_type, None, false)
+        };
+
+        let key_type = match &key {
+            OrdrByGrpByElem::Ordinal(pos) => *types
+                .get(*pos)
+                .ok_or_else(|| internal_err(format_smolstr!("expected a column")))?,
+            OrdrByGrpByElem::Expr(expr) => expr.data_type(),
+        };
+        check_sort_type(key_type)?;
+        let expr_id = match key {
+            OrdrByGrpByElem::Ordinal(pos) if nulls == OrderByNulls::Default => {
+                let entity = OrderByEntity::Index { value: pos + 1 };
+                return Ok(vec![IrOrderByElement { entity, order_type }]);
+            }
+            // NULLS ordering sorts by an expression over the column.
+            OrdrByGrpByElem::Ordinal(pos) => column(ir, pos, key_type),
+            OrdrByGrpByElem::Expr(expr) => {
+                // The key reads the projection input, the same node the select items read.
+                let input = match ir.get_relation_node(body)? {
+                    Relational::Projection(Projection {
+                        child,
+                        group_by,
+                        having,
+                        ..
+                    }) => having.or(*group_by).or(*child),
+                    _ => None,
+                };
+                // An input column is read back from the item projecting it.
+                if let Some(input) = input {
+                    let items = ir.get_row_list(ir.get_relational_output(body)?)?;
+                    for (pos, alias_id) in items.iter().enumerate().skip(*scanned) {
+                        if let Expression::Reference(Reference {
+                            target: ReferenceTarget::Single(target),
+                            position,
+                            ..
+                        }) = ir.get_expression_node(ir.get_child_under_alias(*alias_id)?)?
+                        {
+                            if *target == input {
+                                item_pos.entry(*position).or_insert(pos);
+                            }
+                        }
+                    }
+                    *scanned = items.len();
+                    ir.set_top(input)?;
+                }
+                let sq_cnt = ctx.frame_mut()?.subqueries.len();
+                let key_id = expr.translate(ir, ctx)?;
+                ir.set_top(body)?;
+
+                // The key reads the items in place unless it needs a column
+                // they do not project or an aggregate.
+                let mut moves = Some(Vec::new());
+                let mut has_columns = false;
+                let input = input.map(ReferenceTarget::Single);
+                let tree =
+                    PostOrder::new(&ir.nodes, |node| ir.nodes.expr_iter(node, false), key_id);
+                for (node_id, node) in tree.expressions() {
+                    has_columns |= matches!(node, Expression::SubQueryReference(_));
+                    let item = match node {
+                        Expression::Reference(Reference {
+                            target, position, ..
+                        }) if input.as_ref() == Some(target) => item_pos.get(position),
+                        node if node.is_aggregate_fun() => None,
+                        _ => continue,
+                    };
+                    match (item, moves.as_mut()) {
+                        (Some(&pos), Some(moves)) => moves.push((node_id, pos)),
+                        _ => moves = None,
+                    }
+                    has_columns = true;
+                }
+
+                match moves {
+                    // Storage may read a key without columns as a position.
+                    Some(moves) if has_columns => {
+                        for (ref_id, pos) in moves {
+                            if let MutExpression::Reference(Reference {
+                                target, position, ..
+                            }) = ir.get_mut_expression_node(ref_id)?
+                            {
+                                *target = ReferenceTarget::Single(sq);
+                                *position = pos;
+                            }
+                        }
+                        key_id
+                    }
+                    // Sort by a hidden item after the select list.
+                    _ => {
+                        for sq_id in ctx.frame_mut()?.subqueries.split_off(sq_cnt) {
+                            ir.get_mut_relation_node(body)?.add_sq_child(sq_id);
+                        }
+                        let row = ir.get_relational_output(body)?;
+                        let pos = ir.get_row_list(row)?.len();
+                        let name = free
+                            .next()
+                            .ok_or_else(|| internal_err(format_smolstr!("expected free name")))?;
+                        let alias_id = ir.nodes.add_alias(&name, key_id)?;
+                        ir.get_mut_row_list(row)?.push(alias_id);
+                        let col_type = ir.column_at(RelColumn::new(sq, pos))?.r#type;
+                        column(ir, pos, col_type)
+                    }
+                }
+            }
+        };
+
+        let mut elems = Vec::with_capacity(2);
+        if nulls != OrderByNulls::Default {
+            // `x IS NULL` sorts NULLs last.
+            let mut nulls_id = ir.add_unary(Unary::IsNull, expr_id)?;
+            if nulls == OrderByNulls::First {
+                nulls_id = ir.add_unary(Unary::Not, nulls_id)?;
+            }
+            elems.push(IrOrderByElement {
+                entity: OrderByEntity::Expression { expr_id: nulls_id },
+                order_type: None,
+            });
+        }
+        elems.push(IrOrderByElement {
+            entity: OrderByEntity::Expression { expr_id },
+            order_type,
+        });
+        Ok(elems)
+    }
+}
+
+/// Storage cannot compare arrays.
+fn check_sort_type(col_type: DerivedType) -> AstResult<()> {
+    if matches!(col_type.get(), Some(UnrestrictedType::Array(_))) {
+        return Err(SbroadError::Invalid(
+            Entity::Expression,
+            Some(SmolStr::new_static(
+                "Array is not supported as a sort type for ORDER BY",
+            )),
+        )
+        .into());
+    }
+    Ok(())
 }
 
 /// A statement nested in an expression.
@@ -359,8 +750,8 @@ impl<'q> NodeTranslator<'q> for Operation<'q, Analyzed> {
             right,
         } = self;
 
-        let left_id = left.translate(ir, ctx)?;
-        let right_id = right.translate(ir, ctx)?;
+        let left_id = operand(*left, ir, ctx)?;
+        let right_id = operand(*right, ir, ctx)?;
 
         let op_id = match (op, dup_elimination) {
             (OperationKind::Union, dup) => {
@@ -384,6 +775,24 @@ impl<'q> NodeTranslator<'q> for Operation<'q, Analyzed> {
         ir.set_top(op_id)?;
         Ok(())
     }
+}
+
+/// Root of a set operation operand. SQL applies ORDER BY and LIMIT written
+/// after an operand to the whole operation, so such an operand is read as
+/// `SELECT * FROM (operand)`: only `*` reads its duplicate names by position.
+fn operand<'q>(
+    stmt: MultisetStmt<'q, Analyzed>,
+    ir: &mut Plan,
+    ctx: &mut Ctx<'q>,
+) -> AstResult<NodeId> {
+    let wrap = stmt.order_by.is_some() || stmt.limit.is_some();
+    let root = stmt.translate(ir, ctx)?;
+    if !wrap {
+        return Ok(root);
+    }
+    let sq_id = ir.add_sub_query(root, None)?;
+    ctx.unnamed_subqueries.push(sq_id);
+    Ok(ir.add_proj_star(sq_id, false)?)
 }
 
 impl<'q> NodeTranslator<'q> for ValuesStmt<'q, Analyzed> {
@@ -862,7 +1271,10 @@ impl<'q> NodeTranslator<'q> for Expr<'q, Analyzed> {
             }
             // Not translated yet:
             // - WindowFunction: separate milestone (Projection windows, Over/Window nodes).
-            other => todo!("{}", other.kind_name()),
+            other => Err(unsupported_err(format_smolstr!(
+                "{} is not supported",
+                other.kind_name()
+            ))),
         }
     }
 }

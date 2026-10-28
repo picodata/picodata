@@ -123,11 +123,13 @@ fn parse_limit(pair: Pair<'_, Rule>) -> AstResult<Limit> {
         .ok_or_else(|| parser_err(format_smolstr!("expected limit <value> or limit all")))?;
     match pair.as_rule() {
         Rule::Unsigned => {
-            let limit = pair
-                .as_str()
-                .parse::<usize>()
-                .map_err(|_| syntax_err(format_smolstr!("limit must be unsigned integer")))?;
-            Ok(Limit::Value(limit))
+            let limit = pair.as_str().parse::<i64>().map_err(|_| {
+                syntax_err(format_smolstr!(
+                    "value doesn't fit into integer range: {}",
+                    pair.as_str()
+                ))
+            })?;
+            Ok(Limit::Value(limit as usize))
         }
         Rule::LimitAll => Ok(Limit::All),
         _ => Err(unexpected_rule_error(
@@ -733,12 +735,15 @@ mod tests {
 
     #[test]
     fn limit_value_overflow_error() {
-        let query = r#"SELECT a FROM t LIMIT 99999999999999999999999999"#;
+        let query = r#"SELECT a FROM t LIMIT 9223372036854775808"#;
         let err_str = parse_multiset(query)
             .err()
             .expect("expected failed AST building")
             .to_string();
-        insta::assert_snapshot!(err_str, @"syntax error: limit must be unsigned integer");
+        insta::assert_snapshot!(
+            err_str,
+            @"syntax error: value doesn't fit into integer range: 9223372036854775808"
+        );
     }
 
     #[test]
