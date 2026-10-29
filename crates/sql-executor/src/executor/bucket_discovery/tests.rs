@@ -2732,3 +2732,55 @@ fn facts_witness_of_a_prepared_plan_routes_every_binding() {
         assert_eq!(bucket_of(&[&admin, &one]), route(&prepared, vec![]));
     }
 }
+
+/// Conjuncts of a join that read only the operand a Motion sends move onto
+/// that Motion's input.
+#[cfg(feature = "enrich_restrictions")]
+mod operand_filters_on_motion_inputs {
+    use super::motion_input_buckets;
+    use crate::executor::engine::mock::RouterRuntimeMock;
+    use crate::executor::engine::Vshard;
+    use crate::ir::bucket::Buckets;
+    use crate::ir::value::Value;
+    use pretty_assertions::assert_eq;
+
+    /// `hash_testing` is sharded by `(identification_number, product_code)`
+    /// and resharded by `sys_op` for the join: both key columns pinned in
+    /// the `WHERE` narrow its Motion input to one bucket.
+    #[test]
+    fn a_composite_key_narrows_the_motion_input() {
+        let sql = r#"SELECT t."id" FROM "test_space" AS t
+            JOIN "hash_testing" AS h ON t."id" = h."sys_op"
+            WHERE h."identification_number" = 1 AND h."product_code" = 'a'"#;
+        let coordinator = RouterRuntimeMock::new();
+        let bucket = coordinator
+            .determine_bucket_id(&[&Value::from(1), &Value::from("a")])
+            .unwrap();
+        assert_eq!(
+            vec![Buckets::new_filtered([bucket].into_iter().collect())],
+            motion_input_buckets(sql, vec![])
+        );
+    }
+
+    /// A LEFT join's `ON` conjunct stays over the Motion, so the `IN` on the
+    /// key does not narrow the Motion input.
+    // TODO: `t2."id" IN (1, 2)` reads only the inner side and could move below
+    // its Motion, narrowing the input to the buckets of 1 and 2: LEFT `ON`
+    // conjuncts are not taken yet, see `Plan::motion_operand_clauses`.
+    #[test]
+    fn an_in_list_in_a_left_join_on_leaves_the_motion_input_whole() {
+        let sql = r#"SELECT t1."id" FROM "test_space" AS t1
+            LEFT JOIN "test_space" AS t2 ON t1."sysFrom" = t2."sysFrom" AND t2."id" IN (1, 2)"#;
+        assert_eq!(vec![Buckets::All], motion_input_buckets(sql, vec![]));
+    }
+
+    /// `2 IN (t2.id, t2.sys_op)` is `t2.id = 2 OR t2.sys_op = 2`: the rows
+    /// with `sys_op = 2` may lie in any bucket, wherever the conjunct sits.
+    #[test]
+    fn an_in_over_columns_from_a_left_join_on_keeps_every_bucket() {
+        let sql = r#"SELECT t1."id", t2."id" FROM "test_space" AS t1
+            LEFT JOIN "test_space" AS t2
+            ON t1."sysFrom" = t2."sysFrom" AND 2 IN (t2."id", t2."sys_op")"#;
+        assert_eq!(vec![Buckets::All], motion_input_buckets(sql, vec![]));
+    }
+}

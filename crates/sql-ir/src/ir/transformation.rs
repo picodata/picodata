@@ -284,6 +284,10 @@ pub struct PlanningState {
     /// Per-relational-node value restrictions (PG `RestrictInfo` analog).
     pub restrictions: Option<Restrictions>,
     pub aliases: AliasGenerator,
+    /// The restriction owner `Selection` right over each join, indexed once
+    /// per AddMotions run (it adds no owners).
+    #[cfg_attr(not(feature = "enrich_restrictions"), allow(dead_code))]
+    pub(crate) where_over: AHashMap<NodeId, NodeId>,
 }
 
 impl PlanningState {

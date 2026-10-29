@@ -1180,6 +1180,8 @@ mod between;
 mod conjunct_proof;
 mod except;
 mod not_in;
+#[cfg(feature = "enrich_restrictions")]
+mod operand_filters;
 mod segment;
 mod single_bucket;
 mod value_forms;

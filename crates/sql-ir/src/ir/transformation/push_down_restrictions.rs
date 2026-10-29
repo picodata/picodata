@@ -415,7 +415,7 @@ impl Plan {
     ///
     /// # Errors
     /// - Reading an expression fails.
-    fn is_movable_clause(&self, clause: NodeId) -> Result<bool, SbroadError> {
+    pub(super) fn is_movable_clause(&self, clause: NodeId) -> Result<bool, SbroadError> {
         let mut stack: SmallVec<[NodeId; 8]> = smallvec::smallvec![clause];
         while let Some(id) = stack.pop() {
             let expr = self.get_expression_node(id)?;
@@ -443,7 +443,7 @@ impl Plan {
     ///
     /// # Errors
     /// - Copying the clause fails, or it reads a column `columns` lacks.
-    fn relocate_clause(
+    pub(super) fn relocate_clause(
         &mut self,
         clause: NodeId,
         columns: &AHashMap<Slot, Slot>,

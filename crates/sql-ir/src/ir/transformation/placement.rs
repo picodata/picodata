@@ -327,7 +327,7 @@ impl Plan {
     ///
     /// # Errors
     /// - Reading an expression or building the `AND` fails.
-    fn remember_in_lists(&mut self, condition: NodeId) -> Result<(), SbroadError> {
+    pub(super) fn remember_in_lists(&mut self, condition: NodeId) -> Result<(), SbroadError> {
         if *self.undo.get_oldest(&condition) != condition {
             return Ok(());
         }
@@ -485,7 +485,7 @@ impl Plan {
     }
 
     /// Fold `clauses` together with `AND`, left to right. `clauses` is never empty.
-    fn and_of(&mut self, clauses: Vec<NodeId>) -> Result<NodeId, SbroadError> {
+    pub(super) fn and_of(&mut self, clauses: Vec<NodeId>) -> Result<NodeId, SbroadError> {
         let mut iter = clauses.into_iter();
         let seed = iter.next().expect("groups are non-empty");
         self.concat_and_fold(seed, iter)

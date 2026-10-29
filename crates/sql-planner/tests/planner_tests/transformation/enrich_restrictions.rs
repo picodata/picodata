@@ -1390,6 +1390,33 @@ fn pin_into_a_filtered_subquery_operand_uses_the_existing_filter() {
     ");
 }
 
+#[test]
+fn a_pin_in_the_on_moves_under_the_motion_of_its_operand() {
+    // Planned through the WHOLE pipeline (`Stage::End`) so motions are in the
+    // tree. Both pins fold into the INNER ON, which replaces `t1.a = t2.b`.
+    // `AddMotions` splices a `motion` over the `t2` operand and moves the
+    // pin about `t2` below it, so `t2` is filtered before it is sent and the
+    // ON no longer repeats it over the motion's output.
+    let query = r#"SELECT * FROM t t1
+           JOIN t t2 ON t1.a = t2.b
+           WHERE t1.a = 1"#;
+
+    let mut plan = sql_to_ir_without_bind(query, &[]);
+    let top_id = plan.get_top().unwrap();
+    plan.optimize_before(top_id, Stage::End).unwrap();
+
+    assert_snapshot!(logical(&plan), @r"
+    projection (t1.a::int -> a, t1.b::int -> b, t1.c::int -> c, t1.d::int -> d, t2.a::int -> a, t2.b::int -> b, t2.c::int -> c, t2.d::int -> d)
+      selection (true::bool)
+        join on (t1.a::int = 1::int)
+          scan t -> t1
+          motion [policy: full, program: ReshardIfNeeded]
+            projection (t2.a::int -> a, t2.b::int -> b, t2.c::int -> c, t2.d::int -> d, t2.bucket_id::int -> bucket_id)
+              selection (t2.b::int = 1::int)
+                scan t -> t2
+    ");
+}
+
 /// [`logical`] of `query` planned through the whole pipeline.
 fn full_pipeline(query: &str) -> String {
     let mut plan = sql_to_ir_without_bind(query, &[]);
@@ -1412,6 +1439,30 @@ fn a_where_about_the_nullable_side_stays_above_the_left_join() {
           motion [policy: full, program: ReshardIfNeeded]
             projection (t2.a::int -> a, t2.b::int -> b, t2.c::int -> c, t2.d::int -> d, t2.bucket_id::int -> bucket_id)
               scan t -> t2
+    ");
+}
+
+#[test]
+fn a_pin_reaches_the_motion_of_the_last_join_in_a_chain() {
+    // The class {t1.a, t2.a, t3.b, 1} pins every scan. The pins of `t1` and
+    // `t2` fold into the first join's ON, the one of `t3` into the second's;
+    // the motions over `t2` and `t3` take theirs.
+    assert_snapshot!(full_pipeline(
+        r#"SELECT * FROM t t1 JOIN t t2 ON t1.a = t2.a JOIN t t3 ON t2.a = t3.b WHERE t1.a = 1"#
+    ), @r"
+    projection (t1.a::int -> a, t1.b::int -> b, t1.c::int -> c, t1.d::int -> d, t2.a::int -> a, t2.b::int -> b, t2.c::int -> c, t2.d::int -> d, t3.a::int -> a, t3.b::int -> b, t3.c::int -> c, t3.d::int -> d)
+      selection (true::bool)
+        join on (true::bool)
+          join on (t1.a::int = 1::int)
+            scan t -> t1
+            motion [policy: full, program: ReshardIfNeeded]
+              projection (t2.a::int -> a, t2.b::int -> b, t2.c::int -> c, t2.d::int -> d, t2.bucket_id::int -> bucket_id)
+                selection (t2.a::int = 1::int)
+                  scan t -> t2
+          motion [policy: full, program: ReshardIfNeeded]
+            projection (t3.a::int -> a, t3.b::int -> b, t3.c::int -> c, t3.d::int -> d, t3.bucket_id::int -> bucket_id)
+              selection (t3.b::int = 1::int)
+                scan t -> t3
     ");
 }
 
@@ -2618,11 +2669,12 @@ fn replaced_join_equalities_keep_the_motions() {
     assert_snapshot!(logical(&plan), @r"
     projection (t.a::int -> a, t.b::int -> b, t.col_0::int -> col_0, t3.a::int -> a, t3.b::int -> b, t3.col_0::int -> col_0)
       selection (true::bool)
-        join on (ROW(t.a::int, t3.b::int) = ROW(1::int, 1::int))
+        join on (t.a::int = 1::int)
           scan t
           motion [policy: segment([ref(b)]), program: ReshardIfNeeded]
             projection (t3.a::int -> a, t3.b::int -> b, t3.col_0::int -> col_0, t3.bucket_id::int -> bucket_id)
-              scan t3
+              selection (t3.b::int = 1::int)
+                scan t3
     ");
 }
 

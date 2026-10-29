@@ -2315,3 +2315,105 @@ fn empty_result_writes_metadata_unless_skipped() {
         "no tuple when the consumer has the describe"
     );
 }
+
+/// A join whose `ON` gives a conjunct to its Motion input renders the kept
+/// `OR` as the query states it, not as its DNF with merged tuples.
+#[cfg(feature = "enrich_restrictions")]
+#[test]
+fn exec_plan_motion_input_takes_a_conjunct_and_keeps_the_or() {
+    use crate::executor::engine::helpers::vtable_columns;
+    use crate::executor::vtable::VTableColumn;
+
+    let sql = r#"SELECT t1."id" FROM "test_space" AS t1
+        JOIN "test_space" AS t2 ON t1."sysFrom" = t2."sysFrom" AND t2."sys_op" = 1
+            AND ((t1."id" = t2."id" AND t1."FIRST_NAME" = 'a') OR t1."id" = 3)"#;
+    let coordinator = RouterRuntimeMock::new();
+    let mut query = ExecutingQuery::from_text_and_params(&coordinator, sql, vec![]).unwrap();
+    let motion_id = query.get_motion_id(0, 0);
+    let plan = query.get_exec_plan().get_ir_plan();
+    let root = plan.get_motion_subtree_root(motion_id).unwrap();
+    let mut virtual_table = VirtualTable::new();
+    for column in vtable_columns(plan, root).unwrap() {
+        virtual_table.add_column(VTableColumn {
+            r#type: column.r#type,
+            role: column.role,
+            is_nullable: true,
+        });
+    }
+    virtual_table.set_alias("t2");
+
+    let sql = get_sql_from_execution_plan(query.get_exec_plan(), root, Snapshot::Oldest, TEMPLATE);
+    assert_snapshot!(
+        sql.pattern,
+        @r#"SELECT "t2"."id", "t2"."sysFrom", "t2"."FIRST_NAME", "t2"."sys_op", "t2"."bucket_id" FROM "test_space" as "t2" WHERE "t2"."sys_op" = $1::int"#,
+    );
+
+    let exec_plan = query.get_mut_exec_plan();
+    let mut vtables = VirtualTableMap::default();
+    vtables.insert(motion_id, Rc::new(virtual_table));
+    exec_plan.set_vtables(vtables);
+    let top_id = exec_plan.get_ir_plan().get_top().unwrap();
+    let sql = get_sql_from_execution_plan(exec_plan, top_id, Snapshot::Oldest, TEMPLATE);
+    assert_snapshot!(
+        sql.pattern,
+        @r#"SELECT "t1"."id" FROM "test_space" as "t1" INNER JOIN "_tmp_0_0136" as "t2" ON ("t1"."id" = "t2"."COL_1" and "t1"."FIRST_NAME" = $1::text or "t1"."id" = $2::int) and "t1"."sysFrom" = "t2"."COL_2""#,
+    );
+}
+
+/// A long `IN` taken by a Motion input and one kept in the rebuilt `ON`
+/// both render as `IN`: their `OR` expansions exceed the expression tree
+/// limit of the local engine.
+#[cfg(feature = "enrich_restrictions")]
+#[test]
+fn exec_plan_motion_input_keeps_long_in_lists() {
+    use crate::executor::engine::helpers::vtable_columns;
+    use crate::executor::vtable::VTableColumn;
+
+    let list = (0..256)
+        .map(|i| i.to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let sql = format!(
+        r#"SELECT t1."id" FROM "test_space" AS t1
+        JOIN "test_space" AS t2 ON t1."sysFrom" = t2."sysFrom"
+            AND t2."sys_op" IN ({list}) AND t2."id" IN ({list}) AND t1."id" IN ({list})"#
+    );
+    let coordinator = RouterRuntimeMock::new();
+    let mut query = ExecutingQuery::from_text_and_params(&coordinator, &sql, vec![]).unwrap();
+    let motion_id = query.get_motion_id(0, 0);
+    let plan = query.get_exec_plan().get_ir_plan();
+    let root = plan.get_motion_subtree_root(motion_id).unwrap();
+    let mut virtual_table = VirtualTable::new();
+    for column in vtable_columns(plan, root).unwrap() {
+        virtual_table.add_column(VTableColumn {
+            r#type: column.r#type,
+            role: column.role,
+            is_nullable: true,
+        });
+    }
+    virtual_table.set_alias("t2");
+
+    let input =
+        get_sql_from_execution_plan(query.get_exec_plan(), root, Snapshot::Oldest, TEMPLATE);
+    assert!(
+        input.pattern.contains(r#""sys_op" in ("#),
+        "{}",
+        input.pattern
+    );
+    assert!(
+        input.pattern.contains(r#""t2"."id" in ("#),
+        "{}",
+        input.pattern
+    );
+    assert!(!input.pattern.contains(" or "), "{}", input.pattern);
+
+    let exec_plan = query.get_mut_exec_plan();
+    let mut vtables = VirtualTableMap::default();
+    vtables.insert(motion_id, Rc::new(virtual_table));
+    exec_plan.set_vtables(vtables);
+    let top_id = exec_plan.get_ir_plan().get_top().unwrap();
+    let top = get_sql_from_execution_plan(exec_plan, top_id, Snapshot::Oldest, TEMPLATE);
+    assert!(top.pattern.contains(r#""id" in ("#), "{}", top.pattern);
+    assert!(!top.pattern.contains(" or "), "{}", top.pattern);
+    assert!(!top.pattern.contains(r#""sys_op""#), "{}", top.pattern);
+}

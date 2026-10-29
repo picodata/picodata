@@ -515,3 +515,112 @@ SELECT * FROM lo ORDER BY ok;
 13, 3, 'z',
 14, 3, 'z',
 15, 3, 'z'
+
+-- TEST: operand-filters-setup
+-- SQL:
+DROP TABLE IF EXISTS lf_l;
+DROP TABLE IF EXISTS lf_r;
+DROP TABLE IF EXISTS lf_g;
+CREATE TABLE lf_l (id INT PRIMARY KEY, k INT, op INT);
+CREATE TABLE lf_r (id INT PRIMARY KEY, k INT, op INT);
+CREATE TABLE lf_g (a INT PRIMARY KEY, b INT) DISTRIBUTED GLOBALLY;
+INSERT INTO lf_l VALUES (1, 1, 1), (2, 1, 2), (3, 2, NULL), (4, NULL, 1), (5, 3, 1), (6, 3, 2);
+INSERT INTO lf_r VALUES (1, 1, 1), (2, 1, NULL), (3, 2, 2), (4, NULL, 1), (5, 3, 1), (6, 2, 1);
+INSERT INTO lf_g VALUES (1, 1), (2, 2), (4, 1);
+
+-- TEST: left-on-inner-side-eq
+-- SQL:
+SELECT l.id, r.id FROM lf_l AS l LEFT JOIN lf_r AS r ON l.k = r.k AND r.op = 1;
+-- UNORDERED:
+1, 1,
+2, 1,
+3, 6,
+4, null,
+5, 5,
+6, 5
+
+-- TEST: left-on-inner-side-in
+-- SQL:
+SELECT l.id, r.id FROM lf_l AS l LEFT JOIN lf_r AS r ON l.k = r.k AND r.op IN (1, 2);
+-- UNORDERED:
+1, 1,
+2, 1,
+3, 3,
+3, 6,
+4, null,
+5, 5,
+6, 5
+
+-- TEST: left-on-inner-side-sharding-key-in
+-- SQL:
+SELECT l.id, r.id FROM lf_l AS l LEFT JOIN lf_r AS r ON l.k = r.k AND r.id IN (1, 6);
+-- UNORDERED:
+1, 1,
+2, 1,
+3, 6,
+4, null,
+5, null,
+6, null
+
+-- TEST: left-on-inner-side-in-over-columns
+-- SQL:
+SELECT l.id, r.id FROM lf_l AS l LEFT JOIN lf_r AS r ON l.k = r.k AND 2 IN (r.id, r.op);
+-- UNORDERED:
+1, 2,
+2, 2,
+3, 3,
+4, null,
+5, null,
+6, null
+
+-- TEST: left-on-both-sides-constants
+-- SQL:
+SELECT l.id, r.id FROM lf_l AS l LEFT JOIN lf_r AS r ON l.k = r.id AND l.op = 1 AND r.op = 2;
+-- UNORDERED:
+1, null,
+2, null,
+3, null,
+4, null,
+5, 3,
+6, null
+
+-- TEST: left-on-inner-side-or-null
+-- SQL:
+SELECT l.id, r.id FROM lf_l AS l LEFT JOIN lf_r AS r ON l.k = r.k AND (r.op = 1 OR r.op IS NULL);
+-- UNORDERED:
+1, 1,
+1, 2,
+2, 1,
+2, 2,
+3, 6,
+4, null,
+5, 5,
+6, 5
+
+-- TEST: left-on-inner-side-with-where
+-- SQL:
+SELECT l.id, r.id FROM lf_l AS l LEFT JOIN lf_r AS r ON l.k = r.k AND r.op <> 1 WHERE l.op IN (1, 2) OR l.op IS NULL;
+-- UNORDERED:
+1, null,
+2, null,
+3, 3,
+4, null,
+5, null,
+6, null
+
+-- TEST: inner-on-and-where-operand-filters
+-- SQL:
+SELECT l.id, r.id FROM lf_l AS l JOIN lf_r AS r ON l.k = r.k AND r.op IN (1, 2) WHERE l.op = 1;
+-- UNORDERED:
+1, 1,
+5, 5
+
+-- TEST: global-left-join-under-inner-join
+-- SQL:
+SELECT g.a, r.id, l.id FROM lf_g AS g LEFT JOIN lf_r AS r ON g.a = r.k JOIN lf_l AS l ON r.op = 1 AND g.b = l.op;
+-- UNORDERED:
+1, 1, 1,
+1, 1, 4,
+1, 1, 5,
+2, 6, 2,
+2, 6, 6

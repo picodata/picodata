@@ -213,6 +213,7 @@ test-rs-sql:
 		-E 'package(sql-planner) & test(/redistribution::value_forms/)' \
 		-E 'package(sql-planner) & test(/redistribution::single_bucket::colocated_subquery_in_update_and_delete/)' \
 		-E 'package(sql-planner) & test(/redistribution::sharding_key_decimal_parameter_is_not_a_pin/)' \
+		-E 'package(sql-planner) & test(/redistribution::operand_filters/)' \
 		-E 'package(sql-executor) & test(/executor::bucket_discovery/)' \
 		-E 'package(sql-executor) & test(/executor::tests::facts_proof/)' \
 		-E 'package(sql-executor) & test(/executor::tests::exec_plan::exec_plan_motion_input/)' \
