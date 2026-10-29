@@ -72,11 +72,11 @@ fn const_pins_every_member_at_the_base_scan() {
 }
 
 #[test]
-fn const_crosses_an_inner_join_to_the_other_scan() {
+fn const_crosses_an_inner_join_to_the_other_operand() {
     // t.a = t2.e (inner join ON) AND t.a = 1 => t2.e is in the same class, so the
-    // constant reaches t2's own base scan, on the far side of the motion. This is
-    // the payoff of the pass: a bucket-pruning fact present in no clause of the
-    // query.
+    // constant reaches t2 as `t2.e = 1` in the ON, which filters that operand;
+    // AddMotions takes it below t2's motion. This is the payoff of the pass: a
+    // bucket-pruning fact present in no clause of the query.
     let plan = run_enrich(
         r#"SELECT "t"."a" FROM "t" JOIN "t2" ON "t"."a" = "t2"."e" WHERE "t"."a" = 1"#,
         &[],
@@ -84,15 +84,9 @@ fn const_crosses_an_inner_join_to_the_other_scan() {
     assert_snapshot!(logical(&plan), @r"
     projection (t.a::int -> a)
       selection (true::bool)
-        join on (true::bool)
+        join on ((t.a::int = 1::int and t2.e::int = 1::int))
           scan t
-            projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d, t.bucket_id::int -> bucket_id)
-              selection (t.a::int = 1::int)
-                scan t
           scan t2
-            projection (t2.e::int -> e, t2.f::int -> f, t2.g::int -> g, t2.h::int -> h, t2.bucket_id::int -> bucket_id)
-              selection (t2.e::int = 1::int)
-                scan t2
     ");
 }
 
@@ -445,10 +439,10 @@ fn nullable_groups_star_inside_and_link_once_across() {
 
 #[test]
 fn an_inner_join_links_two_outer_join_subtrees_once() {
-    // Each operand wraps a LEFT JOIN, and the class stops at the operand's
-    // output: each side is one group, starred in its own carrier, and the INNER
-    // JOIN adds the single edge between the sides. Neither nullable input is
-    // entered.
+    // Each operand wraps a LEFT JOIN. The class descends through it to the
+    // join's output, never into its nullable input: each side's pair lands in
+    // a filter right above its LEFT JOIN, and the INNER ON keeps only the
+    // single edge between the sides.
     let plan = run_enrich(
         "SELECT x.lb FROM \
          (SELECT l.b AS lb, r.b AS rb FROM t l LEFT JOIN t r ON l.a = r.a) x \
@@ -462,21 +456,39 @@ fn an_inner_join_links_two_outer_join_subtrees_once() {
       selection (true::bool)
         join on (x.lb::int = y.lb::int)
           scan x
-            projection (x.lb::int -> lb, x.rb::int -> rb)
-              selection (x.lb::int = x.rb::int)
-                scan x
-                  projection (l.b::int -> lb, r.b::int -> rb)
-                    left join on (l.a::int = r.a::int)
-                      scan t -> l
-                      scan t -> r
+            projection (l.b::int -> lb, r.b::int -> rb)
+              selection (l.b::int = r.b::int)
+                left join on (l.a::int = r.a::int)
+                  scan t -> l
+                  scan t -> r
           scan y
-            projection (y.lb::int -> lb, y.rb::int -> rb)
-              selection (y.lb::int = y.rb::int)
-                scan y
-                  projection (l.b::int -> lb, r.b::int -> rb)
-                    left join on (l.a::int = r.a::int)
-                      scan t -> l
-                      scan t -> r
+            projection (l.b::int -> lb, r.b::int -> rb)
+              selection (l.b::int = r.b::int)
+                left join on (l.a::int = r.a::int)
+                  scan t -> l
+                  scan t -> r
+    ");
+}
+
+#[test]
+fn a_pin_of_a_nullable_column_stays_above_its_left_join() {
+    // `r.b` reaches the subquery output from the nullable side: the pin goes
+    // right above the LEFT JOIN, never below it into `r`.
+    let plan = run_enrich(
+        "SELECT x.lb FROM \
+         (SELECT l.b AS lb, r.b AS rb FROM t l LEFT JOIN t r ON l.a = r.a) x \
+         WHERE x.rb = 1",
+        &[],
+    );
+    assert_snapshot!(logical(&plan), @r"
+    projection (x.lb::int -> lb)
+      selection (true::bool)
+        scan x
+          projection (l.b::int -> lb, r.b::int -> rb)
+            selection (r.b::int = 1::int)
+              left join on (l.a::int = r.a::int)
+                scan t -> l
+                scan t -> r
     ");
 }
 
@@ -510,15 +522,9 @@ fn a_shared_cte_joined_with_itself_links_its_call_sites_once() {
     assert_snapshot!(logical(&plan), @r"
     projection (l.a::int -> a)
       selection (true::bool)
-        join on (l.a::int = r.a::int)
-          scan l
-            projection (l.a::int -> a, l.b::int -> b)
-              selection (l.a::int = l.b::int)
-                scan cte l($0)
-          scan r
-            projection (r.a::int -> a, r.b::int -> b)
-              selection (r.a::int = r.b::int)
-                scan cte r($0)
+        join on ((l.a::int = l.b::int and r.a::int = r.b::int and l.a::int = r.a::int))
+          scan cte l($0)
+          scan cte r($0)
     subquery $0:
       projection (t.a::int -> a, t.b::int -> b)
         scan t
@@ -547,10 +553,9 @@ fn a_shared_cte_on_the_nullable_side_links_through_the_where() {
 }
 
 #[test]
-fn a_join_pair_and_an_operand_carrier_share_a_join() {
-    // `t.b = 1` lands in a carrier spliced over t's scan under the join, while
-    // the pair lands in the same join's ON. The ON is extended before the
-    // carrier is spliced, so the pair's reference follows the carrier.
+fn a_join_pair_and_an_operand_pin_share_the_on() {
+    // `t.b = 1` filters t from the join's ON, and the pair lands in the same
+    // ON: no carrier is spliced over t's scan.
     let plan = run_enrich(
         r#"SELECT * FROM "t" JOIN "t2" ON true WHERE "t"."a" = "t2"."e" AND "t"."b" = 1"#,
         &[],
@@ -558,11 +563,8 @@ fn a_join_pair_and_an_operand_carrier_share_a_join() {
     assert_snapshot!(logical(&plan), @r"
     projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d, t2.e::int -> e, t2.f::int -> f, t2.g::int -> g, t2.h::int -> h)
       selection (true::bool)
-        join on (t.a::int = t2.e::int)
+        join on ((t.b::int = 1::int and t.a::int = t2.e::int))
           scan t
-            projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d, t.bucket_id::int -> bucket_id)
-              selection (t.b::int = 1::int)
-                scan t
           scan t2
     ");
 }
@@ -601,8 +603,9 @@ fn a_pair_about_the_nullable_side_settles_above_the_outer_join() {
 }
 
 #[test]
-fn a_pair_crosses_an_inner_join_to_the_other_scan() {
-    // Both columns reach the right scan through the INNER JOIN.
+fn a_pair_crosses_an_inner_join_to_the_other_operand() {
+    // Both columns reach the right operand through the INNER JOIN; the pair
+    // filters it from the ON.
     let plan = run_enrich(
         r#"SELECT * FROM "t" JOIN "t2" ON "t"."a" = "t2"."e" WHERE "t2"."f" = "t2"."g""#,
         &[],
@@ -610,12 +613,9 @@ fn a_pair_crosses_an_inner_join_to_the_other_scan() {
     assert_snapshot!(logical(&plan), @r"
     projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d, t2.e::int -> e, t2.f::int -> f, t2.g::int -> g, t2.h::int -> h)
       selection (true::bool)
-        join on (t.a::int = t2.e::int)
+        join on ((t.a::int = t2.e::int and t2.f::int = t2.g::int))
           scan t
           scan t2
-            projection (t2.e::int -> e, t2.f::int -> f, t2.g::int -> g, t2.h::int -> h, t2.bucket_id::int -> bucket_id)
-              selection (t2.f::int = t2.g::int)
-                scan t2
     ");
 }
 
@@ -855,20 +855,17 @@ fn a_contradictory_class_stays_below_an_aggregate() {
 #[test]
 fn no_pin_across_an_outer_join_nullable_side() {
     // A LEFT JOIN's ON equality holds only for matched rows, so t2.e is not
-    // globally in t.a's class: the constant reaches t's scan and stops there,
-    // leaving t2's scan bare.
+    // globally in t.a's class: the constant stays in the WHERE, which filters
+    // t, the preserved side, and leaves t2's scan bare.
     let plan = run_enrich(
         r#"SELECT "t"."a" FROM "t" LEFT JOIN "t2" ON "t"."a" = "t2"."e" WHERE "t"."a" = 1"#,
         &[],
     );
     assert_snapshot!(logical(&plan), @r"
     projection (t.a::int -> a)
-      selection (true::bool)
+      selection (t.a::int = 1::int)
         left join on (t.a::int = t2.e::int)
           scan t
-            projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d, t.bucket_id::int -> bucket_id)
-              selection (t.a::int = 1::int)
-                scan t
           scan t2
     ");
 }
@@ -894,21 +891,19 @@ fn a_pin_about_the_nullable_side_settles_above_the_outer_join() {
 }
 
 #[test]
-fn a_pin_about_the_preserved_side_still_descends() {
+fn a_pin_about_the_preserved_side_stays_above_the_left_join() {
     // The veto covers only the nullable side. A clause about the *preserved*
-    // side descends into the left child and reaches t's scan, allowing bucket pruning.
+    // side may filter t, and the WHERE right above the LEFT JOIN already does:
+    // it stays there, and AddMotions takes it below a motion over t.
     let plan = run_enrich(
         r#"SELECT "t"."a" FROM "t" LEFT JOIN "t2" ON "t"."a" = "t2"."e" WHERE "t"."b" = 1"#,
         &[],
     );
     assert_snapshot!(logical(&plan), @r"
     projection (t.a::int -> a)
-      selection (true::bool)
+      selection (t.b::int = 1::int)
         left join on (t.a::int = t2.e::int)
           scan t
-            projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d, t.bucket_id::int -> bucket_id)
-              selection (t.b::int = 1::int)
-                scan t
           scan t2
     ");
 }
@@ -1325,9 +1320,9 @@ fn converging_aliases_of_one_column_collapse() {
 #[test]
 fn const_reaches_both_call_sites_of_a_shared_cte() {
     // One CTE, two call sites joined on their shared column, plus `l.a = 5`.
-    // The class {l.a, r.a, 5} spans both `ScanCte` nodes, so the constant lands on
-    // both call sites as `l.a = 5` and `r.a = 5`. The shared body is a separate
-    // domain, so no clause lands inside it.
+    // The class {l.a, r.a, 5} spans both `ScanCte` nodes, so the constant filters
+    // both call sites as `l.a = 5` and `r.a = 5` in the ON. The shared body is a
+    // separate domain, so no clause lands inside it.
     let plan = run_enrich(
         r#"WITH cte (a) AS (SELECT "a" FROM "t")
            SELECT "l"."a" FROM cte AS "l" JOIN cte AS "r" ON "l"."a" = "r"."a"
@@ -1337,15 +1332,9 @@ fn const_reaches_both_call_sites_of_a_shared_cte() {
     assert_snapshot!(logical(&plan), @r"
     projection (l.a::int -> a)
       selection (true::bool)
-        join on (true::bool)
-          scan l
-            projection (l.a::int -> a)
-              selection (l.a::int = 5::int)
-                scan cte l($0)
-          scan r
-            projection (r.a::int -> a)
-              selection (r.a::int = 5::int)
-                scan cte r($0)
+        join on ((l.a::int = 5::int and r.a::int = 5::int))
+          scan cte l($0)
+          scan cte r($0)
     subquery $0:
       projection (t.a::int -> a)
         scan t
@@ -1358,7 +1347,7 @@ fn pin_into_a_projection_only_subquery_operand_inserts_a_filter() {
     // over a scan, with no filter of its own. The pin `sub.a = 1` descends to
     // `t`'s base scan, whose parent is that Projection. A real `selection` is
     // spliced onto the `Projection -> scan` edge to carry `t.a = 1`.
-    // The bare t2 operand also gets a new selection.
+    // The bare t2 operand is filtered from the ON instead.
     let plan = run_enrich(
         r#"SELECT "sub"."a" FROM (SELECT "a" FROM "t") AS "sub"
            JOIN "t2" ON "sub"."a" = "t2"."e"
@@ -1368,15 +1357,12 @@ fn pin_into_a_projection_only_subquery_operand_inserts_a_filter() {
     assert_snapshot!(logical(&plan), @r"
     projection (sub.a::int -> a)
       selection (true::bool)
-        join on (true::bool)
+        join on (t2.e::int = 1::int)
           scan sub
             projection (t.a::int -> a)
               selection (t.a::int = 1::int)
                 scan t
           scan t2
-            projection (t2.e::int -> e, t2.f::int -> f, t2.g::int -> g, t2.h::int -> h, t2.bucket_id::int -> bucket_id)
-              selection (t2.e::int = 1::int)
-                scan t2
     ");
 }
 
@@ -1395,58 +1381,50 @@ fn pin_into_a_filtered_subquery_operand_uses_the_existing_filter() {
     assert_snapshot!(logical(&plan), @r"
     projection (sub.a::int -> a)
       selection (true::bool)
-        join on (true::bool)
+        join on (t2.e::int = 1::int)
           scan sub
             projection (t.a::int -> a)
               selection ((t.a::int > 0::int and t.a::int = 1::int))
                 scan t
           scan t2
-            projection (t2.e::int -> e, t2.f::int -> f, t2.g::int -> g, t2.h::int -> h, t2.bucket_id::int -> bucket_id)
-              selection (t2.e::int = 1::int)
-                scan t2
     ");
 }
 
-#[test]
-fn a_carrier_survives_a_motion_spliced_above_its_landing_scan() {
-    // The same shape as `pin_into_a_projection_only_subquery_operand_inserts_a_filter`,
-    // but planned through the WHOLE pipeline (`Stage::End`) so motions are in the
-    // tree. `AddMotions` splices a `motion` between the join and the `t2` operand.
-    // Because the carrier is a real materialized `selection` on the `join -> t2`
-    // edge, the motion lands above it and the carrier rides down with its scan.
-    let query = r#"SELECT * FROM t t1
-           JOIN t t2 ON t1.a = t2.b
-           WHERE t1.a = 1"#;
-
+/// [`logical`] of `query` planned through the whole pipeline.
+fn full_pipeline(query: &str) -> String {
     let mut plan = sql_to_ir_without_bind(query, &[]);
     let top_id = plan.get_top().unwrap();
     plan.optimize_before(top_id, Stage::End).unwrap();
+    logical(&plan)
+}
 
-    assert_snapshot!(logical(&plan), @r"
+#[test]
+fn a_where_about_the_nullable_side_stays_above_the_left_join() {
+    // `t2.c IS NULL` also keeps the rows the join extends with NULLs:
+    // filtering `t2` below its motion would add them instead.
+    assert_snapshot!(full_pipeline(
+        r#"SELECT * FROM t t1 LEFT JOIN t t2 ON t1.a = t2.b WHERE t2.c IS NULL"#
+    ), @r"
     projection (t1.a::int -> a, t1.b::int -> b, t1.c::int -> c, t1.d::int -> d, t2.a::int -> a, t2.b::int -> b, t2.c::int -> c, t2.d::int -> d)
-      selection (true::bool)
-        join on (true::bool)
-          scan t1
-            projection (t1.a::int -> a, t1.b::int -> b, t1.c::int -> c, t1.d::int -> d, t1.bucket_id::int -> bucket_id)
-              selection (t1.a::int = 1::int)
-                scan t -> t1
+      selection (t2.c::int is null)
+        left join on (t1.a::int = t2.b::int)
+          scan t -> t1
           motion [policy: full, program: ReshardIfNeeded]
-            scan t2
-              projection (t2.a::int -> a, t2.b::int -> b, t2.c::int -> c, t2.d::int -> d, t2.bucket_id::int -> bucket_id)
-                selection (t2.b::int = 1::int)
-                  scan t -> t2
+            projection (t2.a::int -> a, t2.b::int -> b, t2.c::int -> c, t2.d::int -> d, t2.bucket_id::int -> bucket_id)
+              scan t -> t2
     ");
 }
 
 #[test]
-fn wide_carriers_allocate_only_one_output_per_operand() {
+fn wide_join_operands_take_pins_without_new_outputs() {
     use sql::ir::node::{Node32, Node64, Node96};
     use sql_ast_new_corpus::MockCatalog;
     use sql_frontend::frontend::sql::transform_into_plan;
 
-    // A restriction on each join operand needs a subquery, a projection and a
-    // selection. Only the projection needs new output expressions, regardless
-    // of the table width. Count arena entries so even detached copies are caught.
+    // The pins of both join operands fold into the INNER ON instead of
+    // wrapping each operand, so no output expression is built and the new
+    // nodes do not depend on the table width. Count arena entries so even
+    // detached copies are caught.
     fn output_counts(plan: &Plan) -> [usize; 3] {
         let nodes = plan.get_nodes();
         [
@@ -1465,6 +1443,7 @@ fn wide_carriers_allocate_only_one_output_per_operand() {
         ]
     }
 
+    let mut deltas = Vec::new();
     for width in [8, 64, 256] {
         let names: Vec<_> = (0..width).map(|i| format!("c{i}")).collect();
         let columns: Vec<_> = names
@@ -1498,67 +1477,41 @@ fn wide_carriers_allocate_only_one_output_per_operand() {
             .unwrap();
         let after = output_counts(&plan);
 
-        // Each projection includes the hidden bucket_id; the two new predicates
-        // add one reference each, independently of table width.
-        assert_eq!(after[0] - before[0], 2 * (width + 1), "width {width}");
-        assert_eq!(after[1] - before[1], 2, "width {width}");
-        assert_eq!(after[2] - before[2], 2 * (width + 1) + 2, "width {width}");
-
-        let mut carriers = 0;
-        for (id, node) in plan.get_nodes().iter64_with_ids().skip(old_nodes64) {
-            let child = match node {
-                Node64::Selection(selection) => selection.child,
-                Node64::ScanSubQuery(scan) => scan.child,
-                _ => continue,
-            };
-            carriers += 1;
-            let produced = plan
-                .columns_of(id)
-                .unwrap()
-                .collect::<Result<Vec<_>, _>>()
-                .unwrap();
-            let input = plan
-                .columns_of(child)
-                .unwrap()
-                .collect::<Result<Vec<_>, _>>()
-                .unwrap();
-            assert_eq!(produced, input);
-            assert_eq!(produced.len(), width + 1);
-            for (i, column) in produced[..width].iter().enumerate() {
-                assert_eq!(column.name, names[i]);
-                assert_eq!(column.r#type, DerivedType::new(columns[i].1));
-                assert!(!column.is_system);
-            }
-            assert_eq!(produced[width].name, "bucket_id");
-            assert!(produced[width].is_system);
-        }
-        assert_eq!(carriers, 4);
+        assert_eq!(after[0], before[0], "width {width}");
+        let carriers = plan
+            .get_nodes()
+            .iter64()
+            .skip(old_nodes64)
+            .filter(|node| matches!(node, Node64::Selection(_) | Node64::ScanSubQuery(_)))
+            .count();
+        assert_eq!(carriers, 0, "width {width}");
+        deltas.push([after[1] - before[1], after[2] - before[2]]);
     }
+    assert!(
+        deltas.windows(2).all(|pair| pair[0] == pair[1]),
+        "{deltas:?}"
+    );
 }
 
 #[test]
-fn name_clash_folds_into_the_inner_on_others_still_descend() {
+fn name_clash_folds_into_the_inner_on_with_the_other_pin() {
     // r.b = t3.b AND t3.b = 1 pins the class {l.a, r.b, t3.b, 1}. r is the
     // null-extendable side of a LEFT JOIN of `t` with itself, so `r.b = 1` cannot
     // reach r's base scan; its deepest spot is the left-join output, an input of
     // the inner join. A carrier there would expose l.* and r.* (both from `t`)
     // under one qualifier and collapse their names, so the clause folds into the
-    // inner join's own ON instead. `t3.b = 1` has a unique-name scan, so it keeps
-    // the deep carrier push-down onto t3's own scan.
+    // inner join's own ON instead. `t3.b = 1` filters t3 from the same ON.
     let plan = run_enrich(
         r#"SELECT * FROM "t" l LEFT JOIN "t" r ON l."a" = r."b" JOIN "t3" ON r."b" = "t3"."b" AND "t3"."b" = 1"#,
         &[],
     );
     assert_snapshot!(logical(&plan), @r"
     projection (l.a::int -> a, l.b::int -> b, l.c::int -> c, l.d::int -> d, r.a::int -> a, r.b::int -> b, r.c::int -> c, r.d::int -> d, t3.a::text -> a, t3.b::int -> b)
-      join on (r.b::int = 1::int)
+      join on ((r.b::int = 1::int and t3.b::int = 1::int))
         left join on (l.a::int = r.b::int)
           scan t -> l
           scan t -> r
         scan t3
-          projection (t3.bucket_id::int -> bucket_id, t3.a::text -> a, t3.b::int -> b)
-            selection (t3.b::int = 1::int)
-              scan t3
     ");
 }
 
@@ -1571,7 +1524,7 @@ fn a_derived_clause_lifts_through_nested_left_joins_into_the_inner_on() {
     // LEFT JOIN's output, where it remains a class member because the first join
     // is on the preserved side. It then lands in the top INNER JOIN's ON. Neither
     // LEFT JOIN's ON gets the equality and no carrier wraps either join. `t3.b = 1`
-    // descends independently to scan t3 through a carrier.
+    // filters t3 from the same ON.
     let plan = run_enrich(
         r#"SELECT "l"."a", "r"."b" FROM "t" l
            LEFT JOIN "t" r ON l."a" = r."a"
@@ -1581,16 +1534,13 @@ fn a_derived_clause_lifts_through_nested_left_joins_into_the_inner_on() {
     );
     assert_snapshot!(logical(&plan), @r"
     projection (l.a::int -> a, r.b::int -> b)
-      join on (r.b::int = 1::int)
+      join on ((r.b::int = 1::int and t3.b::int = 1::int))
         left join on (l.a::int = v.a::int)
           left join on (l.a::int = r.a::int)
             scan t -> l
             scan t -> r
           scan t -> v
         scan t3
-          projection (t3.bucket_id::int -> bucket_id, t3.a::text -> a, t3.b::int -> b)
-            selection (t3.b::int = 1::int)
-              scan t3
     ");
 
     // On global tables the whole query stays one statement; `r.b` keeps its `r`
@@ -1601,7 +1551,7 @@ fn a_derived_clause_lifts_through_nested_left_joins_into_the_inner_on() {
          LEFT JOIN t v ON l.a = v.a \
          JOIN t3 ON r.b = t3.b AND t3.b = 1",
     );
-    assert_snapshot!(sql, @r#"SELECT "l"."a", "r"."b" FROM "t" as "l" LEFT JOIN "t" as "r" ON "l"."a" = "r"."a" LEFT JOIN "t" as "v" ON "l"."a" = "v"."a" INNER JOIN (SELECT * FROM "t3" WHERE "t3"."b" = $1::int) as "t3" ON "r"."b" = $2::int"#);
+    assert_snapshot!(sql, @r#"SELECT "l"."a", "r"."b" FROM "t" as "l" LEFT JOIN "t" as "r" ON "l"."a" = "r"."a" LEFT JOIN "t" as "v" ON "l"."a" = "v"."a" INNER JOIN "t3" ON ("r"."b", "t3"."b") = ($1::int, $2::int)"#);
 }
 
 /// Output column names of the plan's top relational node, in order.
@@ -1665,12 +1615,13 @@ fn join_sql(ex_plan: &ExecutionPlan, top: NodeId, snapshot: Snapshot) -> String 
 }
 
 #[test]
-fn preserved_side_filter_stays_below_left_join_in_sql() {
-    // The derived l.a = 1 filters the left scan and replaces the original WHERE
-    // above the LEFT JOIN, which is left as `true`.
+fn preserved_side_filter_stays_above_left_join_in_sql() {
+    // The derived l.a = 1 replaces the original WHERE above the LEFT JOIN and
+    // stays there: the WHERE already filters the preserved side, and global
+    // tables get no motion to take it below.
     let sql =
         optimized_join_sql("SELECT l.a, r.a FROM t l LEFT JOIN t r ON l.a = r.b WHERE l.a = 1");
-    assert_snapshot!(sql, @r#"SELECT "l"."a", "r"."a" FROM (SELECT * FROM "t" as "l" WHERE "l"."a" = $1::int) as "l" LEFT JOIN "t" as "r" ON "l"."a" = "r"."b" WHERE $2::bool"#);
+    assert_snapshot!(sql, @r#"SELECT "l"."a", "r"."a" FROM "t" as "l" LEFT JOIN "t" as "r" ON "l"."a" = "r"."b" WHERE "l"."a" = $1::int"#);
 }
 
 #[test]
@@ -1683,10 +1634,10 @@ fn nullable_side_filter_stays_above_left_join_in_sql() {
 }
 
 #[test]
-fn a_join_pair_references_the_spliced_carrier() {
-    // The carrier and the scan it wraps share the alias `t`, so no rendering
-    // tells them apart: check the ON's references directly. Every one must
-    // target a current operand of the join, i.e. the carrier, not the old scan.
+fn a_join_pair_references_the_current_join_operands() {
+    // The pair and `t.b = 1` both land in the ON. Rendering names only aliases,
+    // so check the ON's references directly: every one must target a current
+    // operand of the join.
     use sql::ir::node::expression::Expression;
     use sql::ir::node::relational::Relational;
     use sql::ir::node::{Join, Reference, ReferenceTarget};
@@ -1728,19 +1679,18 @@ fn a_join_pair_references_the_spliced_carrier() {
 }
 
 #[test]
-fn a_join_pair_follows_an_operand_carrier_in_sql() {
-    // The SQL counterpart of `a_join_pair_and_an_operand_carrier_share_a_join`:
-    // the pair in the ON must name the carrier's alias, not the scan it wraps.
+fn a_join_pair_and_an_operand_pin_share_the_on_in_sql() {
+    // The SQL counterpart of `a_join_pair_and_an_operand_pin_share_the_on`:
+    // both land in the ON and name the scans' own aliases.
     let sql = optimized_join_sql(r#"SELECT * FROM t JOIN t3 ON true WHERE t.a = t3.b AND t.b = 1"#);
-    assert_snapshot!(sql, @r#"SELECT * FROM (SELECT * FROM "t" WHERE "t"."b" = $1::int) as "t" INNER JOIN "t3" ON "t"."a" = "t3"."b" WHERE $2::bool"#);
+    assert_snapshot!(sql, @r#"SELECT * FROM "t" INNER JOIN "t3" ON "t"."a" = "t3"."b" and "t"."b" = $1::int WHERE $2::bool"#);
 }
 
 #[test]
-fn unique_subquery_output_still_descends_through_a_carrier() {
-    // No name clash and a single qualifier: a carrier over the unique-name
-    // subquery is sound, so the derived s.c = 1 keeps its deep push-down onto the
-    // operand rather than lifting. (A carrier over a JOIN would collapse
-    // qualifiers, so those cases use ON or lift to a parent.)
+fn unique_subquery_output_pin_folds_into_the_on() {
+    // No name clash and a single qualifier, yet the derived s.c = 1 builds no
+    // carrier over the subquery operand: it filters the operand from the INNER
+    // ON, next to t3.col_0 = 1.
     let plan = optimized_join_plan(
         "SELECT * FROM (SELECT DISTINCT a AS x, b AS y, col_0 AS c FROM t) s \
          JOIN t3 ON s.c = t3.col_0 AND t3.col_0 = 1",
@@ -1748,25 +1698,22 @@ fn unique_subquery_output_still_descends_through_a_carrier() {
     );
     let top = plan.get_top().unwrap();
     let ex_plan = ExecutionPlan::new(plan);
-    // The carrier over the unique-name subquery renders as `SELECT *`, keeping the
-    // deep push-down onto the operand (its own `WHERE "s"."c"`).
+    // The subquery renders as it is, and the pins stay in the ON.
     let mut rendered = String::new();
     for snapshot in [Snapshot::Latest, Snapshot::Oldest] {
         rendered.push_str(&format!("{}\n", join_sql(&ex_plan, top, snapshot)));
     }
     assert_snapshot!(rendered, @r#"
-    SELECT * FROM (SELECT * FROM (SELECT DISTINCT "t"."a" as "x", "t"."b" as "y", "t"."col_0" as "c" FROM "t") as "s" WHERE "s"."c" = $1::int) as "s" INNER JOIN (SELECT * FROM "t3" WHERE "t3"."col_0" = $2::int) as "t3" ON $3::bool
-    SELECT * FROM (SELECT * FROM (SELECT DISTINCT "t"."a" as "x", "t"."b" as "y", "t"."col_0" as "c" FROM "t") as "s" WHERE "s"."c" = $1::int) as "s" INNER JOIN (SELECT * FROM "t3" WHERE "t3"."col_0" = $2::int) as "t3" ON $3::bool
+    SELECT * FROM (SELECT DISTINCT "t"."a" as "x", "t"."b" as "y", "t"."col_0" as "c" FROM "t") as "s" INNER JOIN "t3" ON ("s"."c", "t3"."col_0") = ($1::int, $2::int)
+    SELECT * FROM (SELECT DISTINCT "t"."a" as "x", "t"."b" as "y", "t"."col_0" as "c" FROM "t") as "s" INNER JOIN "t3" ON "s"."c" = $1::int and "t3"."col_0" = $2::int
     "#);
 }
 
 #[test]
-fn duplicate_names_carry_only_when_the_filter_column_is_unique() {
-    // A `SELECT *` carrier passes duplicate names through positionally, so it is
-    // sound whenever the *filter* column is uniquely named. `s.c` (unique `c`) thus
-    // descends into a `SELECT *` carrier over its INNER-join operand; the self-join
-    // `r.b` (ambiguous `b`) and any `s.c` on a LEFT JOIN's nullable side instead
-    // fold into the inner join's ON. Either way the wildcard top schema is
+fn duplicate_names_fold_into_the_on_without_renames() {
+    // Whatever the output names, no operand gets a carrier: `s.c` (unique `c`),
+    // the self-join `r.b` (ambiguous `b`) and any `s.c` on a LEFT JOIN's nullable
+    // side all fold into the inner join's ON. The wildcard top schema is
     // unchanged and no `_1` rename appears.
     let mut inputs = vec![("t l LEFT JOIN t r ON l.a = r.b".to_owned(), "r.b")];
     for body in [
@@ -1785,7 +1732,7 @@ fn duplicate_names_carry_only_when_the_filter_column_is_unique() {
         let mut plan = join_plan(&query, false);
         let expected = top_column_names(&plan);
         plan.optimize().unwrap();
-        // Neither a carrier nor an ON fold renames, so the wildcard schema is kept.
+        // An ON fold renames nothing, so the wildcard schema is kept.
         assert_eq!(top_column_names(&plan), expected, "{query}");
         assert!(!top_column_names(&plan).iter().any(|n| n.ends_with("_1")));
         let top = plan.get_top().unwrap();
@@ -1796,40 +1743,38 @@ fn duplicate_names_carry_only_when_the_filter_column_is_unique() {
 
     assert_snapshot!(rendered, @r#"
     SELECT * FROM t l LEFT JOIN t r ON l.a = r.b JOIN t3 ON r.b = t3.b AND t3.b = 1
-    SELECT * FROM "t" as "l" LEFT JOIN "t" as "r" ON "l"."a" = "r"."b" INNER JOIN (SELECT * FROM "t3" WHERE "t3"."b" = $1::int) as "t3" ON "r"."b" = $2::int
+    SELECT * FROM "t" as "l" LEFT JOIN "t" as "r" ON "l"."a" = "r"."b" INNER JOIN "t3" ON ("r"."b", "t3"."b") = ($1::int, $2::int)
 
     SELECT * FROM (SELECT DISTINCT a AS x, b AS x, col_0 AS c FROM t) s JOIN t3 ON s.c = t3.b AND t3.b = 1
-    SELECT * FROM (SELECT * FROM (SELECT DISTINCT "t"."a" as "x", "t"."b" as "x", "t"."col_0" as "c" FROM "t") as "s" WHERE "s"."c" = $1::int) as "s" INNER JOIN (SELECT * FROM "t3" WHERE "t3"."b" = $2::int) as "t3" ON $3::bool
+    SELECT * FROM (SELECT DISTINCT "t"."a" as "x", "t"."b" as "x", "t"."col_0" as "c" FROM "t") as "s" INNER JOIN "t3" ON ("s"."c", "t3"."b") = ($1::int, $2::int)
 
     SELECT * FROM (SELECT DISTINCT a AS x, b AS x, col_0 AS c FROM t) s LEFT JOIN t r ON s.c = r.b JOIN t3 ON r.b = t3.b AND t3.b = 1
-    SELECT * FROM (SELECT DISTINCT "t"."a" as "x", "t"."b" as "x", "t"."col_0" as "c" FROM "t") as "s" LEFT JOIN "t" as "r" ON "s"."c" = "r"."b" INNER JOIN (SELECT * FROM "t3" WHERE "t3"."b" = $1::int) as "t3" ON "r"."b" = $2::int
+    SELECT * FROM (SELECT DISTINCT "t"."a" as "x", "t"."b" as "x", "t"."col_0" as "c" FROM "t") as "s" LEFT JOIN "t" as "r" ON "s"."c" = "r"."b" INNER JOIN "t3" ON ("r"."b", "t3"."b") = ($1::int, $2::int)
 
     SELECT * FROM t l LEFT JOIN (SELECT DISTINCT a AS x, b AS x, col_0 AS c FROM t) s ON l.col_0 = s.c JOIN t3 ON s.c = t3.b AND t3.b = 1
-    SELECT * FROM "t" as "l" LEFT JOIN (SELECT DISTINCT "t"."a" as "x", "t"."b" as "x", "t"."col_0" as "c" FROM "t") as "s" ON "l"."col_0" = "s"."c" INNER JOIN (SELECT * FROM "t3" WHERE "t3"."b" = $1::int) as "t3" ON "s"."c" = $2::int
+    SELECT * FROM "t" as "l" LEFT JOIN (SELECT DISTINCT "t"."a" as "x", "t"."b" as "x", "t"."col_0" as "c" FROM "t") as "s" ON "l"."col_0" = "s"."c" INNER JOIN "t3" ON ("s"."c", "t3"."b") = ($1::int, $2::int)
 
     SELECT * FROM (SELECT a AS x, b AS x, col_0 AS c FROM t LIMIT 10) s JOIN t3 ON s.c = t3.b AND t3.b = 1
-    SELECT * FROM (SELECT * FROM (SELECT "t"."a" as "x", "t"."b" as "x", "t"."col_0" as "c" FROM "t" LIMIT 10) as "s" WHERE "s"."c" = $1::int) as "s" INNER JOIN (SELECT * FROM "t3" WHERE "t3"."b" = $2::int) as "t3" ON $3::bool
+    SELECT * FROM (SELECT "t"."a" as "x", "t"."b" as "x", "t"."col_0" as "c" FROM "t" LIMIT 10) as "s" INNER JOIN "t3" ON ("s"."c", "t3"."b") = ($1::int, $2::int)
 
     SELECT * FROM (SELECT a AS x, b AS x, col_0 AS c FROM t LIMIT 10) s LEFT JOIN t r ON s.c = r.b JOIN t3 ON r.b = t3.b AND t3.b = 1
-    SELECT * FROM (SELECT "t"."a" as "x", "t"."b" as "x", "t"."col_0" as "c" FROM "t" LIMIT 10) as "s" LEFT JOIN "t" as "r" ON "s"."c" = "r"."b" INNER JOIN (SELECT * FROM "t3" WHERE "t3"."b" = $1::int) as "t3" ON "r"."b" = $2::int
+    SELECT * FROM (SELECT "t"."a" as "x", "t"."b" as "x", "t"."col_0" as "c" FROM "t" LIMIT 10) as "s" LEFT JOIN "t" as "r" ON "s"."c" = "r"."b" INNER JOIN "t3" ON ("r"."b", "t3"."b") = ($1::int, $2::int)
 
     SELECT * FROM t l LEFT JOIN (SELECT a AS x, b AS x, col_0 AS c FROM t LIMIT 10) s ON l.col_0 = s.c JOIN t3 ON s.c = t3.b AND t3.b = 1
-    SELECT * FROM "t" as "l" LEFT JOIN (SELECT "t"."a" as "x", "t"."b" as "x", "t"."col_0" as "c" FROM "t" LIMIT 10) as "s" ON "l"."col_0" = "s"."c" INNER JOIN (SELECT * FROM "t3" WHERE "t3"."b" = $1::int) as "t3" ON "s"."c" = $2::int
+    SELECT * FROM "t" as "l" LEFT JOIN (SELECT "t"."a" as "x", "t"."b" as "x", "t"."col_0" as "c" FROM "t" LIMIT 10) as "s" ON "l"."col_0" = "s"."c" INNER JOIN "t3" ON ("s"."c", "t3"."b") = ($1::int, $2::int)
     "#);
 }
 
 #[test]
-fn duplicate_names_with_unique_filter_column_render_a_star_carrier() {
-    // Positive case for the relaxed carrier: the operand exposes two ambiguous `x`
-    // columns but a unique `c`. The carrier is a real `SELECT *`, so both `x`s pass
-    // through positionally and `s.c = 1` descends into the carrier's own WHERE, a
-    // push-down the old all-names-unique check forbade (it folded into the ON). The
-    // rendered SQL never re-emits the ambiguous `x` pair as an explicit list.
+fn duplicate_names_with_unique_filter_column_fold_into_the_on() {
+    // The operand exposes two ambiguous `x` columns but a unique `c`. `s.c = 1`
+    // filters it from the INNER ON, so no carrier is built and the rendered SQL
+    // never re-emits the ambiguous `x` pair as an explicit list.
     let sql = optimized_join_sql(
         "SELECT * FROM (SELECT DISTINCT a AS x, b AS x, col_0 AS c FROM t) s \
          JOIN t3 ON s.c = t3.b AND t3.b = 1",
     );
-    assert_snapshot!(sql, @r#"SELECT * FROM (SELECT * FROM (SELECT DISTINCT "t"."a" as "x", "t"."b" as "x", "t"."col_0" as "c" FROM "t") as "s" WHERE "s"."c" = $1::int) as "s" INNER JOIN (SELECT * FROM "t3" WHERE "t3"."b" = $2::int) as "t3" ON $3::bool"#);
+    assert_snapshot!(sql, @r#"SELECT * FROM (SELECT DISTINCT "t"."a" as "x", "t"."b" as "x", "t"."col_0" as "c" FROM "t") as "s" INNER JOIN "t3" ON ("s"."c", "t3"."b") = ($1::int, $2::int)"#);
 }
 
 #[test]
@@ -1849,14 +1794,11 @@ fn a_sharded_join_bucket_id_clash_folds_into_the_inner_on() {
         .unwrap();
     assert_snapshot!(logical(&plan), @r"
     projection (l.x::int -> x, r.y::int -> y)
-      join on (r.y::int = 1::int)
+      join on ((r.y::int = 1::int and t3.a::int = 1::int))
         left join on (l.x::int = r.y::int)
           scan u -> l
           scan v -> r
         scan t3
-          projection (t3.a::int -> a, t3.b::int -> b, t3.col_0::int -> col_0, t3.bucket_id::int -> bucket_id)
-            selection (t3.a::int = 1::int)
-              scan t3
     ");
 
     // Full optimization (motions included) succeeds; the schema is only x, y with
@@ -1875,11 +1817,10 @@ fn a_sharded_join_bucket_id_clash_folds_into_the_inner_on() {
 }
 
 #[test]
-fn shared_cte_duplicate_names_descend_through_a_star_carrier() {
-    // A CTE with duplicate output names is scanned twice and self-joined. `c` is
-    // unique, so the derived l.c = 1 and r.c = 1 each descend into a `SELECT *`
-    // carrier over their OWN CTE scan; the shared body is untouched (each call site
-    // is wrapped independently).
+fn shared_cte_duplicate_names_fold_into_the_on() {
+    // A CTE with duplicate output names is scanned twice and self-joined. The
+    // derived l.c = 1 and r.c = 1 filter their own call sites from the INNER ON;
+    // the shared body is untouched and no call site is wrapped.
     let mut rendered = String::new();
     for repeated in ["b", "a"] {
         let query = format!(
@@ -1892,15 +1833,9 @@ fn shared_cte_duplicate_names_descend_through_a_star_carrier() {
     assert_snapshot!(rendered, @r"
     WITH s AS (SELECT DISTINCT a AS x, b AS x, col_0 AS c FROM t) SELECT * FROM s l JOIN s r ON l.c = r.c AND l.c = 1
     projection (l.x::int -> x, l.x::int -> x, l.c::int -> c, r.x::int -> x, r.x::int -> x, r.c::int -> c)
-      join on (true::bool)
-        scan l
-          projection (l.x::int -> x, l.x::int -> x, l.c::int -> c)
-            selection (l.c::int = 1::int)
-              scan cte l($0)
-        scan r
-          projection (r.x::int -> x, r.x::int -> x, r.c::int -> c)
-            selection (r.c::int = 1::int)
-              scan cte r($0)
+      join on (ROW(l.c::int, r.c::int) = ROW(1::int, 1::int))
+        scan cte l($0)
+        scan cte r($0)
     subquery $0:
       motion [policy: full, program: ReshardIfNeeded]
         projection (t.a::int -> x, t.b::int -> x, t.col_0::int -> c)
@@ -1908,15 +1843,9 @@ fn shared_cte_duplicate_names_descend_through_a_star_carrier() {
 
     WITH s AS (SELECT DISTINCT a AS x, a AS x, col_0 AS c FROM t) SELECT * FROM s l JOIN s r ON l.c = r.c AND l.c = 1
     projection (l.x::int -> x, l.x::int -> x, l.c::int -> c, r.x::int -> x, r.x::int -> x, r.c::int -> c)
-      join on (true::bool)
-        scan l
-          projection (l.x::int -> x, l.x::int -> x, l.c::int -> c)
-            selection (l.c::int = 1::int)
-              scan cte l($0)
-        scan r
-          projection (r.x::int -> x, r.x::int -> x, r.c::int -> c)
-            selection (r.c::int = 1::int)
-              scan cte r($0)
+      join on (ROW(l.c::int, r.c::int) = ROW(1::int, 1::int))
+        scan cte l($0)
+        scan cte r($0)
     subquery $0:
       motion [policy: full, program: ReshardIfNeeded]
         projection (t.a::int -> x, t.a::int -> x, t.col_0::int -> c)
@@ -1925,10 +1854,10 @@ fn shared_cte_duplicate_names_descend_through_a_star_carrier() {
 }
 
 #[test]
-fn setop_operand_duplicate_names_descend_through_a_star_carrier() {
-    // A set-op operand has duplicate output names but a unique `c`, so the derived
-    // u.c = 1 descends into a `SELECT *` carrier over the operand for every set-op
-    // kind (a set-op is not a join, so the qualifier-collapse ban does not apply).
+fn setop_operand_duplicate_names_fold_into_the_on() {
+    // A set-op operand has duplicate output names but a unique `c`. For every
+    // set-op kind the derived u.c = 1 filters the operand from the INNER ON, and
+    // no carrier wraps it.
     let mut rendered = String::new();
     for op in ["UNION ALL", "EXCEPT", "UNION"] {
         let query = format!(
@@ -1942,62 +1871,44 @@ fn setop_operand_duplicate_names_descend_through_a_star_carrier() {
     assert_snapshot!(rendered, @r"
     SELECT * FROM (SELECT a AS x, b AS x, col_0 AS c FROM t UNION ALL SELECT a AS x, b AS x, col_0 AS c FROM t3) u JOIN t3 ON u.c = t3.b AND t3.b = 1
     projection (u.x::int -> x, u.x::int -> x, u.c::int -> c, t3.a::int -> a, t3.b::int -> b, t3.col_0::int -> col_0)
-      join on (true::bool)
+      join on (ROW(u.c::int, t3.b::int) = ROW(1::int, 1::int))
         scan u
-          projection (u.x::int -> x, u.x::int -> x, u.c::int -> c)
-            selection (u.c::int = 1::int)
-              scan u
-                union all
-                  projection (t.a::int -> x, t.b::int -> x, t.col_0::int -> c)
-                    scan t
-                  projection (t3.a::int -> x, t3.b::int -> x, t3.col_0::int -> c)
-                    scan t3
-        scan t3
-          projection (t3.a::int -> a, t3.b::int -> b, t3.col_0::int -> col_0)
-            selection (t3.b::int = 1::int)
+          union all
+            projection (t.a::int -> x, t.b::int -> x, t.col_0::int -> c)
+              scan t
+            projection (t3.a::int -> x, t3.b::int -> x, t3.col_0::int -> c)
               scan t3
+        scan t3
 
     SELECT * FROM (SELECT a AS x, b AS x, col_0 AS c FROM t EXCEPT SELECT a AS x, b AS x, col_0 AS c FROM t3) u JOIN t3 ON u.c = t3.b AND t3.b = 1
     projection (u.x::int -> x, u.x::int -> x, u.c::int -> c, t3.a::int -> a, t3.b::int -> b, t3.col_0::int -> col_0)
-      join on (true::bool)
+      join on (ROW(u.c::int, t3.b::int) = ROW(1::int, 1::int))
         scan u
-          projection (u.x::int -> x, u.x::int -> x, u.c::int -> c)
-            selection (u.c::int = 1::int)
-              scan u
-                except
-                  projection (t.a::int -> x, t.b::int -> x, t.col_0::int -> c)
-                    scan t
-                  projection (t3.a::int -> x, t3.b::int -> x, t3.col_0::int -> c)
-                    scan t3
-        scan t3
-          projection (t3.a::int -> a, t3.b::int -> b, t3.col_0::int -> col_0)
-            selection (t3.b::int = 1::int)
+          except
+            projection (t.a::int -> x, t.b::int -> x, t.col_0::int -> c)
+              scan t
+            projection (t3.a::int -> x, t3.b::int -> x, t3.col_0::int -> c)
               scan t3
+        scan t3
 
     SELECT * FROM (SELECT a AS x, b AS x, col_0 AS c FROM t UNION SELECT a AS x, b AS x, col_0 AS c FROM t3) u JOIN t3 ON u.c = t3.b AND t3.b = 1
     projection (u.x::int -> x, u.x::int -> x, u.c::int -> c, t3.a::int -> a, t3.b::int -> b, t3.col_0::int -> col_0)
-      join on (true::bool)
+      join on (ROW(u.c::int, t3.b::int) = ROW(1::int, 1::int))
         scan u
-          projection (u.x::int -> x, u.x::int -> x, u.c::int -> c)
-            selection (u.c::int = 1::int)
-              scan u
-                motion [policy: full, program: RemoveDuplicates]
-                  union
-                    projection (t.a::int -> x, t.b::int -> x, t.col_0::int -> c)
-                      scan t
-                    projection (t3.a::int -> x, t3.b::int -> x, t3.col_0::int -> c)
-                      scan t3
+          motion [policy: full, program: RemoveDuplicates]
+            union
+              projection (t.a::int -> x, t.b::int -> x, t.col_0::int -> c)
+                scan t
+              projection (t3.a::int -> x, t3.b::int -> x, t3.col_0::int -> c)
+                scan t3
         scan t3
-          projection (t3.a::int -> a, t3.b::int -> b, t3.col_0::int -> col_0)
-            selection (t3.b::int = 1::int)
-              scan t3
     ");
 }
 
 #[test]
-fn separate_carriers_keep_each_operands_column_identity() {
+fn pins_in_the_on_keep_each_operands_column_identity() {
     // Both operands have duplicate names but a unique c. Derive both l.c = 1 and
-    // r.c = 1, each in a SELECT * carrier referencing its own operand.
+    // r.c = 1 in the INNER ON, each referencing its own operand.
     let plan = optimized_join_plan(
         "SELECT * FROM (SELECT DISTINCT a AS x, b AS x, col_0 AS c FROM t) l \
          JOIN (SELECT DISTINCT a AS x, b AS x, col_0 AS c FROM t3) r \
@@ -2006,19 +1917,13 @@ fn separate_carriers_keep_each_operands_column_identity() {
     );
     assert_snapshot!(logical(&plan), @r"
     projection (l.x::int -> x, l.x::int -> x, l.c::int -> c, r.x::int -> x, r.x::int -> x, r.c::int -> c)
-      join on (true::bool)
+      join on (ROW(l.c::int, r.c::int) = ROW(1::int, 1::int))
         scan l
-          projection (l.x::int -> x, l.x::int -> x, l.c::int -> c)
-            selection (l.c::int = 1::int)
-              scan l
-                projection (t.a::int -> x, t.b::int -> x, t.col_0::int -> c)
-                  scan t
+          projection (t.a::int -> x, t.b::int -> x, t.col_0::int -> c)
+            scan t
         scan r
-          projection (r.x::int -> x, r.x::int -> x, r.c::int -> c)
-            selection (r.c::int = 1::int)
-              scan r
-                projection (t3.a::int -> x, t3.b::int -> x, t3.col_0::int -> c)
-                  scan t3
+          projection (t3.a::int -> x, t3.b::int -> x, t3.col_0::int -> c)
+            scan t3
     ");
 }
 
@@ -2030,14 +1935,15 @@ fn a_carrier_is_not_built_over_a_join_with_unique_names() {
     let sql = optimized_join_sql(
         "SELECT l.* FROM u l LEFT JOIN v r ON l.x = r.y JOIN t3 ON r.y = t3.b AND t3.b = 1",
     );
-    assert_snapshot!(sql, @r#"SELECT "l".* FROM "u" as "l" LEFT JOIN "v" as "r" ON "l"."x" = "r"."y" INNER JOIN (SELECT * FROM "t3" WHERE "t3"."b" = $1::int) as "t3" ON "r"."y" = $2::int"#);
+    assert_snapshot!(sql, @r#"SELECT "l".* FROM "u" as "l" LEFT JOIN "v" as "r" ON "l"."x" = "r"."y" INNER JOIN "t3" ON ("r"."y", "t3"."b") = ($1::int, $2::int)"#);
 }
 
 #[test]
 fn a_param_gate_never_builds_a_carrier_over_a_join() {
     // The class {l.a, r.b, $1, 1} is anchored at the INNER JOIN below GROUP BY.
     // Place $1 = 1 in its ON, preserving the l/r qualifiers and the outer r.a.
-    // The column predicates l.a = 1 and r.b = 1 reach their respective scans.
+    // The column predicates l.a = 1 and r.b = 1 filter their operands from the
+    // same ON.
     let query =
         "SELECT r.a, count(*) FROM t l JOIN t r ON l.a = r.b AND r.b = $1 AND r.b = 1 GROUP BY r.a";
     let mut plan = join_plan(query, false);
@@ -2053,15 +1959,9 @@ fn a_param_gate_never_builds_a_carrier_over_a_join() {
     assert_snapshot!(logical(&plan), @r"
     projection (r.a::int -> a, count(*)::int -> col_1)
       group by (r.a::int)
-        join on ($1::int = 1::int)
-          scan l
-            projection (l.a::int -> a, l.b::int -> b, l.col_0::int -> col_0)
-              selection (l.a::int = 1::int)
-                scan t -> l
-          scan r
-            projection (r.a::int -> a, r.b::int -> b, r.col_0::int -> col_0)
-              selection (r.b::int = 1::int)
-                scan t -> r
+        join on (($1::int = 1::int and l.a::int = 1::int and r.b::int = 1::int))
+          scan t -> l
+          scan t -> r
     ");
 }
 
@@ -2107,23 +2007,17 @@ fn a_param_gate_stays_inside_its_domain() {
         scan s
           projection (r.a::int -> k, count(*)::int -> x, count(*)::int -> x)
             group by (r.a::int)
-              join on ($1::int = 1::int)
-                scan l
-                  projection (l.a::int -> a, l.b::int -> b, l.col_0::int -> col_0)
-                    selection (l.a::int = 1::int)
-                      scan t -> l
-                scan r
-                  projection (r.a::int -> a, r.b::int -> b, r.col_0::int -> col_0)
-                    selection (r.b::int = 1::int)
-                      scan t -> r
+              join on (($1::int = 1::int and l.a::int = 1::int and r.b::int = 1::int))
+                scan t -> l
+                scan t -> r
     ");
 }
 
 #[test]
 fn a_param_gate_at_a_left_join_anchor_lands_in_the_source_join_on() {
     // GROUP BY opens a domain rooted at the LEFT JOIN. The class comes from
-    // the INNER JOIN on its preserved side. Column pins reach the scans; the
-    // LEFT JOIN's own ON cannot host $1 = 1 (a failing check would null-extend
+    // the INNER JOIN on its preserved side. Column pins filter the operands
+    // from that INNER ON; the LEFT JOIN's own ON cannot host $1 = 1 (a failing check would null-extend
     // instead of filter), so the gate descends to that INNER JOIN's ON.
     let plan = run_enrich(
         "SELECT l.a, count(*) FROM t l \
@@ -2135,15 +2029,9 @@ fn a_param_gate_at_a_left_join_anchor_lands_in_the_source_join_on() {
     projection (l.a::int -> a, count(*)::int -> col_1)
       group by (l.a::int)
         left join on (r.a::int = o.a::int)
-          join on ($1::int = 1::int)
-            scan l
-              projection (l.a::int -> a, l.b::int -> b, l.c::int -> c, l.d::int -> d, l.bucket_id::int -> bucket_id)
-                selection (l.a::int = 1::int)
-                  scan t -> l
-            scan r
-              projection (r.a::int -> a, r.b::int -> b, r.c::int -> c, r.d::int -> d, r.bucket_id::int -> bucket_id)
-                selection (r.b::int = 1::int)
-                  scan t -> r
+          join on (($1::int = 1::int and l.a::int = 1::int and r.b::int = 1::int))
+            scan t -> l
+            scan t -> r
           scan t -> o
     ");
 }
@@ -2195,15 +2083,9 @@ fn a_param_gate_at_a_left_join_anchor_never_enters_the_nullable_side() {
     projection (l.a::int -> a, count(*)::int -> col_1)
       group by (l.a::int)
         left join on (r.a::int = o.a::int)
-          join on ($1::int = 1::int)
-            scan l
-              projection (l.a::int -> a, l.b::int -> b, l.c::int -> c, l.d::int -> d, l.bucket_id::int -> bucket_id)
-                selection (l.a::int = 1::int)
-                  scan t -> l
-            scan r
-              projection (r.a::int -> a, r.b::int -> b, r.c::int -> c, r.d::int -> d, r.bucket_id::int -> bucket_id)
-                selection (r.b::int = 1::int)
-                  scan t -> r
+          join on (($1::int = 1::int and l.a::int = 1::int and r.b::int = 1::int))
+            scan t -> l
+            scan t -> r
           scan o
             projection (t.a::int -> a)
               selection (t.b::int = 5::int)
@@ -2274,15 +2156,9 @@ fn a_param_gate_descends_a_chain_of_left_joins() {
       group by (l.a::int)
         left join on (r.c::int = p.c::int)
           left join on (r.a::int = o.a::int)
-            join on ($1::int = 1::int)
-              scan l
-                projection (l.a::int -> a, l.b::int -> b, l.c::int -> c, l.d::int -> d, l.bucket_id::int -> bucket_id)
-                  selection (l.a::int = 1::int)
-                    scan t -> l
-              scan r
-                projection (r.a::int -> a, r.b::int -> b, r.c::int -> c, r.d::int -> d, r.bucket_id::int -> bucket_id)
-                  selection (r.b::int = 1::int)
-                    scan t -> r
+            join on (($1::int = 1::int and l.a::int = 1::int and r.b::int = 1::int))
+              scan t -> l
+              scan t -> r
             scan t -> o
           scan t -> p
     ");
@@ -2310,15 +2186,9 @@ fn a_param_gate_in_a_nullable_subquery_stays_in_its_domain() {
           projection (l.a::int -> a, count(*)::int -> c)
             group by (l.a::int)
               left join on (r.a::int = o.a::int)
-                join on ($1::int = 1::int)
-                  scan l
-                    projection (l.a::int -> a, l.b::int -> b, l.c::int -> c, l.d::int -> d, l.bucket_id::int -> bucket_id)
-                      selection (l.a::int = 1::int)
-                        scan t -> l
-                  scan r
-                    projection (r.a::int -> a, r.b::int -> b, r.c::int -> c, r.d::int -> d, r.bucket_id::int -> bucket_id)
-                      selection (r.b::int = 1::int)
-                        scan t -> r
+                join on (($1::int = 1::int and l.a::int = 1::int and r.b::int = 1::int))
+                  scan t -> l
+                  scan t -> r
                 scan t -> o
     ");
 }
@@ -2378,22 +2248,17 @@ fn a_param_gate_over_a_join_subquery_prefers_a_new_selection_to_the_on() {
       scan
         projection (t2.e::int -> e)
           selection ($1::int = 7::int)
-            join on (true::bool)
+            join on ((t2.e::int = 7::int and t3.b::int = 7::int))
               scan t2
-                projection (t2.e::int -> e, t2.f::int -> f, t2.g::int -> g, t2.h::int -> h, t2.bucket_id::int -> bucket_id)
-                  selection (t2.e::int = 7::int)
-                    scan t2
               scan t3
-                projection (t3.bucket_id::int -> bucket_id, t3.a::text -> a, t3.b::int -> b)
-                  selection (t3.b::int = 7::int)
-                    scan t3
     ");
 }
 
 #[test]
 fn different_columns_of_a_class_on_one_node_do_not_shadow_each_other() {
-    // The class contains both l.a and r.b on the LEFT JOIN output. Only l.a can
-    // reach its scan; r.b = 1 must stay in the WHERE above null-extension.
+    // The class contains both l.a and r.b on the LEFT JOIN output. Only l.a may
+    // filter its scan, and the WHERE already does; r.b = 1 must stay in the
+    // WHERE above null-extension.
     // Choose the lowest representation per column, not per relational node.
     // The WHERE rejects unmatched rows whose r.b is NULL.
     let plan = run_enrich(
@@ -2402,12 +2267,9 @@ fn different_columns_of_a_class_on_one_node_do_not_shadow_each_other() {
     );
     assert_snapshot!(logical(&plan), @r"
     projection (l.a::int -> a, r.b::int -> b)
-      selection (r.b::int = 1::int)
+      selection ((l.a::int = 1::int and r.b::int = 1::int))
         left join on (l.a::int = r.b::int)
-          scan l
-            projection (l.a::int -> a, l.b::int -> b, l.c::int -> c, l.d::int -> d, l.bucket_id::int -> bucket_id)
-              selection (l.a::int = 1::int)
-                scan t -> l
+          scan t -> l
           scan t -> r
     ");
 }
@@ -2415,7 +2277,8 @@ fn different_columns_of_a_class_on_one_node_do_not_shadow_each_other() {
 #[test]
 fn a_column_predicate_folds_into_an_inner_join_on_under_group_by() {
     // Keep r.b = 1 above the LEFT JOIN's null-extension and below GROUP BY by
-    // placing it in the INNER JOIN's ON. The other member, t3.b, reaches its scan.
+    // placing it in the INNER JOIN's ON. The other member, t3.b, filters t3
+    // from the same ON.
     let plan = run_enrich(
         r#"SELECT "r"."b", count(*) FROM "t" "l" LEFT JOIN "t" "r" ON "l"."a" = "r"."b" JOIN "t3" ON "r"."b" = "t3"."b" AND "t3"."b" = 1 GROUP BY "r"."b""#,
         &[],
@@ -2423,21 +2286,18 @@ fn a_column_predicate_folds_into_an_inner_join_on_under_group_by() {
     assert_snapshot!(logical(&plan), @r"
     projection (r.b::int -> b, count(*)::int -> col_1)
       group by (r.b::int)
-        join on (r.b::int = 1::int)
+        join on ((r.b::int = 1::int and t3.b::int = 1::int))
           left join on (l.a::int = r.b::int)
             scan t -> l
             scan t -> r
           scan t3
-            projection (t3.bucket_id::int -> bucket_id, t3.a::text -> a, t3.b::int -> b)
-              selection (t3.b::int = 1::int)
-                scan t3
     ");
 }
 
 #[test]
-fn a_const_crosses_three_inner_joins_to_every_scan() {
+fn a_const_crosses_three_inner_joins_to_every_operand() {
     // The class {t.a, t2.e, t3.b, 1} spans a chain of three INNER JOINs with no
-    // outer join in the way, so `= 1` reaches all three base scans.
+    // outer join in the way, so `= 1` filters all three operands from the ONs.
     let plan = run_enrich(
         r#"SELECT "t"."a" FROM "t" JOIN "t2" ON "t"."a" = "t2"."e" JOIN "t3" ON "t2"."e" = "t3"."b" WHERE "t"."a" = 1"#,
         &[],
@@ -2445,20 +2305,11 @@ fn a_const_crosses_three_inner_joins_to_every_scan() {
     assert_snapshot!(logical(&plan), @r"
     projection (t.a::int -> a)
       selection (true::bool)
-        join on (true::bool)
-          join on (true::bool)
+        join on (t3.b::int = 1::int)
+          join on ((t.a::int = 1::int and t2.e::int = 1::int))
             scan t
-              projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d, t.bucket_id::int -> bucket_id)
-                selection (t.a::int = 1::int)
-                  scan t
             scan t2
-              projection (t2.e::int -> e, t2.f::int -> f, t2.g::int -> g, t2.h::int -> h, t2.bucket_id::int -> bucket_id)
-                selection (t2.e::int = 1::int)
-                  scan t2
           scan t3
-            projection (t3.bucket_id::int -> bucket_id, t3.a::text -> a, t3.b::int -> b)
-              selection (t3.b::int = 1::int)
-                scan t3
     ");
 }
 
@@ -2585,12 +2436,9 @@ fn unsupported_equalities_stay_untouched() {
     );
     assert_snapshot!(logical(&plan), @r"
     projection (t.a::int -> a)
-      selection (((t.a::int = 1::int or t.c::int = 2::int) and t.a::int::text = '1'::text and t.d::int = 1.5::decimal))
+      selection (((t.a::int = 1::int or t.c::int = 2::int) and t.a::int::text = '1'::text and t.d::int = 1.5::decimal and t.a::int = 1::int and t.b::int = 1::int))
         left join on (t.a::int = t2.e::int)
           scan t
-            projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d, t.bucket_id::int -> bucket_id)
-              selection ((t.a::int = 1::int and t.b::int = 1::int))
-                scan t
           scan t2
     ");
 }
@@ -2752,15 +2600,9 @@ fn replaced_join_equalities_keep_the_motions() {
     assert_snapshot!(logical(&plan), @r"
     projection (t.a::int -> a, t.b::int -> b, t.col_0::int -> col_0, t3.a::int -> a, t3.b::int -> b, t3.col_0::int -> col_0)
       selection (true::bool)
-        join on (true::bool)
+        join on (ROW(t.a::int, t3.a::int) = ROW(1::int, 1::int))
           scan t
-            projection (t.a::int -> a, t.b::int -> b, t.col_0::int -> col_0, t.bucket_id::int -> bucket_id)
-              selection (t.a::int = 1::int)
-                scan t
           scan t3
-            projection (t3.a::int -> a, t3.b::int -> b, t3.col_0::int -> col_0, t3.bucket_id::int -> bucket_id)
-              selection (t3.a::int = 1::int)
-                scan t3
     ");
 
     let plan = optimized_join_plan("SELECT * FROM t JOIN t3 ON t.a = t3.a", true);
@@ -2776,16 +2618,11 @@ fn replaced_join_equalities_keep_the_motions() {
     assert_snapshot!(logical(&plan), @r"
     projection (t.a::int -> a, t.b::int -> b, t.col_0::int -> col_0, t3.a::int -> a, t3.b::int -> b, t3.col_0::int -> col_0)
       selection (true::bool)
-        join on (true::bool)
+        join on (ROW(t.a::int, t3.b::int) = ROW(1::int, 1::int))
           scan t
-            projection (t.a::int -> a, t.b::int -> b, t.col_0::int -> col_0, t.bucket_id::int -> bucket_id)
-              selection (t.a::int = 1::int)
-                scan t
           motion [policy: segment([ref(b)]), program: ReshardIfNeeded]
-            scan t3
-              projection (t3.a::int -> a, t3.b::int -> b, t3.col_0::int -> col_0, t3.bucket_id::int -> bucket_id)
-                selection (t3.b::int = 1::int)
-                  scan t3
+            projection (t3.a::int -> a, t3.b::int -> b, t3.col_0::int -> col_0, t3.bucket_id::int -> bucket_id)
+              scan t3
     ");
 }
 
@@ -2852,11 +2689,8 @@ fn param_check_of_a_class_with_columns_repeats_on_the_motion_input() {
     assert_snapshot!(logical(&plan), @r"
     projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d, s.a::text -> a, s.b::int -> b)
       selection ($1::int = 1::int)
-        join on (true::bool)
+        join on (t.a::int = 1::int)
           scan t
-            projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d, t.bucket_id::int -> bucket_id)
-              selection (t.a::int = 1::int)
-                scan t
           motion [policy: full, program: ReshardIfNeeded]
             projection (s.a::text -> a, s.b::int -> b)
               selection ($1::int = 1::int)
@@ -3155,11 +2989,8 @@ fn false_replaces_param_checks_on_every_motion_input() {
     assert_snapshot!(logical(&plan), @r"
     projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d, s.a::text -> a, s.b::int -> b)
       selection ($1::int = 1::int)
-        join on (t.a::int = s.b::int)
+        join on ((t.a::int = s.b::int and t.c::int = 1::int))
           scan t
-            projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d, t.bucket_id::int -> bucket_id)
-              selection (t.c::int = 1::int)
-                scan t
           motion [policy: full, program: ReshardIfNeeded]
             projection (s.a::text -> a, s.b::int -> b)
               selection ($1::int = 1::int)

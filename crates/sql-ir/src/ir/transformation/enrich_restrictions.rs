@@ -135,6 +135,11 @@ enum ClassAction<'a> {
     Pairs,
 }
 
+// TODO: Derive pins on a LEFT JOIN's nullable side from its scoped ON
+// equalities, as PostgreSQL's `reconsider_outer_join_clauses` does:
+// `t1 LEFT JOIN t2 ON t1.a = t2.a WHERE t1.a = 5` implies `t2.a = 5` for the
+// inner operand. Fold such a pin into the outer `ON` (it filters only the
+// inner side there), never into a `WHERE` above the join.
 /// Choose one action: mark a contradiction, derive equalities to a pin, or
 /// derive column pairs. Pins hold throughout the class's domain; facts scoped
 /// to a LEFT JOIN's ON are excluded from global classes.
@@ -962,10 +967,10 @@ impl Plan {
 
     /// Where a `col = pin` clause for class member `slot` attaches, and the slot it
     /// references. Walks up from the deepest copy: at each level prefer an existing
-    /// `WHERE`, then a new filter (plain `Selection` or carrier), then an
-    /// INNER join's own `ON`; failing all three, lift the same column to the
-    /// parent's output and retry, staying on class members so a pushdown barrier
-    /// (no member above) stops the lift. `lift_index` caches each parent's first
+    /// `WHERE`, then an INNER join's own `ON`, then a new plain `Selection`;
+    /// failing all three, lift the same column to the parent's output and retry,
+    /// staying on class members so a pushdown barrier (no member above) stops
+    /// the lift. `lift_index` caches each parent's first
     /// output position per source column across calls. `None` when nothing hosts it.
     fn place_column(
         &self,
@@ -991,9 +996,7 @@ impl Plan {
             if matches!(self.get_relation_node(parent)?, Relational::Selection(_)) {
                 return Ok(Some((Placement::ExistingSelection(parent), slot)));
             }
-            if let Some(placement) = self.new_filter_placement(parent, slot.rel_id)? {
-                return Ok(Some((placement, slot)));
-            }
+            // An INNER `ON` filters its operands.
             if matches!(
                 self.get_relation_node(parent)?,
                 Relational::Join(Join {
@@ -1002,6 +1005,9 @@ impl Plan {
                 })
             ) {
                 return Ok(Some((Placement::InnerJoinOn(parent), slot)));
+            }
+            if let Some(placement) = self.new_filter_placement(parent, slot.rel_id)? {
+                return Ok(Some((placement, slot)));
             }
             // Find this same column on the parent's output and retry there; stop if
             // it is not carried through, or the lifted copy leaves the class.

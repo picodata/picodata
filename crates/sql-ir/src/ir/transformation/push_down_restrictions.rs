@@ -32,9 +32,9 @@
 //! of them would go alone, see [`Plan::place_component`]. The walk never
 //! enters a body.
 //!
-//! Left in place for now: a component that reads no column, holds a conjunct
-//! calling a volatile function or an aggregate outside a subquery body, or
-//! uses a body another node lists too.
+//! Left in place for now: a component that reads no column or holds a
+//! conjunct calling a volatile function or an aggregate outside a subquery
+//! body.
 
 use crate::errors::{Entity, SbroadError};
 use crate::ir::columns::RelColumn;
@@ -65,6 +65,9 @@ struct ComponentPlan {
     /// Each column the component reads: at its owner -> at `placement`.
     columns: AHashMap<Slot, Slot>,
 }
+
+/// Where one component lands, `None` when it stays.
+type Landing = Option<(Placement, Remap)>;
 
 /// One planned move of a conjunct from its owner's condition.
 struct Move {
@@ -237,7 +240,7 @@ impl Plan {
         fan_in: &AHashMap<NodeId, usize>,
         owner: NodeId,
         members: &[&RestrictInfo],
-    ) -> Result<Option<(Placement, Remap)>, SbroadError> {
+    ) -> Result<Landing, SbroadError> {
         // A conjunct's own slots are distinct already; a component's are
         // gathered once each, in a stable order for the walk.
         let mut slots: SmallVec<[Slot; 4]> = SmallVec::new();
@@ -258,13 +261,6 @@ impl Plan {
             return Ok(None);
         }
         for info in members {
-            if info
-                .subqueries()
-                .iter()
-                .any(|subquery| fan_in.get(subquery).is_some_and(|&parents| parents > 1))
-            {
-                return Ok(None);
-            }
             if !self.is_movable_clause(info.clause())? {
                 return Ok(None);
             }
@@ -274,6 +270,8 @@ impl Plan {
 
     /// The deepest place below `owner` that sees every column of `slots`, and
     /// those columns there. `None` when no place below `owner` does.
+    /// A join's `ON` hosts a component in place of a new filter on its
+    /// operand.
     ///
     /// # Errors
     /// - Reading a node or an output column fails.
@@ -283,7 +281,7 @@ impl Plan {
         fan_in: &AHashMap<NodeId, usize>,
         owner: NodeId,
         slots: &[Slot],
-    ) -> Result<Option<(Placement, Remap)>, SbroadError> {
+    ) -> Result<Landing, SbroadError> {
         // Every column must come from one input of the owner; a clause that
         // needs both operands of its join is where it belongs already.
         let source = slots[0].rel_id;
@@ -307,7 +305,7 @@ impl Plan {
         let mut current: Remap = slots.iter().map(|&slot| (slot, slot)).collect();
         let mut parent = owner;
         let mut node = source;
-        let mut best: Option<(Placement, Remap)> = None;
+        let mut best: Landing = None;
         loop {
             if !facts.same_domain(owner, node) {
                 break;
@@ -324,7 +322,17 @@ impl Plan {
                     continue;
                 }
             }
-            if let Some(placement) = self.new_filter_placement(parent, node)? {
+            // An INNER `ON` filters its operand. Filtering a LEFT join's
+            // preserved operand equals filtering above the join: no new place.
+            if matches!(
+                self.get_relation_node(parent)?,
+                Relational::Join(Join {
+                    kind: JoinKind::Inner,
+                    ..
+                })
+            ) {
+                best = Some((Placement::InnerJoinOn(parent), current.clone()));
+            } else if let Some(placement) = self.new_filter_placement(parent, node)? {
                 best = Some((placement, current.clone()));
             }
             if shared {
@@ -369,6 +377,15 @@ impl Plan {
                     (parent, node, current) = (node, next, lowered);
                 }
                 _ => break,
+            }
+        }
+        // The owner's own `ON`, or the `ON` right under its `WHERE`, filters
+        // no earlier than the owner: nothing moves.
+        if let Some((Placement::InnerJoinOn(join), _)) = best {
+            let under_where = join == source
+                && matches!(self.get_relation_node(owner)?, Relational::Selection(_));
+            if join == owner || under_where {
+                return Ok(None);
             }
         }
         Ok(best)

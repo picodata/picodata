@@ -9,7 +9,6 @@
 //! placement of its clauses stays its own.
 
 use crate::errors::SbroadError;
-use crate::ir::columns::RelColumn;
 use crate::ir::helpers::RepeatableState;
 use crate::ir::node::expression::Expression;
 use crate::ir::node::relational::{MutRelational, Relational};
@@ -33,8 +32,6 @@ pub(super) enum Placement {
     InnerJoinOn(NodeId),
     /// Splice a plain `Selection` on the edge `parent -> child`.
     NewSelection { parent: NodeId, child: NodeId },
-    /// Wrap a new `Selection` over `child` in a `SELECT *` subquery.
-    NewSubquery { parent: NodeId, child: NodeId },
 }
 
 /// Clauses to attach, grouped by their placement, in a repeatable order.
@@ -194,26 +191,11 @@ impl Plan {
                 passthroughs.push((child, smallvec![new_sel]));
                 new_sel
             }
-            // A join / set-op operand must be a named relation: wrap `child` in a
-            // single-alias subquery that preserves its output columns.
-            Placement::NewSubquery { parent, child } => {
-                let new_sel = self.add_filter_over(child, derived, state)?;
-                let alias = self
-                    .scan_name(RelColumn::new(child, 0))?
-                    .map(smol_str::ToSmolStr::to_smolstr);
-                // SELECT * preserves duplicate output names without ambiguous
-                // column references. Keep the shard column for routing.
-                let new_proj = self.add_proj_star(new_sel, true)?;
-                let sub_query = self.add_sub_query(new_proj, alias)?;
-                self.splice_over(parent, child, sub_query, state)?;
-                passthroughs.push((child, smallvec![new_sel, new_proj, sub_query]));
-                new_sel
-            }
         })
     }
 
     /// A new `Selection` over `child` filtering by `derived`, which become its
-    /// restriction: the owner is this Selection, not a carrier above it.
+    /// restriction: the owner is this Selection.
     ///
     /// # Errors
     /// - Building the `AND` filter or the Selection fails.
@@ -523,33 +505,16 @@ impl Plan {
     }
 
     /// Choose a placement for a new filter on the edge `parent -> child`:
-    /// a plain `Selection` on a `Projection`'s direct input, or a `SELECT *`
-    /// carrier under a join or set operation when `child` is not a join.
-    /// Return `None` for unsupported edges.
+    /// a plain `Selection` on a `Projection`'s direct input. Return `None`
+    /// for every other edge.
     pub(super) fn new_filter_placement(
         &self,
         parent: NodeId,
         child: NodeId,
     ) -> Result<Option<Placement>, SbroadError> {
         Ok(match self.get_relation_node(parent)? {
-            // A new Selection is supported only on the projection's direct input.
             Relational::Projection(projection) => (projection.child == Some(child))
                 .then_some(Placement::NewSelection { parent, child }),
-            // A lateral table function references the other join operand, which
-            // a subquery cannot see: it stays a direct operand of the join.
-            Relational::Join(Join { lateral, .. }) if *lateral == Some(child) => None,
-            // A join / set-op operand must be a named relation: wrap it in a
-            // `SELECT *` carrier. Refused over an immediate join, whose two input
-            // qualifiers (`l`, `r`) a single carrier alias cannot preserve; the `*`
-            // carries every other operand's columns through, duplicate names and all.
-            Relational::Join(_)
-            | Relational::UnionAll(_)
-            | Relational::Union(_)
-            | Relational::Except(_)
-            | Relational::Intersect(_) => {
-                (!matches!(self.get_relation_node(child)?, Relational::Join(_)))
-                    .then_some(Placement::NewSubquery { parent, child })
-            }
             _ => None,
         })
     }

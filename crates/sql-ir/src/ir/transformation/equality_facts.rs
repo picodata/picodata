@@ -1887,15 +1887,17 @@ impl<'p> EqualityAnalysis<'p> {
             // so a barrier inside must not block a clean passthrough above it.
             Relational::ScanSubQuery(_) => true,
             // Inner join preserves row identity on both sides and lets facts flow through.
-            // Outer joins pad non-matching rows with NULLs, so an equality
-            // fact from the nullable side may not hold for every output row.
+            // A LEFT join's nullable side is its own domain and never aliased to
+            // the join output (`alias_join_output`), so only the preserved side counts.
             Relational::Join(Join {
                 left, right, kind, ..
-            }) => {
-                matches!(kind, JoinKind::Inner)
-                    && self.is_safe_subtree(*left)?
-                    && self.is_safe_subtree(*right)?
-            }
+            }) => match kind {
+                JoinKind::Inner => self.is_safe_subtree(*left)? && self.is_safe_subtree(*right)?,
+                #[cfg(feature = "enrich_restrictions")]
+                JoinKind::LeftOuter => self.is_safe_subtree(*left)?,
+                #[cfg(not(feature = "enrich_restrictions"))]
+                JoinKind::LeftOuter => false,
+            },
             // LIMIT and ORDER BY sit above Projection/Selection in the plan and are
             // conservative false here: they do not distort row values, but we never
             // expect to start equality analysis at or below them.

@@ -263,8 +263,24 @@ fn enrichment_keeps_a_bucket_id_number_of_another_type() {
 #[cfg(feature = "enrich_restrictions")]
 #[test]
 fn enrichment_derives_no_pin_of_a_decimal_key() {
-    let int = explain("SELECT l.b FROM t5 AS l JOIN t5 AS r ON l.a = r.a WHERE r.a = 1");
-    assert!(int.contains("l.a::int = 1::int"), "{int}");
-    let dec = explain("SELECT l.b FROM dec_t AS l JOIN dec_t AS r ON l.a = r.a WHERE r.a = 1.0");
-    assert!(!dec.contains("l.a::decimal = 1.0"), "{dec}");
+    insta::assert_snapshot!(
+        explain("SELECT l.b FROM t5 AS l JOIN t5 AS r ON l.a = r.a WHERE r.a = 1"),
+        @r"
+    projection (l.b::int -> b)
+      selection (true::bool)
+        join on (ROW(l.a::int, r.a::int) = ROW(1::int, 1::int))
+          scan t5 -> l
+          scan t5 -> r
+    "
+    );
+    insta::assert_snapshot!(
+        explain("SELECT l.b FROM dec_t AS l JOIN dec_t AS r ON l.a = r.a WHERE r.a = 1.0"),
+        @r"
+    projection (l.b::int -> b)
+      selection (r.a::decimal = 1.0::decimal)
+        join on (l.a::decimal = r.a::decimal)
+          scan dec_t -> l
+          scan dec_t -> r
+    "
+    );
 }

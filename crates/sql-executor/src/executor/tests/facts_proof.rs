@@ -392,6 +392,9 @@ fn facts_proof_keeps_its_promise_on_every_stage() {
 
 /// A lost witness is found where the tree walk alone does not narrow the
 /// route: `x.a = y.b` keeps the pin of `x.a` out of the walk's reach.
+/// Enrichment states `y.b = 1` in the `ON` above the Motion over `y`, where
+/// the walk sees it.
+#[cfg(not(feature = "enrich_restrictions"))]
 #[test]
 fn lost_witness_fails_instead_of_running_wider() {
     let sql = "SELECT x.a FROM (SELECT a FROM t5 WHERE a = 1) x \
