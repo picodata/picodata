@@ -19,7 +19,7 @@
 
 use std::collections::HashSet;
 
-use smol_str::{format_smolstr, SmolStr, ToSmolStr};
+use smol_str::{format_smolstr, SmolStr};
 
 use sql_ast_new_nodes::error::{ast_err, ast_invariant_err, AstErr, AstResult};
 use sql_ast_new_nodes::expr::{
@@ -667,7 +667,7 @@ impl<'q> NodeTranslator<'q> for TableFactor<'q, Analyzed> {
                         self.alias.map(Ident::take),
                         self.indexed_by
                             .as_ref()
-                            .map(|idx_by| idx_by.name.to_smolstr()),
+                            .map(|idx_by| SmolStr::from(idx_by.name.as_str())),
                     )?;
 
                     if let Some(idx) = self.indexed_by {

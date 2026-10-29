@@ -297,6 +297,28 @@ fn scan_with_indexed_by() {
     assert!(ir.indexes.indexes.contains_key("t1_a"));
 }
 
+/// The scan keeps the bare index name: storage SQL quotes it once more.
+#[test]
+fn scan_with_indexed_by_quoted() {
+    use sql_ir::ir::node::Node96;
+
+    let mut meta = catalog();
+    meta.add_index("T1_b", "t1", &["b"]);
+    let query = r#"SELECT a FROM t1 INDEXED BY "T1_b""#;
+    let indexed_by = |ir: &Plan| {
+        ir.nodes.iter96().find_map(|node| match node {
+            Node96::ScanRelation(scan) => scan.indexed_by.clone(),
+            _ => None,
+        })
+    };
+
+    let new = analyzed(query, &[], &meta).translate().unwrap();
+    let old = transform_into_plan_old(query, &[], &meta).unwrap();
+    assert_eq!(indexed_by(&new).as_deref(), Some("T1_b"));
+    assert_eq!(indexed_by(&new), indexed_by(&old));
+    assert!(new.indexes.indexes.contains_key("T1_b"));
+}
+
 #[test]
 fn simple_select_with_cte() {
     let meta = catalog();
