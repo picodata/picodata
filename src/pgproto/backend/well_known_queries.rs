@@ -15,12 +15,22 @@ impl WellKnownQuery {
         match self {
             WellKnownQuery::ListOfTables(..) => {
                 // TODO: filter _pico names like PostgreSQL filters pg_ names
+                //
+                // Until the catalog upgrade creates `_pico_view`, this query
+                // fails and completion stops for all names, not only for
+                // views. We accept this: the upgrade closes the window.
                 r#"
                     select * from (
                         select
                             name as relname,
                             NULL::text as "text"
                         from _pico_table
+                        where name like $1::text || '%'
+                        union all
+                        select
+                            name as relname,
+                            NULL::text as "text"
+                        from _pico_view
                         where name like $1::text || '%'
                     ) q
                     order by q.relname

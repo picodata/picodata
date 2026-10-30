@@ -95,12 +95,14 @@ def test_completion_query_15_plus(postgres: Postgres):
     conn.autocommit = True
 
     conn.execute("create table kek(id int primary key)")
+    conn.execute("create view kek_view as select id from kek")
 
     cur = conn.execute(fmt_query("_pico_table"))
     assert [r[0] for r in cur.fetchall()] == ["_pico_table"]
 
+    # A view is completed as a table is.
     cur = conn.execute(fmt_query("kek"))
-    assert [r[0] for r in cur.fetchall()] == ["kek"]
+    assert [r[0] for r in cur.fetchall()] == ["kek", "kek_view"]
 
     cur = conn.execute(fmt_query("bar"))
     assert [r[0] for r in cur.fetchall()] == []
@@ -113,7 +115,13 @@ def test_completion_query_picodata(postgres: Postgres):
                 name as relname,
                 NULL::text as "text"
             from _pico_table
-            where name like %s::text || '%%'
+            where name like %(name)s::text || '%%'
+            union all
+            select
+                name as relname,
+                NULL::text as "text"
+            from _pico_view
+            where name like %(name)s::text || '%%'
         ) q
         order by q.relname
     """
@@ -127,12 +135,13 @@ def test_completion_query_picodata(postgres: Postgres):
     conn.autocommit = True
 
     conn.execute("create table kek(id int primary key)")
+    conn.execute("create view kek_view as select id from kek")
 
-    cur = conn.execute(query, ("_pico_table",))
+    cur = conn.execute(query, {"name": "_pico_table"})
     assert [r[0] for r in cur.fetchall()] == ["_pico_table"]
 
-    cur = conn.execute(query, ("kek",))
-    assert [r[0] for r in cur.fetchall()] == ["kek"]
+    cur = conn.execute(query, {"name": "kek"})
+    assert [r[0] for r in cur.fetchall()] == ["kek", "kek_view"]
 
-    cur = conn.execute(query, ("bar",))
+    cur = conn.execute(query, {"name": "bar"})
     assert [r[0] for r in cur.fetchall()] == []

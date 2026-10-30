@@ -5,3 +5,6 @@
   The definitions of views are kept in the new system table
   `_pico_view`, which the catalog upgrade creates on an existing
   cluster.
+- Tab completion in psql does not work until the catalog upgrade creates
+  `_pico_view`: the query that psql sends reads the table, and the missing
+  table stops completion for all names.
