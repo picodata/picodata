@@ -375,7 +375,8 @@ fn get_resharding_rpc_requests<'i>(
     db_config: &AlterSystemParameters,
     rpc_timeout: Duration,
 ) -> Result<Option<Plan<'i>>> {
-    let mut targets_total = vec![];
+    let mut to_initialize = vec![];
+    let mut to_reshard = vec![];
 
     for replicaset in topology_ref.all_replicasets() {
         if !db_config.experimental_sharding_implementation(&replicaset.tier) {
@@ -397,17 +398,26 @@ fn get_resharding_rpc_requests<'i>(
 
         // _pico_tier.current_bucket_state_version = 0 means the bucket
         // distribution is not initialized yet
-        // TODO(resharding): support resharding
-        debug_assert_eq!(tier.current_bucket_state_version, 0);
+        let should_initialize = tier.current_bucket_state_version == 0;
 
-        targets_total.push(replicaset.current_master_name.clone());
+        if should_initialize {
+            to_initialize.push(replicaset.current_master_name.clone());
+        } else {
+            to_reshard.push(replicaset.current_master_name.clone());
+        }
     }
 
-    if targets_total.is_empty() {
+    let targets_total;
+    let request_kind;
+    if !to_initialize.is_empty() {
+        request_kind = rpc::sharding::ReshardingRequestKind::Initialize;
+        targets_total = to_initialize;
+    } else if !to_reshard.is_empty() {
+        request_kind = rpc::sharding::ReshardingRequestKind::Resharding;
+        targets_total = to_reshard;
+    } else {
         return Ok(None);
     }
-
-    let request_kind = rpc::sharding::ReshardingRequestKind::Initialize;
 
     // We must check if step kind is different from the one we tried on
     // previous iteration, so that we know not to use irrelevant results

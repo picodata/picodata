@@ -412,6 +412,9 @@ crate::define_rpc_request! {
             ReshardingRequestKind::Initialize => {
                 ReshardingStatus::Initialize
             }
+            ReshardingRequestKind::Resharding => {
+                ReshardingStatus::Resharding
+            }
             ReshardingRequestKind::Unknown(unknown) => {
                 return Err(Error::other(format!("unknown request type: {unknown}")));
             }
@@ -446,6 +449,10 @@ crate::define_str_enum_or_smol_str! {
         /// Receiving instance should initialize their local state according to
         /// the initial _pico_bucket distribution.
         Initialize = "initialize",
+
+        /// Receiver should update their local state according to the
+        /// pending _pico_bucket distribution changes.
+        Resharding = "resharding",
 
         @unknown
         /// For future compatibility
