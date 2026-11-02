@@ -261,6 +261,7 @@ pub async fn do_action(
             actual_status.send_modify(|(status, _)| *status = ReshardingStatus::CleaningUp);
             let (start, end) = range.into_inner();
             tlog!(Debug, "resharder_status = '{action_kind}' (_pico_bucket {start}..{end} -> '{new_state}', our version: {our_version}, local_bucket_state_version: {local_version}, their version: {their_version})");
+            crate::error_injection!(block "BLOCK_RESHARDING_BEFORE_ACTUALIZE_GLOBAL_STATES");
             platform.do_cas(applied, state_updates, cas_timeout)?;
             state
                 .borrow_mut()
