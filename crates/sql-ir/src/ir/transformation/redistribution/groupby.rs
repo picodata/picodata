@@ -192,7 +192,7 @@ impl<'plan> ExpressionMapper<'plan> {
             ));
         }
         // The arguments of an aggregate are not grouping expressions.
-        if expr_node.is_aggregate_fun() {
+        if expr_node.is_aggr_fn() {
             return Ok(());
         }
         for child in self.plan.nodes.expr_iter(current, false) {
@@ -600,8 +600,7 @@ impl Plan {
             let first_ref = PostOrder::new_by_node(
                 &self.nodes,
                 |id, node| {
-                    let aggregate =
-                        matches!(&node, Node::Expression(expr) if expr.is_aggregate_fun());
+                    let aggregate = matches!(&node, Node::Expression(expr) if expr.is_aggr_fn());
                     if aggregate {
                         None
                     } else {
@@ -640,7 +639,7 @@ impl Plan {
         let has_refs = PostOrder::new_by_node(
             &self.nodes,
             |id, node| {
-                let aggregate = matches!(&node, Node::Expression(expr) if expr.is_aggregate_fun());
+                let aggregate = matches!(&node, Node::Expression(expr) if expr.is_aggr_fn());
                 if aggregate {
                     None
                 } else {

@@ -988,7 +988,7 @@ impl Plan {
             match expr {
                 Expression::ScalarFunction(function)
                     if matches!(function.volatility_type, VolatilityType::Volatile)
-                        || Expression::is_aggregate_name(&function.name) =>
+                        || Expression::is_aggr_name(&function.name) =>
                 {
                     return Ok(false);
                 }

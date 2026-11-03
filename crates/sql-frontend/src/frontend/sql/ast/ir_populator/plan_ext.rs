@@ -156,7 +156,7 @@ impl PlanGroupByOrdinalsExt for Plan {
                 name, is_window, ..
             }) = node
             {
-                if Expression::is_aggregate_name(name) {
+                if Expression::is_aggr_name(name) {
                     let kind = match is_window {
                         true => "window",
                         false => "aggregate",

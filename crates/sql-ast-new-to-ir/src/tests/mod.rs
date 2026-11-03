@@ -528,6 +528,7 @@ fn item_names_diverge_from_old() {
         ("SELECT CAST(a AS text) FROM t1", "a", "col_1"),
         ("SELECT CASE WHEN g THEN 1 ELSE b END FROM t1", "b", "col_1"),
         ("SELECT count(*), 1 FROM t1", "count col_1", "col_1 col_2"),
+        ("SELECT row_number() OVER () FROM t1", "row_number", "col_1"),
         // Inner item, then the outer one reading it.
         (
             "SELECT * FROM (SELECT count(*) FROM t1)",
@@ -1149,6 +1150,16 @@ fn order_by_input_column_diverges_from_old() {
             &meta
         )),
     );
+    pretty_assertions::assert_eq!(
+        normalized(&new_arena(
+            "SELECT b AS a, a AS b FROM t1 ORDER BY row_number() OVER (ORDER BY a)",
+            &meta
+        )),
+        normalized(&old_arena(
+            "SELECT b AS a, a AS b FROM t1 ORDER BY row_number() OVER (ORDER BY b)",
+            &meta
+        )),
+    );
 }
 
 fn top_names(plan: &Plan) -> Vec<String> {
@@ -1758,6 +1769,14 @@ fn numeric_coercions_diverge_from_old() {
             "SELECT a AS a FROM t1 WHERE c = 9007199254740993",
             "SELECT a AS a FROM t1 WHERE c = CAST(9007199254740993 AS double)",
         ),
+        (
+            "SELECT count(*) FILTER (WHERE c = 1) OVER () AS x FROM t1",
+            "SELECT count(*) FILTER (WHERE c = CAST(1 AS double)) OVER () AS x FROM t1",
+        ),
+        (
+            "SELECT count(*) OVER (PARTITION BY a = c) AS x FROM t1",
+            "SELECT count(*) OVER (PARTITION BY CAST(a AS double) = c) AS x FROM t1",
+        ),
     ] {
         let new = new_arena(query, &meta);
         pretty_assertions::assert_eq!(
@@ -2184,6 +2203,716 @@ fn expression_unsupported() {
     ] {
         let err = analyzed(query, &[], &meta).translate().unwrap_err();
         assert!(err.to_string().contains("not supported"), "{query}: {err}");
+    }
+}
+
+// --------------------------- Window functions ---------------------------
+
+#[test]
+fn window_functions() {
+    for query in [
+        "SELECT row_number() OVER () AS x FROM t1",
+        "SELECT ROW_NUMBER() OVER () AS x FROM t1",
+        "SELECT count(*) OVER () AS x FROM t1",
+        "SELECT count(a) OVER () AS x FROM t1",
+        "SELECT sum(a) OVER () AS x FROM t1",
+        "SELECT SUM(a) OVER () AS x FROM t1",
+        "SELECT avg(c) OVER () AS x FROM t1",
+        "SELECT min(e) OVER () AS x FROM t1",
+        "SELECT max(d) OVER () AS x FROM t1",
+        "SELECT total(a) OVER () AS x FROM t1",
+        "SELECT last_value(e) OVER () AS x FROM t1",
+        "SELECT group_concat(e) OVER () AS x FROM t1",
+        "SELECT group_concat(e, f) OVER () AS x FROM t1",
+        "SELECT string_agg(e, f) OVER () AS x FROM t1",
+        "SELECT sum(a + b) OVER () AS x FROM t1",
+        "SELECT count(*) FILTER (WHERE a > 1) OVER () AS x FROM t1",
+        "SELECT sum(a) FILTER (WHERE g) OVER () AS x FROM t1",
+    ] {
+        assert_same_as_old(query);
+    }
+}
+
+#[test]
+fn window_specification() {
+    for query in [
+        "SELECT count(*) OVER (PARTITION BY a) AS x FROM t1",
+        "SELECT count(*) OVER (PARTITION BY a, e) AS x FROM t1",
+        "SELECT count(*) OVER (PARTITION BY a + 1) AS x FROM t1",
+        "SELECT count(*) OVER (PARTITION BY 1) AS x FROM t1",
+        "SELECT count(*) OVER (ORDER BY a) AS x FROM t1",
+        "SELECT count(*) OVER (ORDER BY a ASC) AS x FROM t1",
+        "SELECT count(*) OVER (ORDER BY a DESC) AS x FROM t1",
+        "SELECT count(*) OVER (ORDER BY a, e DESC) AS x FROM t1",
+        "SELECT count(*) OVER (ORDER BY a NULLS FIRST) AS x FROM t1",
+        "SELECT count(*) OVER (ORDER BY a DESC NULLS LAST) AS x FROM t1",
+        "SELECT count(*) OVER (ORDER BY a + 1 NULLS LAST) AS x FROM t1",
+        "SELECT count(*) OVER (ORDER BY 1) AS x FROM t1",
+        "SELECT count(*) OVER (PARTITION BY a ORDER BY e) AS x FROM t1",
+    ] {
+        assert_same_as_old(query);
+    }
+}
+
+#[test]
+fn window_frame() {
+    for frame in [
+        "ROWS UNBOUNDED PRECEDING",
+        "ROWS 1 PRECEDING",
+        "ROWS CURRENT ROW",
+        "ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING",
+        "ROWS BETWEEN 1 PRECEDING AND 2 FOLLOWING",
+        "ROWS BETWEEN CURRENT ROW AND 1 FOLLOWING",
+        "ROWS BETWEEN 1 FOLLOWING AND 2 FOLLOWING",
+        "ROWS 1 + 1 PRECEDING",
+        "ROWS $1 PRECEDING",
+        "ORDER BY a ROWS 1 PRECEDING",
+        "PARTITION BY b ORDER BY a ROWS 1 PRECEDING",
+        "ORDER BY a RANGE UNBOUNDED PRECEDING",
+        "ORDER BY a RANGE CURRENT ROW",
+        "ORDER BY a RANGE BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING",
+        "ORDER BY a RANGE 1 PRECEDING",
+        "ORDER BY a RANGE BETWEEN 1 PRECEDING AND 1 FOLLOWING",
+    ] {
+        assert_same_as_old(&format!("SELECT count(*) OVER ({frame}) AS x FROM t1"));
+    }
+}
+
+#[test]
+fn named_window() {
+    for query in [
+        "SELECT count(*) OVER w AS x FROM t1 WINDOW w AS ()",
+        "SELECT count(*) OVER w AS x FROM t1 WINDOW w AS (PARTITION BY a)",
+        "SELECT count(*) OVER w AS x FROM t1 WINDOW w AS (ORDER BY a)",
+        "SELECT count(*) OVER w AS x FROM t1 WINDOW w AS (ORDER BY a DESC)",
+        "SELECT count(*) OVER w AS x FROM t1 WINDOW w AS (ORDER BY a NULLS FIRST)",
+        "SELECT count(*) OVER w AS x FROM t1 WINDOW w AS (ORDER BY a DESC NULLS LAST)",
+        "SELECT count(*) OVER w AS x FROM t1 WINDOW w AS (PARTITION BY a \
+         ORDER BY e ROWS 1 PRECEDING)",
+        "SELECT count(*) OVER w AS x FROM t1 \
+         WINDOW w AS (ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)",
+        // An unused definition is not listed.
+        "SELECT a AS x FROM t1 WINDOW w AS (PARTITION BY a)",
+        "SELECT count(*) OVER v AS x FROM t1 WINDOW w AS (PARTITION BY a), v AS (PARTITION BY b)",
+        "SELECT count(*) OVER w AS x, count(*) OVER (ORDER BY a) AS y FROM t1 \
+         WINDOW w AS (PARTITION BY b)",
+        "SELECT count(*) OVER (ORDER BY a) AS y, count(*) OVER w AS x FROM t1 \
+         WINDOW w AS (PARTITION BY b)",
+    ] {
+        assert_same_as_old(query);
+    }
+}
+
+/// An unused definition's parameter still counts: bind scans the whole arena.
+#[test]
+fn unused_named_window_keeps_parameter() {
+    let int = [DerivedType::new(UnrestrictedType::Integer)];
+    assert_options_same_as_old("SELECT a AS x FROM t1 WINDOW w AS (PARTITION BY $1)", &int);
+}
+
+#[test]
+fn window_subqueries() {
+    for query in [
+        "SELECT sum((SELECT a AS a FROM t3)) OVER () AS x FROM t1",
+        "SELECT count(*) FILTER (WHERE a IN (SELECT a AS a FROM t3)) OVER () AS x FROM t1",
+        "SELECT count(*) OVER (PARTITION BY (SELECT a AS a FROM t3)) AS x FROM t1",
+        "SELECT count(*) OVER (ORDER BY (SELECT a AS a FROM t3)) AS x FROM t1",
+        "SELECT count(*) OVER (ROWS (SELECT a AS a FROM t3) PRECEDING) AS x FROM t1",
+        // A definition owns its subqueries only if a call uses it.
+        "SELECT count(*) OVER w AS x FROM t1 WINDOW w AS (PARTITION BY (SELECT a AS a FROM t3))",
+        "SELECT a AS x FROM t1 WINDOW w AS (PARTITION BY (SELECT a AS a FROM t3))",
+        "SELECT count(*) OVER v AS x FROM t1 \
+         WINDOW w AS (PARTITION BY (SELECT a AS a \
+         FROM t3)), v AS (PARTITION BY (SELECT a AS a FROM t4))",
+        // Listed in definition order, not in call order.
+        "SELECT count(*) OVER v AS x, count(*) OVER w AS y FROM t1 \
+         WINDOW w AS (PARTITION BY (SELECT a AS a \
+         FROM t3)), v AS (PARTITION BY (SELECT a AS a FROM t4))",
+        // A subquery has windows of its own.
+        "SELECT (SELECT count(*) OVER () AS y FROM t3) AS x FROM t1",
+        "SELECT a AS x FROM t1 WHERE a IN (SELECT row_number() OVER () AS y FROM t3)",
+        "SELECT (SELECT count(*) OVER w AS y FROM t3 WINDOW w AS (PARTITION BY a)) AS x, \
+         count(*) OVER w AS z FROM t1 WINDOW w AS (PARTITION BY b)",
+        "SELECT 1 AS x FROM t6 WINDOW w AS (PARTITION BY (SELECT 1 AS y FROM t6 WINDOW w AS ()))",
+        "SELECT count(*) OVER w AS x FROM t6 \
+         WINDOW w AS (PARTITION BY (SELECT max(v) OVER w2 AS y FROM t6 WINDOW w2 AS ()))",
+    ] {
+        assert_same_as_old(query);
+    }
+}
+
+#[test]
+fn window_in_context() {
+    for query in [
+        "SELECT row_number() OVER () + 1 AS x FROM t1",
+        "SELECT CASE WHEN a > 1 THEN row_number() OVER () ELSE 0 END AS x FROM t1",
+        "SELECT CAST(count(*) OVER () AS text) AS x FROM t1",
+        "SELECT DISTINCT row_number() OVER () AS x FROM t1",
+        "SELECT a AS a, count(*) OVER () AS x FROM t1 WHERE a > 1",
+        "SELECT sum(sum(a)) OVER () AS x FROM t1 GROUP BY b",
+        "SELECT sum(a) OVER (PARTITION BY a) AS x FROM t1 GROUP BY a",
+        "SELECT count(*) OVER w AS x FROM t1 GROUP BY a WINDOW w AS (PARTITION BY a)",
+        "SELECT a AS a, sum(a) OVER () AS x FROM t1 GROUP BY a HAVING a > 1",
+        "SELECT count(*) OVER w AS x FROM t1 GROUP BY a HAVING a > 1 WINDOW w AS (ORDER BY sum(b))",
+        "SELECT count(*) OVER (PARTITION BY t3.a) AS x FROM t1 JOIN t3 ON t1.a = t3.a",
+        "WITH c AS (SELECT a AS a FROM t3) SELECT count(*) OVER (PARTITION BY a) AS x FROM c",
+        "WITH c AS (SELECT count(*) OVER () AS a FROM t3) SELECT a AS a FROM c",
+        "SELECT x AS x FROM (SELECT row_number() OVER () AS x FROM t1) AS s",
+        "SELECT row_number() OVER () AS x FROM t1 UNION ALL SELECT row_number() OVER () AS y \
+         FROM t3",
+        "SELECT CASE row_number() OVER () WHEN 1 THEN 2 ELSE 3 END AS x FROM t1",
+        "SELECT row_number() OVER () IN (1, 2) AS x FROM t1",
+        "SELECT row_number() OVER () IS NULL AS x FROM t1",
+        "SELECT max(e) OVER () LIKE 'a' AS x FROM t1",
+        "SELECT row_number() OVER () AS x FROM t1 LIMIT 1",
+        "SELECT * FROM (SELECT row_number() OVER () AS x, a AS a FROM t1) AS s",
+        "SELECT t1.*, row_number() OVER () AS x FROM t1",
+        "SELECT count(*) OVER w AS x FROM (SELECT a AS a FROM t3) AS s \
+         WINDOW w AS (PARTITION BY a)",
+        "SELECT a AS a, count(*) OVER (ORDER BY a) AS x FROM t1 GROUP BY 1",
+        "SELECT a AS y, count(*) OVER (ORDER BY a) AS x FROM t1 GROUP BY y",
+        "SELECT sum(a + 1) OVER (PARTITION BY a + 1) AS x FROM t1 GROUP BY a + 1",
+        "SELECT sum(a) OVER (ORDER BY count(*)) AS x FROM t1 GROUP BY a",
+        "SELECT count(*) AS y, row_number() OVER () AS x FROM t1",
+        "VALUES ((SELECT row_number() OVER () AS y FROM t3))",
+    ] {
+        assert_same_as_old(query);
+    }
+}
+
+#[test]
+fn window_literals_and_parameters() {
+    for query in [
+        "SELECT count('a') OVER () AS x FROM t1",
+        "SELECT sum(1) OVER () AS x FROM t1",
+        "SELECT max(1.5) OVER () AS x FROM t1",
+        "SELECT last_value(NULL) OVER () AS x FROM t1",
+        "SELECT count(*) OVER (PARTITION BY 'a') AS x FROM t1",
+        "SELECT count(*) OVER (ORDER BY 'a') AS x FROM t1",
+        "SELECT sum($1) OVER () AS x FROM t1",
+        "SELECT count(*) FILTER (WHERE $1) OVER () AS x FROM t1",
+        "SELECT count(*) OVER (PARTITION BY $1) AS x FROM t1",
+        "SELECT count(*) OVER (ORDER BY $1) AS x FROM t1",
+        "SELECT count(*) OVER w AS x FROM t1 WINDOW w AS (PARTITION BY $1)",
+        "SELECT count(*) OVER (ROWS '1' PRECEDING) AS x FROM t1",
+        "SELECT count(*) OVER (ORDER BY a RANGE $1 PRECEDING) AS x FROM t1",
+        "SELECT count(pico_instance_uuid()) OVER () AS x FROM t1",
+    ] {
+        assert_same_as_old(query);
+    }
+}
+
+/// `SelectWithoutScan` has no window list; its window must not leak to the next projection.
+#[test]
+fn window_without_scan() {
+    for query in [
+        "SELECT row_number() OVER () AS x",
+        "SELECT max(1) OVER () AS x",
+        "WITH c AS (SELECT max(1) OVER () AS x) SELECT max(a) OVER () AS y FROM t1",
+    ] {
+        assert_same_as_old(query);
+    }
+}
+
+#[test]
+fn window_and_query_order_by() {
+    for query in [
+        "SELECT b AS b, count(*) OVER () AS x FROM t1 ORDER BY 2 LIMIT 1",
+        // The key reads the output in place, over the motion under ORDER BY.
+        "SELECT b AS b FROM t1 ORDER BY row_number() OVER (ORDER BY b)",
+        "SELECT b AS b FROM t1 ORDER BY row_number() OVER (PARTITION BY b ORDER BY b DESC) DESC",
+        "SELECT b AS b FROM t1 ORDER BY sum(b) OVER ()",
+        "SELECT b AS b FROM t1 ORDER BY row_number() OVER (ORDER BY b) LIMIT 1",
+        "SELECT b AS b FROM t1 ORDER BY row_number() OVER (ORDER BY (SELECT a AS a FROM t3))",
+    ] {
+        assert_same_as_old(query);
+    }
+}
+
+/// Copies drive the motions like the definition written out.
+#[test]
+fn base_window_motions() {
+    let meta = catalog();
+    let optimized = |mut ir: Plan| ir.optimize().unwrap().formatted_arena().unwrap();
+    for (query, written_out) in [
+        (
+            "SELECT count(*) OVER (w ORDER BY b) AS x FROM t1 WINDOW w AS (PARTITION BY c)",
+            "SELECT count(*) OVER (PARTITION BY c ORDER BY b) AS x FROM t1",
+        ),
+        (
+            "SELECT count(*) OVER (w ORDER BY b) AS x FROM t1 WINDOW w AS (PARTITION BY a, b)",
+            "SELECT count(*) OVER (PARTITION BY a, b ORDER BY b) AS x FROM t1",
+        ),
+        (
+            "SELECT count(*) OVER (w) AS x FROM t1 WINDOW w AS ()",
+            "SELECT count(*) OVER () AS x FROM t1",
+        ),
+    ] {
+        let new = optimized(analyzed(query, &[], &meta).translate().unwrap());
+        let old = optimized(transform_into_plan_old(written_out, &[], &meta).unwrap());
+        pretty_assertions::assert_eq!(normalized(&new), normalized(&old), "{query}");
+    }
+}
+
+/// `Projection.windows` drives the motions.
+#[test]
+fn window_motions() {
+    let meta = catalog();
+    let optimized = |mut ir: Plan| ir.optimize().unwrap().formatted_arena().unwrap();
+    for query in [
+        "SELECT count(*) OVER () AS x FROM t1",
+        "SELECT count(*) OVER (PARTITION BY a, b) AS x FROM t1",
+        "SELECT count(*) OVER (PARTITION BY c) AS x FROM t1",
+        "SELECT count(*) OVER (PARTITION BY c) AS x, count(*) OVER (PARTITION BY d) AS y FROM t1",
+        "SELECT count(*) OVER w AS x FROM t1 WINDOW w AS (PARTITION BY c)",
+        "SELECT a AS x FROM t1 WINDOW w AS ()",
+        "SELECT b AS b FROM t1 ORDER BY row_number() OVER (ORDER BY b)",
+        "SELECT sum(sum(a)) OVER () AS x FROM t1 GROUP BY b",
+    ] {
+        let new = optimized(analyzed(query, &[], &meta).translate().unwrap());
+        let old = optimized(transform_into_plan_old(query, &[], &meta).unwrap());
+        pretty_assertions::assert_eq!(normalized(&new), normalized(&old), "{query}");
+    }
+}
+
+/// A copy of a base window is its definition written out; old parses no base window.
+#[test]
+fn base_window() {
+    let meta = catalog();
+    for (query, written_out) in [
+        (
+            "SELECT count(*) OVER (w) AS x FROM t1 WINDOW w AS ()",
+            "SELECT count(*) OVER () AS x FROM t1",
+        ),
+        (
+            "SELECT count(*) OVER (w) AS x FROM t1 WINDOW w AS (PARTITION BY a)",
+            "SELECT count(*) OVER (PARTITION BY a) AS x FROM t1",
+        ),
+        (
+            "SELECT count(*) OVER (W) AS x FROM t1 WINDOW w AS (PARTITION BY a)",
+            "SELECT count(*) OVER (PARTITION BY a) AS x FROM t1",
+        ),
+        // An own ORDER BY or frame joins what the base has.
+        (
+            "SELECT count(*) OVER (w ORDER BY b) AS x FROM t1 WINDOW w AS (PARTITION BY a)",
+            "SELECT count(*) OVER (PARTITION BY a ORDER BY b) AS x FROM t1",
+        ),
+        (
+            "SELECT count(*) OVER (w ORDER BY b DESC NULLS FIRST) AS x FROM t1 \
+             WINDOW w AS (PARTITION BY a)",
+            "SELECT count(*) OVER (PARTITION BY a ORDER BY b DESC NULLS FIRST) AS x FROM t1",
+        ),
+        (
+            "SELECT count(*) OVER (w ROWS 1 PRECEDING) AS x FROM t1 WINDOW w AS (PARTITION BY a)",
+            "SELECT count(*) OVER (PARTITION BY a ROWS 1 PRECEDING) AS x FROM t1",
+        ),
+        (
+            "SELECT count(*) OVER (w ORDER BY b ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS x \
+             FROM t1 \
+             WINDOW w AS (PARTITION BY a)",
+            "SELECT count(*) OVER (PARTITION BY a \
+             ORDER BY b ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS x FROM t1",
+        ),
+        // The inherited ORDER BY stays as a definition has it.
+        (
+            "SELECT count(*) OVER (w ROWS 1 PRECEDING) AS x FROM t1 \
+             WINDOW w AS (PARTITION BY a ORDER BY b)",
+            "SELECT count(*) OVER v AS x FROM t1 WINDOW v AS (PARTITION BY a \
+             ORDER BY b ROWS 1 PRECEDING)",
+        ),
+        // In a definition.
+        (
+            "SELECT count(*) OVER v AS x FROM t1 WINDOW w AS (PARTITION BY a), v AS (w)",
+            "SELECT count(*) OVER v AS x FROM t1 WINDOW v AS (PARTITION BY a)",
+        ),
+        (
+            "SELECT count(*) OVER v AS x FROM t1 WINDOW w AS (PARTITION BY a), v AS (w ORDER BY b)",
+            "SELECT count(*) OVER v AS x FROM t1 WINDOW v AS (PARTITION BY a ORDER BY b)",
+        ),
+        (
+            "SELECT count(*) OVER u AS x FROM t1 \
+             WINDOW w AS (PARTITION BY a), v AS (w), u AS (v ORDER BY b ROWS 1 PRECEDING)",
+            "SELECT count(*) OVER u AS x FROM t1 WINDOW u AS (PARTITION BY a \
+             ORDER BY b ROWS 1 PRECEDING)",
+        ),
+        // Each call has its own copy; the base keeps its node.
+        (
+            "SELECT count(*) OVER (w ORDER BY b) AS x, sum(a) OVER (w ORDER BY e) AS y FROM t1 \
+             WINDOW w AS (PARTITION BY a)",
+            "SELECT count(*) OVER (PARTITION BY a \
+             ORDER BY b) AS x, sum(a) OVER (PARTITION BY a ORDER BY e) AS y FROM t1",
+        ),
+        (
+            "SELECT count(*) OVER w AS x, count(*) OVER (w ORDER BY b) AS y FROM t1 \
+             WINDOW w AS (PARTITION BY a)",
+            "SELECT count(*) OVER w AS x, count(*) OVER (PARTITION BY a ORDER BY b) AS y \
+             FROM t1 WINDOW w AS (PARTITION BY a)",
+        ),
+        // Subqueries.
+        (
+            "SELECT count(*) OVER (w ORDER BY b) AS x FROM t1 \
+             WINDOW w AS (PARTITION BY (SELECT a AS a FROM t3))",
+            "SELECT count(*) OVER (PARTITION BY (SELECT a AS a FROM t3) ORDER BY b) AS x FROM t1",
+        ),
+        (
+            "SELECT count(*) OVER (w ORDER BY (SELECT a AS a FROM t3)) AS x FROM t1 \
+             WINDOW w AS (PARTITION BY a)",
+            "SELECT count(*) OVER (PARTITION BY a ORDER BY (SELECT a AS a FROM t3)) AS x FROM t1",
+        ),
+        (
+            "SELECT count(*) OVER v AS x FROM t1 WINDOW w AS (PARTITION BY (SELECT a AS a \
+             FROM t3)), v AS (w)",
+            "SELECT count(*) OVER v AS x FROM t1 WINDOW v AS (PARTITION BY (SELECT a AS a \
+             FROM t3))",
+        ),
+        (
+            "SELECT a AS x FROM t1 WINDOW w AS (PARTITION BY (SELECT a AS a FROM t3)), v AS (w)",
+            "SELECT a AS x FROM t1",
+        ),
+        (
+            "SELECT (SELECT count(*) OVER (w) AS y FROM t3 WINDOW w AS (PARTITION BY a)) AS x \
+             FROM t1",
+            "SELECT (SELECT count(*) OVER (PARTITION BY a) AS y FROM t3) AS x FROM t1",
+        ),
+        // Parameters.
+        (
+            "SELECT count(*) OVER (w) AS x FROM t1 WINDOW w AS (PARTITION BY $1)",
+            "SELECT count(*) OVER (PARTITION BY $1) AS x FROM t1",
+        ),
+    ] {
+        pretty_assertions::assert_eq!(
+            normalized(&new_arena(query, &meta)),
+            normalized(&old_arena(written_out, &meta)),
+            "{query}"
+        );
+    }
+}
+
+/// Copies read the subquery of their base, so it is listed once.
+#[test]
+fn base_window_subquery_is_shared() {
+    let meta = catalog();
+    let query =
+        "SELECT count(*) OVER (w ORDER BY b) AS x, count(*) OVER (w ORDER BY e) AS y FROM t1 \
+                 WINDOW w AS (PARTITION BY (SELECT a AS a FROM t3))";
+    let new = new_arena(query, &meta);
+    assert_eq!(new.matches("Subquery_id").count(), 1, "{new}");
+    assert_eq!(new.matches("Window id:").count(), 2, "{new}");
+    analyzed(query, &[], &meta)
+        .translate()
+        .unwrap()
+        .optimize()
+        .unwrap();
+}
+
+/// Old drops the definitions before the query ORDER BY. A call there has its
+/// own copy, so it sorts like an inline window, and the select items keep reading
+/// the input.
+#[test]
+fn named_window_in_query_order_by() {
+    let meta = catalog();
+    for (query, written_out) in [
+        (
+            "SELECT b AS b FROM t1 WINDOW w AS (PARTITION BY b) ORDER BY count(*) OVER w",
+            "SELECT b AS b FROM t1 ORDER BY count(*) OVER (PARTITION BY b)",
+        ),
+        (
+            "SELECT b AS b FROM t1 WINDOW w AS (ORDER BY b DESC) \
+             ORDER BY count(*) OVER w DESC LIMIT 1",
+            "SELECT b AS b FROM t1 ORDER BY count(*) OVER (ORDER BY b DESC) DESC LIMIT 1",
+        ),
+        (
+            "SELECT count(*) OVER w AS x, b AS b FROM t1 WINDOW w AS (PARTITION BY b) \
+             ORDER BY row_number() OVER w",
+            "SELECT count(*) OVER (PARTITION BY b) AS x, b AS b FROM t1 \
+             ORDER BY row_number() OVER (PARTITION BY b)",
+        ),
+    ] {
+        assert!(
+            transform_into_plan_old(query, &[], &meta).is_err(),
+            "{query}"
+        );
+        pretty_assertions::assert_eq!(
+            normalized(&new_arena(query, &meta)),
+            normalized(&old_arena(written_out, &meta)),
+            "{query}"
+        );
+        analyzed(query, &[], &meta)
+            .translate()
+            .unwrap()
+            .optimize()
+            .unwrap();
+    }
+    for (query, explicit, visible) in [
+        // Its column is not in the output.
+        (
+            "SELECT a AS a FROM t1 WINDOW w AS (PARTITION BY b) ORDER BY count(*) OVER w",
+            "SELECT a AS a, count(*) OVER (PARTITION BY b) AS col_1 FROM t1 ORDER BY col_1",
+            1,
+        ),
+        (
+            "SELECT a AS a FROM t1 GROUP BY a WINDOW w AS (ORDER BY count(*) DESC) \
+             ORDER BY row_number() OVER w DESC",
+            "SELECT a AS a, row_number() OVER (ORDER BY count(*) DESC) AS col_1 FROM t1 \
+             GROUP BY a ORDER BY col_1 DESC",
+            1,
+        ),
+        // A subquery the select list does not read gets its owner here.
+        (
+            "SELECT b AS b FROM t1 WINDOW w AS (PARTITION BY (SELECT a AS a FROM t3)) \
+             ORDER BY count(*) OVER w",
+            "SELECT b AS b, count(*) OVER w AS col_1 FROM t1 \
+             WINDOW w AS (PARTITION BY (SELECT a AS a FROM t3)) ORDER BY col_1",
+            1,
+        ),
+    ] {
+        assert_hidden_same_as_old(query, explicit, visible);
+    }
+    // A subquery the select list reads too is listed once.
+    let query = "SELECT count(*) OVER w AS x FROM t1 \
+                 WINDOW w AS (PARTITION BY (SELECT a AS a FROM t3)) ORDER BY row_number() OVER w";
+    let new = new_arena(query, &meta);
+    assert_eq!(new.matches("Subquery_id").count(), 1, "{new}");
+    assert_eq!(new.matches("Window id:").count(), 2, "{new}");
+    analyzed(query, &[], &meta)
+        .translate()
+        .unwrap()
+        .optimize()
+        .unwrap();
+}
+
+/// Old pipeline defect: its calls share one `Window` node, and the column
+/// reduction under a motion rewrites the references of that node once per call.
+#[test]
+fn named_window_used_twice_diverges_from_old() {
+    let meta = catalog();
+    let optimized = |mut ir: Plan| ir.optimize().unwrap().formatted_arena().unwrap();
+    let query =
+        "SELECT count(*) OVER w AS x, sum(a) OVER w AS y FROM t1 WINDOW w AS (PARTITION BY c)";
+    let written_out =
+        "SELECT count(*) OVER (PARTITION BY c) AS x, sum(a) OVER (PARTITION BY c) AS y FROM t1";
+    pretty_assertions::assert_eq!(
+        normalized(&new_arena(query, &meta)),
+        normalized(&old_arena(written_out, &meta)),
+    );
+    pretty_assertions::assert_eq!(
+        normalized(&optimized(analyzed(query, &[], &meta).translate().unwrap())),
+        normalized(&optimized(
+            transform_into_plan_old(written_out, &[], &meta).unwrap()
+        )),
+    );
+    let mut old = transform_into_plan_old(query, &[], &meta).unwrap();
+    let err = old.optimize().expect_err("expected old to fail");
+    assert!(err.to_string().contains("not among the columns"), "{err}");
+}
+
+/// A copy has its own nodes, so it sorts like an inline window.
+#[test]
+fn base_window_in_query_order_by() {
+    let meta = catalog();
+    // In place, over the output.
+    pretty_assertions::assert_eq!(
+        normalized(&new_arena(
+            "SELECT b AS b FROM t1 WINDOW w AS (PARTITION BY b) ORDER BY count(*) OVER (w \
+             ORDER BY b)",
+            &meta
+        )),
+        normalized(&old_arena(
+            "SELECT b AS b FROM t1 ORDER BY count(*) OVER (PARTITION BY b ORDER BY b)",
+            &meta
+        )),
+    );
+    for (query, explicit) in [
+        // Its column is not in the output.
+        (
+            "SELECT b AS b FROM t1 WINDOW w AS (PARTITION BY a) ORDER BY count(*) OVER (w \
+             ORDER BY b)",
+            "SELECT b AS b, count(*) OVER (PARTITION BY a ORDER BY b) AS col_1 FROM t1 \
+             ORDER BY col_1",
+        ),
+        // Its subquery belongs to the body, not to ORDER BY.
+        (
+            "SELECT b AS b FROM t1 WINDOW w AS (PARTITION BY (SELECT a AS a FROM t3)) \
+             ORDER BY count(*) OVER (w ORDER BY b)",
+            "SELECT b AS b, count(*) OVER (PARTITION BY (SELECT a AS a FROM t3) \
+             ORDER BY b) AS col_1 FROM t1 ORDER BY col_1",
+        ),
+    ] {
+        assert_hidden_same_as_old(query, explicit, 1);
+    }
+}
+
+/// A window key outside the select list runs in the body (old rejects it).
+#[test]
+fn window_as_hidden_sort_key() {
+    for (query, explicit) in [
+        (
+            "SELECT a AS a FROM t1 ORDER BY row_number() OVER (ORDER BY b)",
+            "SELECT a AS a, row_number() OVER (ORDER BY b) AS col_1 FROM t1 ORDER BY col_1",
+        ),
+        (
+            "SELECT a AS a FROM t1 ORDER BY row_number() OVER ()",
+            "SELECT a AS a, row_number() OVER () AS col_1 FROM t1 ORDER BY col_1",
+        ),
+        (
+            "SELECT a AS a FROM t1 ORDER BY row_number() OVER () LIMIT 1",
+            "SELECT a AS a, row_number() OVER () AS col_1 FROM t1 ORDER BY col_1 LIMIT 1",
+        ),
+        (
+            "SELECT b AS b FROM t1 GROUP BY b ORDER BY sum(sum(a)) OVER ()",
+            "SELECT b AS b, sum(sum(a)) OVER () AS col_1 FROM t1 GROUP BY b ORDER BY col_1",
+        ),
+        // No projection, so no list of windows.
+        (
+            "SELECT 1 AS x ORDER BY row_number() OVER ()",
+            "SELECT 1 AS x, row_number() OVER () AS col_1 ORDER BY col_1",
+        ),
+    ] {
+        assert_hidden_same_as_old(query, explicit, 1);
+    }
+}
+
+/// The AST does not keep an omitted direction apart from ASC; old spells it in
+/// a named window only if the query does.
+#[test]
+fn named_window_explicit_asc_diverges_from_old() {
+    let meta = catalog();
+    pretty_assertions::assert_eq!(
+        normalized(&new_arena(
+            "SELECT count(*) OVER w AS x FROM t1 WINDOW w AS (ORDER BY a ASC)",
+            &meta
+        )),
+        normalized(&old_arena(
+            "SELECT count(*) OVER w AS x FROM t1 WINDOW w AS (ORDER BY a)",
+            &meta
+        )),
+    );
+}
+
+/// Old pipeline defect: an integer in a named window's ORDER BY is a position
+/// in the input, while PostgreSQL and an inline window read a constant.
+#[test]
+fn named_window_order_by_literal_diverges_from_old() {
+    let meta = catalog();
+    let query = "SELECT count(*) OVER w AS x FROM t1 WINDOW w AS (ORDER BY 1)";
+    assert!(new_arena(query, &meta).contains("Constant [value = 1]"));
+    assert!(old_arena(query, &meta).contains("Order_by_element: 1 [order_type = None]"));
+}
+
+/// Old rejects such keys in a named window, though not in an inline one.
+#[test]
+fn named_window_order_by_without_columns_diverges_from_old() {
+    let meta = catalog();
+    for query in [
+        "SELECT count(*) OVER w AS x FROM t1 WINDOW w AS (ORDER BY 1 + 1)",
+        "SELECT count(*) OVER w AS x FROM t1 WINDOW w AS (ORDER BY $1)",
+        "SELECT count(*) OVER w AS x FROM t1 GROUP BY a WINDOW w AS (PARTITION BY a \
+         ORDER BY count(*))",
+    ] {
+        analyzed(query, &[], &meta).translate().unwrap();
+        assert!(
+            transform_into_plan_old(query, &[], &meta).is_err(),
+            "{query}"
+        );
+    }
+}
+
+/// Old pipeline defect: the projection of the select item's subquery drains the
+/// shared queue and drops the definition's subquery, which its window still reads.
+#[test]
+fn named_window_subquery_lost_diverges_from_old() {
+    let meta = catalog();
+    let query = "SELECT (SELECT a AS a FROM t4) AS y, count(*) OVER w AS x FROM t1 \
+                 WINDOW w AS (PARTITION BY (SELECT a AS a FROM t3))";
+    let new = new_arena(query, &meta);
+    assert_eq!(new.matches("Subquery_id").count(), 2, "{new}");
+    let old = old_arena(query, &meta);
+    assert_eq!(old.matches("Subquery_id").count(), 1, "{old}");
+    assert!(!old.contains("Relation: t3"), "{old}");
+    analyzed(query, &[], &meta)
+        .translate()
+        .unwrap()
+        .optimize()
+        .unwrap();
+}
+
+/// Old pipeline defect: an ORDER BY window stays in the walker's list and lands
+/// in the next projection, whose subtree does not hold it.
+#[test]
+fn query_order_by_window_leak_diverges_from_old() {
+    let meta = catalog();
+    let query =
+        "SELECT b AS b FROM (SELECT b AS b FROM t1 ORDER BY row_number() OVER (ORDER BY b)) AS s";
+    assert!(!new_arena(query, &meta).contains("Window id:"));
+    assert!(old_arena(query, &meta).contains("Window id:"));
+}
+
+#[test]
+fn window_in_between() {
+    assert_same_as_old("SELECT row_number() OVER () BETWEEN 1 AND 2 AS x FROM t1");
+}
+
+/// Old offsets are int-only; new takes the PostgreSQL rule of the analyzer.
+#[test]
+fn window_frame_offset_types_diverge_from_old() {
+    let meta = catalog();
+    for (query, new_marker, old_marker) in [
+        (
+            "SELECT count(*) OVER (ORDER BY c RANGE 1 PRECEDING) AS x FROM t1",
+            "Cast [to = double]",
+            "Constant [value = 1]",
+        ),
+        (
+            "SELECT count(*) OVER (ORDER BY c RANGE $1 PRECEDING) AS x FROM t1",
+            "Parameter [type = double",
+            "Parameter [type = int",
+        ),
+    ] {
+        assert!(new_arena(query, &meta).contains(new_marker), "{query}");
+        assert!(old_arena(query, &meta).contains(old_marker), "{query}");
+    }
+    for query in [
+        "SELECT count(*) OVER (ROWS 1.5 PRECEDING) AS x FROM t1",
+        "SELECT count(*) OVER (ORDER BY c RANGE 1.5 PRECEDING) AS x FROM t1",
+    ] {
+        analyzed(query, &[], &meta).translate().unwrap();
+        let err = transform_into_plan_old(query, &[], &meta).err();
+        assert!(err.expect(query).to_string().contains("not type numeric"));
+    }
+}
+
+/// Old pipeline defect: it looks up the raw text of a window or function name,
+/// while the definition's name is normalized.
+#[test]
+fn window_quoted_names_diverge_from_old() {
+    let meta = catalog();
+    for (query, plain) in [
+        (
+            "SELECT count(*) OVER W AS x FROM t1 WINDOW w AS (PARTITION BY a)",
+            "SELECT count(*) OVER w AS x FROM t1 WINDOW w AS (PARTITION BY a)",
+        ),
+        (
+            "SELECT count(*) OVER \"w\" AS x FROM t1 WINDOW w AS (PARTITION BY a)",
+            "SELECT count(*) OVER w AS x FROM t1 WINDOW w AS (PARTITION BY a)",
+        ),
+        (
+            "SELECT count(*) OVER \"W\" AS x FROM t1 WINDOW \"W\" AS (PARTITION BY a)",
+            "SELECT count(*) OVER w AS x FROM t1 WINDOW w AS (PARTITION BY a)",
+        ),
+        (
+            "SELECT \"row_number\"() OVER () AS x FROM t1",
+            "SELECT row_number() OVER () AS x FROM t1",
+        ),
+    ] {
+        pretty_assertions::assert_eq!(
+            normalized(&new_arena(query, &meta)),
+            normalized(&old_arena(plain, &meta)),
+            "{query}"
+        );
+        assert!(
+            transform_into_plan_old(query, &[], &meta).is_err(),
+            "{query}"
+        );
     }
 }
 

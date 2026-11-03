@@ -519,15 +519,15 @@ impl Expression<'_> {
         }
     }
 
-    pub fn is_aggregate_name(name: &str) -> bool {
+    pub fn is_aggr_name(name: &str) -> bool {
         // currently we support only simple aggregates
         AggregateKind::from_name(name).is_some()
     }
 
-    pub fn is_aggregate_fun(&self) -> bool {
+    pub fn is_aggr_fn(&self) -> bool {
         match self {
             Expression::ScalarFunction(ScalarFunction { name, .. }) => {
-                Expression::is_aggregate_name(name)
+                Expression::is_aggr_name(name)
             }
             _ => false,
         }

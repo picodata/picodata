@@ -35,6 +35,10 @@ use sql_ast_new_nodes::table_expression::{
     AnalyzedCteOrTable, BoundVar, From, FromEntry, GroupBy, JoinKind, JoinedTable, OrdrByGrpByElem,
     TableExpression, TableFactor, TableFactorInner,
 };
+use sql_ast_new_nodes::window::{
+    FrameBound, FrameBounds, FrameType, NamedWindows, WindowFrame, WindowFunction,
+    WindowFunctionArgs, WindowRef, WindowSpec,
+};
 use sql_ast_new_nodes::{Analyzed, Ident, Node, SqlOption, SqlOptionParameter, SqlOptionValue};
 
 use sql_ast_new_nodes::AbstractSyntaxTree;
@@ -46,11 +50,12 @@ use sql_ir::ir::expression::{FunctionFeature, Substring as IrSubstring, TrimKind
 use sql_ir::ir::function::Function;
 use sql_ir::ir::index::Index;
 use sql_ir::ir::node::expression::{Expression, MutExpression};
-use sql_ir::ir::node::relational::Relational;
+use sql_ir::ir::node::relational::{MutRelational, Relational};
 use sql_ir::ir::node::{
-    Alias, ArrayLiteral, BoolExpr, CountAsterisk, CurrentUser, IndexExpr, NodeId, Projection,
-    Reference, ReferenceAsteriskSource, ReferenceTarget, ScalarFunction, SelectWithoutScan,
-    TimeParameters, Timestamp, Trim as IrTrim,
+    Alias, ArrayLiteral, BoolExpr, Bound, BoundType, CountAsterisk, CurrentUser, Frame as IrFrame,
+    FrameType as IrFrameType, IndexExpr, NodeId, Over, Projection, Reference,
+    ReferenceAsteriskSource, ReferenceTarget, ScalarFunction, SelectWithoutScan, SubQueryReference,
+    TimeParameters, Timestamp, Trim as IrTrim, Window,
 };
 use sql_ir::ir::operator::{
     Bool, JoinKind as IrJoinKind, OrderByElement as IrOrderByElement, OrderByEntity, OrderByType,
@@ -116,6 +121,8 @@ struct Frame {
     pending: Option<NodeId>,
     /// Expression subqueries waiting for the relational node that owns them.
     subqueries: Vec<NodeId>,
+    /// WINDOW clause of this statement: `OVER w` reads it deep in an expression.
+    named_windows: Vec<(SmolStr, NodeId)>,
 }
 
 impl Ctx<'_> {
@@ -137,6 +144,16 @@ impl Ctx<'_> {
 
     fn take_subqueries(&mut self) -> AstResult<Vec<NodeId>> {
         Ok(std::mem::take(&mut self.frame_mut()?.subqueries))
+    }
+
+    /// `Window` node of a definition; the analyzer has resolved the name.
+    fn named_window(&mut self, name: &Ident) -> AstResult<NodeId> {
+        self.frame_mut()?
+            .named_windows
+            .iter()
+            .find(|(window, _)| window == name.as_str())
+            .map(|(_, window_id)| *window_id)
+            .ok_or_else(|| internal_err(format_smolstr!("expected window {}", name.as_str())))
     }
 
     /// Hands the subqueries of just translated expressions to their owner.
@@ -615,16 +632,35 @@ impl<'q> NodeTranslator<'q> for SortKey<'_, 'q> {
                 // they do not project or an aggregate.
                 let mut moves = Some(Vec::new());
                 let mut has_columns = false;
+                let mut windows = Vec::new();
+                let mut read_sqs = Vec::new();
+                let own_sqs = &ctx.frame_mut()?.subqueries[sq_cnt..];
                 let input = input.map(ReferenceTarget::Single);
                 let tree =
                     PostOrder::new(&ir.nodes, |node| ir.nodes.expr_iter(node, false), key_id);
                 for (node_id, node) in tree.expressions() {
                     has_columns |= matches!(node, Expression::SubQueryReference(_));
                     let item = match node {
+                        Expression::Over(Over { window, .. }) => {
+                            windows.push(*window);
+                            continue;
+                        }
+                        // The subquery of a definition belongs to the body.
+                        Expression::SubQueryReference(SubQueryReference { rel_id, .. }) => {
+                            read_sqs.push(*rel_id);
+                            if own_sqs.contains(rel_id) {
+                                continue;
+                            }
+                            None
+                        }
                         Expression::Reference(Reference {
                             target, position, ..
                         }) if input.as_ref() == Some(target) => item_pos.get(position),
-                        node if node.is_aggregate_fun() => None,
+                        // A window function, unlike an aggregate, runs over the sorted output.
+                        Expression::ScalarFunction(ScalarFunction {
+                            is_window: true, ..
+                        }) => continue,
+                        node if node.is_aggr_fn() => None,
                         _ => continue,
                     };
                     match (item, moves.as_mut()) {
@@ -650,8 +686,19 @@ impl<'q> NodeTranslator<'q> for SortKey<'_, 'q> {
                     }
                     // Sort by a hidden item after the select list.
                     _ => {
-                        for sq_id in ctx.frame_mut()?.subqueries.split_off(sq_cnt) {
-                            ir.get_mut_relation_node(body)?.add_sq_child(sq_id);
+                        ctx.frame_mut()?.subqueries.truncate(sq_cnt);
+                        for sq_id in read_sqs {
+                            let body_node = ir.get_relation_node(body)?;
+                            if !body_node.subqueries().contains(&sq_id) {
+                                ir.get_mut_relation_node(body)?.add_sq_child(sq_id);
+                            }
+                        }
+                        if let MutRelational::Projection(Projection {
+                            windows: body_windows,
+                            ..
+                        }) = ir.get_mut_relation_node(body)?
+                        {
+                            body_windows.extend(windows);
                         }
                         let row = ir.get_relational_output(body)?;
                         let pos = ir.get_row_list(row)?.len();
@@ -831,12 +878,14 @@ impl<'q> NodeTranslator<'q> for SelectStmt<'q, Analyzed> {
         let (sel_lst, tbl_expr) = self.into_parts();
         let (exprs, is_distinct) = sel_lst.into_parts();
         let mut proj_exprs: Vec<ProjExpr<'q>> = exprs.0.into_iter().map(ProjExpr::Orig).collect();
+        let mut named_sqs = Vec::new();
 
         // Relational node the GROUP BY keys read from.
         let grby_child = match tbl_expr {
             Some(tbl_expr) => Some(translate_table_expression(
                 *tbl_expr,
                 &mut proj_exprs,
+                &mut named_sqs,
                 ir,
                 ctx,
             )?),
@@ -847,8 +896,22 @@ impl<'q> NodeTranslator<'q> for SelectStmt<'q, Analyzed> {
         let top_id = if let Ok(src_rel) = ir.get_top() {
             // Add projection node over some tuple source.
             let output = ir.nodes.add_row(out_vars);
-            let subqueries = ctx.take_subqueries()?;
-            ir.add_projection(src_rel, output, subqueries, vec![], is_distinct)?
+            let mut windows = Vec::new();
+            let mut read_sqs = Vec::new();
+            let tree = PostOrder::new(&ir.nodes, |node| ir.nodes.expr_iter(node, false), output);
+            for (_, node) in tree.expressions() {
+                match node {
+                    Expression::Over(Over { window, .. }) => windows.push(*window),
+                    Expression::SubQueryReference(SubQueryReference { rel_id, .. }) => {
+                        read_sqs.push(*rel_id)
+                    }
+                    _ => {}
+                }
+            }
+            // The subquery of a definition belongs to the projection only if a call reads it.
+            named_sqs.retain(|sq_id| read_sqs.contains(sq_id));
+            named_sqs.extend(ctx.take_subqueries()?);
+            ir.add_projection(src_rel, output, named_sqs, windows, is_distinct)?
         } else {
             // No tuple source add SelectWithoutScan
             let select_id = ir.add_select_without_scan(out_vars)?;
@@ -864,16 +927,18 @@ impl<'q> NodeTranslator<'q> for SelectStmt<'q, Analyzed> {
 // The helpers of `SelectStmt::translate` are out of line: dev builds would
 // keep their slots in its frame.
 
-/// Translate FROM, WHERE, GROUP BY and HAVING; returns the node the GROUP BY
-/// keys read from. Ordinal GROUP BY keys are translated out of `proj_exprs`.
+/// Translate FROM, WHERE, GROUP BY, HAVING and WINDOW; returns the node the
+/// GROUP BY keys read from. Ordinal GROUP BY keys are translated out of
+/// `proj_exprs`, the subqueries of window definitions go to `named_sqs`.
 #[inline(never)]
 fn translate_table_expression<'q>(
     tbl_expr: TableExpression<'q, Analyzed>,
     proj_exprs: &mut Vec<ProjExpr<'q>>,
+    named_sqs: &mut Vec<NodeId>,
     ir: &mut Plan,
     ctx: &mut Ctx<'q>,
 ) -> AstResult<NodeId> {
-    let (from, filter, grby, having, _windows) = tbl_expr.into_parts();
+    let (from, filter, grby, having, windows) = tbl_expr.into_parts();
 
     from.translate(ir, ctx)?;
 
@@ -898,6 +963,9 @@ fn translate_table_expression<'q>(
         ctx.attach_subqueries(ir, having_id)?;
         ir.set_top(having_id)?;
     }
+
+    // Definitions read the same input as the select items.
+    *named_sqs = windows.translate(ir, ctx)?;
 
     Ok(grby_child)
 }
@@ -945,6 +1013,171 @@ fn translate_select_list<'q>(
         out_vars.push(ir.nodes.add_alias(name.as_str(), expr_id)?);
     }
     Ok(out_vars)
+}
+
+impl<'q> NodeTranslator<'q> for NamedWindows<'q, Analyzed> {
+    /// Subqueries of the definitions, which have no owner until a call reads them.
+    type ResType = Vec<NodeId>;
+
+    fn translate(self, ir: &mut Plan, ctx: &mut Ctx<'q>) -> AstResult<Self::ResType> {
+        let sq_cnt = ctx.frame_mut()?.subqueries.len();
+        for window in self.0 {
+            let (name, spec) = window.into_parts();
+            let window_id = WindowDef { spec, named: true }.translate(ir, ctx)?;
+            ctx.frame_mut()?
+                .named_windows
+                .push((name.take(), window_id));
+        }
+        Ok(ctx.frame_mut()?.subqueries.split_off(sq_cnt))
+    }
+}
+
+impl<'q> NodeTranslator<'q> for WindowRef<'q, Analyzed> {
+    /// `Window` node.
+    type ResType = NodeId;
+
+    fn translate(self, ir: &mut Plan, ctx: &mut Ctx<'q>) -> AstResult<Self::ResType> {
+        match self {
+            Self::Spec(spec) => WindowDef { spec, named: false }.translate(ir, ctx),
+            // Each call has its own copy: the column reduction under a motion
+            // rewrites a shared node once per call.
+            Self::Name(name) => {
+                let window_id = ctx.named_window(&name)?;
+                Ok(SubtreeCloner::clone_subtree(ir, window_id)?)
+            }
+        }
+    }
+}
+
+/// Window definition: the old pipeline builds ORDER BY of inline and named ones differently.
+struct WindowDef<'q> {
+    spec: WindowSpec<'q, Analyzed>,
+    named: bool,
+}
+
+impl<'q> NodeTranslator<'q> for WindowDef<'q> {
+    /// `Window` node.
+    type ResType = NodeId;
+
+    fn translate(self, ir: &mut Plan, ctx: &mut Ctx<'q>) -> AstResult<Self::ResType> {
+        let Self { spec, named } = self;
+        let WindowSpec {
+            base,
+            partition_by,
+            order_by,
+            frame,
+        } = spec;
+        let partition = if partition_by.is_empty() {
+            None
+        } else {
+            let partition = partition_by
+                .into_iter()
+                .map(|expr| expr.translate(ir, ctx))
+                .collect::<AstResult<_>>()?;
+            Some(partition)
+        };
+
+        let ordering = match order_by {
+            Some(order_by) => {
+                let mut elems = Vec::new();
+                for elem in order_by.into_elements() {
+                    let (key, direction, nulls) = elem.into_parts();
+                    let OrdrByGrpByElem::Expr(key) = key else {
+                        return Err(internal_err(format_smolstr!(
+                            "expected no ordinal in a window ORDER BY"
+                        )));
+                    };
+                    let expr_id = key.translate(ir, ctx)?;
+                    let order_type = match direction {
+                        OrderByDirection::Desc => Some(OrderByType::Desc),
+                        // The AST does not keep an omitted direction apart from ASC.
+                        OrderByDirection::Asc if named => None,
+                        OrderByDirection::Asc => Some(OrderByType::Asc),
+                    };
+                    if nulls != OrderByNulls::Default {
+                        let operand = if named {
+                            expr_id
+                        } else {
+                            SubtreeCloner::clone_subtree(ir, expr_id)?
+                        };
+                        // `x IS NULL` sorts NULLs last.
+                        let mut nulls_id = ir.add_unary(Unary::IsNull, operand)?;
+                        if nulls == OrderByNulls::First {
+                            nulls_id = ir.add_unary(Unary::Not, nulls_id)?;
+                        }
+                        elems.push(IrOrderByElement {
+                            entity: OrderByEntity::Expression { expr_id: nulls_id },
+                            order_type: None,
+                        });
+                    }
+                    elems.push(IrOrderByElement {
+                        entity: OrderByEntity::Expression { expr_id },
+                        order_type,
+                    });
+                }
+                Some(elems)
+            }
+            None => None,
+        };
+
+        let frame = frame.map(|frame| frame.translate(ir, ctx)).transpose()?;
+
+        // A copy takes the base's PARTITION BY, and ORDER BY unless it has its own;
+        // the analyzer has checked they do not clash, and that the base has no frame.
+        if let Some(base) = base {
+            let base_id = ctx.named_window(&base)?;
+            let copy_id = SubtreeCloner::clone_subtree(ir, base_id)?;
+            let MutExpression::Window(copy) = ir.get_mut_expression_node(copy_id)? else {
+                return Err(internal_err(format_smolstr!("expected window copy")));
+            };
+            if ordering.is_some() {
+                copy.ordering = ordering;
+            }
+            copy.frame = frame;
+            return Ok(copy_id);
+        }
+
+        Ok(ir.nodes.push(
+            Window {
+                partition,
+                ordering,
+                frame,
+            }
+            .into(),
+        ))
+    }
+}
+
+impl<'q> NodeTranslator<'q> for WindowFrame<'q, Analyzed> {
+    type ResType = IrFrame;
+
+    fn translate(self, ir: &mut Plan, ctx: &mut Ctx<'q>) -> AstResult<Self::ResType> {
+        let ty = match self.ty {
+            FrameType::Rows => IrFrameType::Rows,
+            FrameType::Range => IrFrameType::Range,
+        };
+        let bound = match self.bounds {
+            FrameBounds::Single(bound) => Bound::Single(bound.translate(ir, ctx)?),
+            FrameBounds::Between(from, to) => {
+                Bound::Between(from.translate(ir, ctx)?, to.translate(ir, ctx)?)
+            }
+        };
+        Ok(IrFrame { ty, bound })
+    }
+}
+
+impl<'q> NodeTranslator<'q> for FrameBound<'q, Analyzed> {
+    type ResType = BoundType;
+
+    fn translate(self, ir: &mut Plan, ctx: &mut Ctx<'q>) -> AstResult<Self::ResType> {
+        Ok(match self {
+            Self::UnboundedPreceding => BoundType::PrecedingUnbounded,
+            Self::Preceding(offset) => BoundType::PrecedingOffset(offset.translate(ir, ctx)?),
+            Self::CurrentRow => BoundType::CurrentRow,
+            Self::Following(offset) => BoundType::FollowingOffset(offset.translate(ir, ctx)?),
+            Self::UnboundedFollowing => BoundType::FollowingUnbounded,
+        })
+    }
 }
 
 impl<'q> NodeTranslator<'q> for GroupBy<'q, Analyzed> {
@@ -1269,12 +1502,9 @@ impl<'q> NodeTranslator<'q> for Expr<'q, Analyzed> {
             ExprInner::Similar(_) => {
                 Err(unsupported_err(format_smolstr!("SIMILAR is not supported")))
             }
-            // Not translated yet:
-            // - WindowFunction: separate milestone (Projection windows, Over/Window nodes).
-            other => Err(unsupported_err(format_smolstr!(
-                "{} is not supported",
-                other.kind_name()
-            ))),
+            ExprInner::WindowFunction(call) => {
+                translate_window_function(*call, meta.data_type, ir, ctx)
+            }
         }
     }
 }
@@ -1674,6 +1904,37 @@ fn translate_trim<'q>(
     );
     ir.cast_fn_args(trim_id, &targets)?;
     Ok(trim_id)
+}
+
+#[inline(never)]
+fn translate_window_function<'q>(
+    call: WindowFunction<'q, Analyzed>,
+    data_type: DerivedType,
+    ir: &mut Plan,
+    ctx: &mut Ctx<'q>,
+) -> AstResult<NodeId> {
+    let (name, args, filter, window) = call.into_parts();
+    let (children, targets) = match args {
+        WindowFunctionArgs::Asterisk => (vec![ir.nodes.push(CountAsterisk {}.into())], vec![None]),
+        WindowFunctionArgs::List(exprs) => FnArgs(exprs).translate(ir, ctx)?,
+    };
+    let stable_func = ir.add_builtin_window_function(name.take(), children)?;
+    if let MutExpression::ScalarFunction(ScalarFunction { func_type, .. }) =
+        ir.get_mut_expression_node(stable_func)?
+    {
+        *func_type = data_type;
+    }
+    ir.cast_fn_args(stable_func, &targets)?;
+    let filter = filter.map(|expr| expr.translate(ir, ctx)).transpose()?;
+    let window = window.translate(ir, ctx)?;
+    Ok(ir.nodes.push(
+        Over {
+            stable_func,
+            filter,
+            window,
+        }
+        .into(),
+    ))
 }
 
 fn negate(ir: &mut Plan, is_not: bool, id: NodeId) -> AstResult<NodeId> {

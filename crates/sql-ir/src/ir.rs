@@ -1498,7 +1498,7 @@ impl Plan {
         check_top: bool,
     ) -> Result<bool, SbroadError> {
         self.contains_function(expr_id, check_top, |scalar_function| {
-            Expression::is_aggregate_name(&scalar_function.name)
+            Expression::is_aggr_name(&scalar_function.name)
         })
     }
 

@@ -803,7 +803,7 @@ impl ExecutionPlan {
             node_ids.push(node_id);
             match node {
                 Node::Expression(expr) => {
-                    if expr.is_aggregate_fun() {
+                    if expr.is_aggr_fn() {
                         emits_row_from_empty_input = true;
                     }
                 }

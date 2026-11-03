@@ -63,19 +63,6 @@ pub enum ResolvedWindowFn {
     LastValue,
 }
 
-impl<'q> WindowFunction<'q, Raw> {
-    pub fn into_parts(
-        self,
-    ) -> (
-        Ident,
-        WindowFunctionArgs<'q, Raw>,
-        Option<Expr<'q, Raw>>,
-        WindowRef<'q, Raw>,
-    ) {
-        (self.name, self.args, self.filter, self.window)
-    }
-}
-
 impl<'q> WindowFunction<'q, Analyzed> {
     pub fn args_mut(&mut self) -> &mut WindowFunctionArgs<'q, Analyzed> {
         &mut self.args
@@ -95,6 +82,17 @@ impl<'q> WindowFunction<'q, Analyzed> {
 }
 
 impl<'q, State: AstState<'q>> WindowFunction<'q, State> {
+    pub fn into_parts(
+        self,
+    ) -> (
+        Ident,
+        WindowFunctionArgs<'q, State>,
+        Option<Expr<'q, State>>,
+        WindowRef<'q, State>,
+    ) {
+        (self.name, self.args, self.filter, self.window)
+    }
+
     pub fn from_parts(
         name: Ident,
         resolved_fn: <State as AstState<'q>>::WindowFnT,
@@ -382,10 +380,8 @@ impl<'q, State: AstState<'q>> NamedWindow<'q, State> {
     pub fn from_parts(name: Ident, spec: WindowSpec<'q, State>) -> Self {
         Self { name, spec }
     }
-}
 
-impl<'q> NamedWindow<'q, Raw> {
-    pub fn into_parts(self) -> (Ident, WindowSpec<'q, Raw>) {
+    pub fn into_parts(self) -> (Ident, WindowSpec<'q, State>) {
         (self.name, self.spec)
     }
 }
