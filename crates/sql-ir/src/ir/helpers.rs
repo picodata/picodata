@@ -9,7 +9,7 @@ use crate::ir::node::{
     Motion, NodeId, OrderBy, Reference, Row, ScanCte, ScanFunction, ScanRelation, ScanSubQuery,
     Selection, SubQueryReference, TimeParameters, Trim, UnaryExpr, Update, Values,
 };
-use crate::ir::operator::OrderByEntity;
+use crate::ir::operator::{OrderByElement, OrderByEntity};
 use crate::ir::tree::traversal::PostOrder;
 use crate::ir::{Node, Plan};
 use std::collections::hash_map::DefaultHasher;
@@ -19,8 +19,8 @@ use std::hash::BuildHasher;
 use super::node::expression::Expression;
 use super::node::relational::Relational;
 use super::node::{
-    ArithmeticExpr, Between, Cast, LetVarRef, Like, Limit, Over, Parameter, ScalarFunction,
-    Timestamp, Window,
+    ArithmeticExpr, Between, Bound, BoundType, Cast, Frame, LetVarRef, Like, Limit, Over,
+    Parameter, Projection, ScalarFunction, Timestamp, Window,
 };
 
 /// Helper macros to build a hash map or set
@@ -110,20 +110,31 @@ impl Plan {
                     }
                     if let Some(ordering) = ordering {
                         writeln_with_tabulation(buf, tabulation_number + 1, "Ordering")?;
-                        for order in ordering {
-                            writeln_with_tabulation(
-                                buf,
-                                tabulation_number + 2,
-                                &format!("{order:?}"),
-                            )?;
-                        }
+                        self.write_order_by_elements(buf, tabulation_number + 2, ordering)?;
                     }
-                    if let Some(frame) = frame {
+                    if let Some(Frame { ty, bound }) = frame {
+                        let (kind, bounds) = match bound {
+                            Bound::Single(bound) => ("Single", vec![bound]),
+                            Bound::Between(from, to) => ("Between", vec![from, to]),
+                        };
                         writeln_with_tabulation(
                             buf,
-                            tabulation_number + 2,
-                            &format!("Frame: {frame:?}"),
+                            tabulation_number + 1,
+                            &format!("Frame [type = {ty}, bound = {kind}]"),
                         )?;
+                        for bound in bounds {
+                            let (name, offset) = match bound {
+                                BoundType::PrecedingUnbounded => ("PrecedingUnbounded", None),
+                                BoundType::PrecedingOffset(id) => ("PrecedingOffset", Some(id)),
+                                BoundType::CurrentRow => ("CurrentRow", None),
+                                BoundType::FollowingOffset(id) => ("FollowingOffset", Some(id)),
+                                BoundType::FollowingUnbounded => ("FollowingUnbounded", None),
+                            };
+                            writeln_with_tabulation(buf, tabulation_number + 2, name)?;
+                            if let Some(offset) = offset {
+                                self.formatted_arena_node(buf, tabulation_number + 3, *offset)?;
+                            }
+                        }
                     }
                 }
                 Expression::Over(Over {
@@ -417,6 +428,27 @@ impl Plan {
         Ok(())
     }
 
+    /// Elements of a query or window ORDER BY.
+    fn write_order_by_elements(
+        &self,
+        buf: &mut String,
+        tabulation_number: i32,
+        elements: &[OrderByElement],
+    ) -> Result<(), std::fmt::Error> {
+        for element in elements {
+            formatted_tabulate(buf, tabulation_number)?;
+            write!(buf, "Order_by_element: ")?;
+            if let OrderByEntity::Index { value } = element.entity {
+                write!(buf, "{value} ")?;
+            }
+            writeln!(buf, "[order_type = {:?}]", element.order_type)?;
+            if let OrderByEntity::Expression { expr_id } = element.entity {
+                self.formatted_arena_node(buf, tabulation_number + 1, expr_id)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Debug function for formatting working arena node.
     #[allow(clippy::too_many_lines)]
     fn formatted_arena_node(
@@ -462,8 +494,18 @@ impl Plan {
                     Relational::SelectWithoutScan(_) => {
                         writeln!(buf, "SelectWithoutScan")?;
                     }
-                    Relational::Projection(_) => {
+                    Relational::Projection(Projection { windows, .. }) => {
                         writeln!(buf, "Projection")?;
+                        if !windows.is_empty() {
+                            writeln_with_tabulation(buf, tabulation_number + 1, "Windows:")?;
+                            for window in windows {
+                                writeln_with_tabulation(
+                                    buf,
+                                    tabulation_number + 2,
+                                    format!("Window id: {window}").as_str(),
+                                )?;
+                            }
+                        }
                     }
                     Relational::ScanCte(ScanCte { alias, .. }) => {
                         writeln!(buf, "ScanCte")?;
@@ -534,17 +576,11 @@ impl Plan {
                     }) => {
                         writeln!(buf, "OrderBy")?;
                         writeln_with_tabulation(buf, tabulation_number + 1, "Order_by_elements:")?;
-                        for element in order_by_elements {
-                            formatted_tabulate(buf, tabulation_number + 2)?;
-                            write!(buf, "Order_by_element: ")?;
-                            if let OrderByEntity::Index { value } = element.entity {
-                                write!(buf, "{value} ")?;
-                            }
-                            writeln!(buf, "[order_type = {:?}]", element.order_type)?;
-                            if let OrderByEntity::Expression { expr_id } = element.entity {
-                                self.formatted_arena_node(buf, tabulation_number + 3, expr_id)?;
-                            }
-                        }
+                        self.write_order_by_elements(
+                            buf,
+                            tabulation_number + 2,
+                            order_by_elements,
+                        )?;
                     }
                     Relational::Values(Values { rows, .. }) => {
                         writeln!(buf, "Values")?;
