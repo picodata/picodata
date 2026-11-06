@@ -67,6 +67,7 @@ nav:
       - admin/cluster_update.md
       - admin/benchmarking.md
       - admin/backup_and_restore.md
+      - admin/dc_migration.md
       - admin/access_control.md
       - admin/ldap.md
       - admin/weblogic.md
