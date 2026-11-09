@@ -184,6 +184,26 @@ SELECT sum(b), count(*) FROM gu;
 -- EXPECTED:
 2, 2
 
+-- TEST: global-block-where-false-update
+-- SQL:
+DO $$
+BEGIN
+  UPDATE gu SET b = 99 WHERE false;
+END $$;
+
+-- TEST: global-block-where-false-delete
+-- SQL:
+DO $$
+BEGIN
+  DELETE FROM gu WHERE false;
+END $$;
+
+-- TEST: global-block-where-false-check
+-- SQL:
+SELECT sum(b), count(*) FROM gu;
+-- EXPECTED:
+2, 2
+
 -- TEST: global-block-unfiltered-delete
 -- SQL:
 DO $$
