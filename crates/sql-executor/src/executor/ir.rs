@@ -27,8 +27,7 @@ use crate::ir::node::{
 use crate::ir::operator::UpdateStrategy;
 use crate::ir::relation::Table;
 use crate::ir::transformation::redistribution::{MotionOpcode, MotionPolicy, Program};
-use crate::ir::tree::relation::RelationalIterator;
-use crate::ir::tree::subtree::ExecPlanSubtreeIterator;
+use crate::ir::tree::children::ChildIds;
 use crate::ir::tree::traversal::{NodeIter, PostOrder};
 use crate::ir::tree::Snapshot;
 use crate::ir::value::Value;
@@ -237,29 +236,6 @@ fn reference_target(expr: &Expression) -> Option<RelColumn> {
             rel_id, position, ..
         }) => Some(RelColumn::new(*rel_id, *position)),
         _ => None,
-    }
-}
-
-/// Iterator over an effective execution subtree.
-///
-/// It either yields a single replacement leaf or delegates to the normal IR
-/// subtree iterator.
-pub(crate) enum EffectiveExecPlanSubtreeIterator<'plan> {
-    /// A motion collapsed to one effective leaf: its output tuple is the only
-    /// child, the materialized subtree below it stays hidden.
-    Once(std::iter::Once<NodeId>),
-    /// A regular IR execution subtree traversal.
-    Subtree(ExecPlanSubtreeIterator<'plan>),
-}
-
-impl Iterator for EffectiveExecPlanSubtreeIterator<'_> {
-    type Item = NodeId;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        match self {
-            EffectiveExecPlanSubtreeIterator::Once(iter) => iter.next(),
-            EffectiveExecPlanSubtreeIterator::Subtree(iter) => iter.next(),
-        }
     }
 }
 
@@ -699,16 +675,14 @@ impl ExecutionPlan {
         current: NodeId,
         node: Node<'plan>,
         snapshot: Snapshot,
-    ) -> EffectiveExecPlanSubtreeIterator<'plan> {
+    ) -> ChildIds<'plan> {
         if let Node::Relational(Relational::Motion(Motion { output, policy, .. })) = node {
             if self.is_motion_leaf(current, policy) {
-                return EffectiveExecPlanSubtreeIterator::Once(std::iter::once(*output));
+                return ChildIds::one(output);
             }
         }
-        EffectiveExecPlanSubtreeIterator::Subtree(
-            self.get_ir_plan()
-                .exec_plan_subtree_iter_of(node, snapshot, false),
-        )
+        self.get_ir_plan()
+            .exec_plan_subtree_iter_of(node, snapshot, false)
     }
 
     /// Iterates the relational children of an execution subtree node: the
@@ -716,16 +690,16 @@ impl ExecutionPlan {
     /// the expressions, the children first and then the subqueries.
     ///
     /// A non-local motion is a leaf even without a virtual table, as
-    /// `ExecPlanSubtreeIterator` does not enter its subtree.
+    /// `exec_plan_subtree_iter_of` does not enter its subtree.
     pub(crate) fn exec_rel_children<'p>(
         &'p self,
         id: NodeId,
         rel: &Relational<'p>,
-    ) -> RelationalIterator<'p> {
+    ) -> ChildIds<'p> {
         let nodes = &self.get_ir_plan().nodes;
         if let Relational::Motion(Motion { policy, .. }) = rel {
             if !policy.is_local() || self.is_motion_subtree_unlinked(id) {
-                return nodes.empty_rel_iter();
+                return ChildIds::empty();
             }
         }
         nodes.rel_iter_of(Node::Relational(rel.clone()))
@@ -741,7 +715,7 @@ impl ExecutionPlan {
         node: Node<'plan>,
         snapshot: Snapshot,
         output_first: bool,
-    ) -> EffectiveExecPlanSubtreeIterator<'plan> {
+    ) -> ChildIds<'plan> {
         if let Node::Relational(Relational::Motion(Motion {
             output,
             policy,
@@ -754,14 +728,11 @@ impl ExecutionPlan {
                     .effective_serialize_as_empty_state(current, program)
                     .is_enabled()
             {
-                return EffectiveExecPlanSubtreeIterator::Once(std::iter::once(*output));
+                return ChildIds::one(output);
             }
         }
-        EffectiveExecPlanSubtreeIterator::Subtree(self.get_ir_plan().exec_plan_subtree_iter_of(
-            node,
-            snapshot,
-            output_first,
-        ))
+        self.get_ir_plan()
+            .exec_plan_subtree_iter_of(node, snapshot, output_first)
     }
 
     /// Returns the effective SQL subtree of `top_id`.

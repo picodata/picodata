@@ -1,161 +1,144 @@
-use std::cell::Cell;
+use std::slice;
 
-use super::TreeIterator;
+use super::children::ChildIds;
 use crate::ir::node::expression::Expression;
-use crate::ir::node::{ArrayLiteral, NodeId, Row, ScalarFunction};
+use crate::ir::node::{
+    Alias, ArithmeticExpr, ArrayLiteral, Between, BoolExpr, Bound, BoundType, Case, Cast, Concat,
+    IndexExpr, Like, NodeId, Over, Row, ScalarFunction, Trim, UnaryExpr, Window,
+};
+use crate::ir::operator::{OrderByElement, OrderByEntity};
 use crate::ir::{Node, Nodes};
 
-trait ExpressionTreeIterator<'nodes>: TreeIterator<'nodes> {
-    fn get_make_row_leaf(&self) -> bool;
-}
-
-/// Expression node's children iterator.
-///
-/// The iterator returns the next child for expression
-/// nodes. It is required to use `traversal` crate.
-#[allow(clippy::module_name_repetitions)]
-#[derive(Debug)]
-pub struct ExpressionIterator<'n> {
-    node: Option<Node<'n>>,
-    child: Cell<usize>,
-    nodes: &'n Nodes,
-    make_row_leaf: bool,
-}
-
 impl<'n> Nodes {
+    /// The children of an expression node. With `make_row_leaf`, a row of
+    /// references, subquery references and constants has no children.
     #[must_use]
-    pub fn expr_iter(&'n self, current: NodeId, make_row_leaf: bool) -> ExpressionIterator<'n> {
-        ExpressionIterator {
-            node: self.get(current),
-            child: Cell::new(0),
-            nodes: self,
-            make_row_leaf,
-        }
-    }
-}
-
-impl<'nodes> TreeIterator<'nodes> for ExpressionIterator<'nodes> {
-    fn get_node(&self) -> Option<Node<'nodes>> {
-        self.node.clone()
+    pub fn expr_iter(&'n self, current: NodeId, make_row_leaf: bool) -> ChildIds<'n> {
+        self.expr_children_of(self.get(current), make_row_leaf)
     }
 
-    fn get_child(&self) -> &Cell<usize> {
-        &self.child
-    }
-
-    fn get_nodes(&self) -> &'nodes Nodes {
-        self.nodes
-    }
-}
-
-impl<'nodes> ExpressionTreeIterator<'nodes> for ExpressionIterator<'nodes> {
-    fn get_make_row_leaf(&self) -> bool {
-        self.make_row_leaf
-    }
-}
-
-impl Iterator for ExpressionIterator<'_> {
-    type Item = NodeId;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        expression_next(self)
-    }
-}
-
-#[allow(clippy::too_many_lines)]
-fn expression_next<'nodes>(iter: &mut impl ExpressionTreeIterator<'nodes>) -> Option<NodeId> {
-    let node = iter.get_node();
-    match node {
-        Some(node) => {
-            match node {
-                Node::Expression(expr) => {
-                    match expr {
-                        Expression::Window { .. } => iter.handle_window_iter(expr),
-                        Expression::Over { .. } => iter.handle_over_iter(expr),
-                        Expression::Alias { .. }
-                        | Expression::Cast { .. }
-                        | Expression::Unary { .. } => iter.handle_single_child(expr),
-                        Expression::Bool { .. }
-                        | Expression::Arithmetic { .. }
-                        | Expression::Concat { .. } => iter.handle_left_right_children(expr),
-                        Expression::Index { .. } => iter.handle_index_iter(expr),
-                        Expression::Row(Row { list, .. }) => {
-                            let child_step = iter.get_child().get();
-                            let mut is_leaf = false;
-
-                            // Check on the first step, if the row contains only leaf nodes.
-                            if child_step == 0 && iter.get_make_row_leaf() {
-                                is_leaf = true;
-                                for col in list {
-                                    if !matches!(
-                                        iter.get_nodes().get(*col),
-                                        Some(Node::Expression(
-                                            Expression::Reference { .. }
-                                                | Expression::SubQueryReference { .. }
-                                                | Expression::Constant { .. }
-                                        ))
-                                    ) {
-                                        is_leaf = false;
-                                        break;
-                                    }
-                                }
-                            }
-
-                            // If the row contains only leaf nodes (or we don't want to go deeper
-                            // into the row tree for some reasons), skip traversal.
-                            if !is_leaf {
-                                {
-                                    let child = list.get(child_step)?;
-                                    iter.advance();
-                                    return Some(*child);
-                                }
-                            }
-
-                            None
-                        }
-                        Expression::ScalarFunction(ScalarFunction { children, .. }) => {
-                            let child_step = iter.get_child().get();
-                            match children.get(child_step) {
-                                None => None,
-                                Some(child) => {
-                                    iter.advance();
-                                    Some(*child)
-                                }
-                            }
-                        }
-                        Expression::ArrayLiteral(ArrayLiteral { list, .. }) => {
-                            let child_step = iter.get_child().get();
-                            list.get(child_step).map(|child| {
-                                iter.advance();
-                                *child
-                            })
-                        }
-                        Expression::Trim { .. } => iter.handle_trim(expr),
-                        Expression::Like { .. } | Expression::Between { .. } => {
-                            iter.handle_like(expr)
-                        }
-                        Expression::Case { .. } => iter.handle_case_iter(expr),
-                        Expression::Constant { .. }
-                        | Expression::Reference { .. }
-                        | Expression::SubQueryReference { .. }
-                        | Expression::CountAsterisk { .. }
-                        | Expression::Timestamp { .. }
-                        | Expression::CurrentUser { .. }
-                        | Expression::Parameter { .. }
-                        | Expression::LetVarRef { .. } => None,
-                    }
-                }
-                Node::Acl(_)
-                | Node::Block(_)
-                | Node::Ddl(_)
-                | Node::Tcl(_)
-                | Node::Relational(_)
-                | Node::Invalid(_)
-                | Node::Plugin(_)
-                | Node::Deallocate(_)
-                | Node::Discard(_) => None,
+    fn expr_children_of(&'n self, node: Option<Node<'n>>, make_row_leaf: bool) -> ChildIds<'n> {
+        match node {
+            Some(Node::Expression(Expression::Row(Row { list, .. })))
+                if make_row_leaf && self.is_row_of_leaves(list) =>
+            {
+                ChildIds::empty()
             }
+            Some(Node::Expression(expr)) => expr_children(expr),
+            _ => ChildIds::empty(),
         }
-        None => None,
     }
+
+    fn is_row_of_leaves(&self, list: &[NodeId]) -> bool {
+        list.iter().all(|id| {
+            matches!(
+                self.get(*id),
+                Some(Node::Expression(
+                    Expression::Reference { .. }
+                        | Expression::SubQueryReference { .. }
+                        | Expression::Constant { .. }
+                ))
+            )
+        })
+    }
+}
+
+/// The children of an expression that every traversal enters. A subquery
+/// reference has none here: only the subtree traversal enters it.
+pub(crate) fn expr_children(expr: Expression<'_>) -> ChildIds<'_> {
+    match expr {
+        Expression::Alias(Alias { child, .. })
+        | Expression::Cast(Cast { child, .. })
+        | Expression::Unary(UnaryExpr { child, .. }) => ChildIds::one(child),
+        Expression::Bool(BoolExpr { left, right, .. })
+        | Expression::Arithmetic(ArithmeticExpr { left, right, .. })
+        | Expression::Concat(Concat { left, right, .. }) => ChildIds::two(left, right),
+        Expression::Index(IndexExpr { child, indexes, .. }) => {
+            ChildIds::slices(slice::from_ref(child), indexes, &[])
+        }
+        Expression::Row(Row { list, .. }) | Expression::ArrayLiteral(ArrayLiteral { list, .. }) => {
+            ChildIds::slices(list, &[], &[])
+        }
+        Expression::ScalarFunction(ScalarFunction { children, .. }) => {
+            ChildIds::slices(children, &[], &[])
+        }
+        Expression::Trim(Trim {
+            pattern, target, ..
+        }) => ChildIds::slices(pattern.as_slice(), slice::from_ref(target), &[]),
+        // The children of `LIKE` and `BETWEEN`, in the order of the SQL text.
+        Expression::Like(Like {
+            left,
+            right: middle,
+            escape: last,
+        })
+        | Expression::Between(Between {
+            left,
+            low: middle,
+            high: last,
+        }) => ChildIds::slices(
+            slice::from_ref(left),
+            slice::from_ref(middle),
+            slice::from_ref(last),
+        ),
+        Expression::Over(Over {
+            stable_func,
+            filter,
+            window,
+        }) => ChildIds::slices(
+            slice::from_ref(stable_func),
+            filter.as_slice(),
+            slice::from_ref(window),
+        ),
+        Expression::Case(case) => ChildIds::owned(case_children(case)),
+        Expression::Window(window) => ChildIds::owned(window_children(window)),
+        Expression::Constant { .. }
+        | Expression::Reference { .. }
+        | Expression::SubQueryReference { .. }
+        | Expression::CountAsterisk { .. }
+        | Expression::Timestamp { .. }
+        | Expression::CurrentUser { .. }
+        | Expression::Parameter { .. }
+        | Expression::LetVarRef { .. } => ChildIds::empty(),
+    }
+}
+
+fn case_children(case: &Case) -> Vec<NodeId> {
+    let Case {
+        search_expr,
+        when_blocks,
+        else_expr,
+    } = case;
+    let mut ids = Vec::with_capacity(when_blocks.len() * 2 + 2);
+    ids.extend(search_expr);
+    for (when, then) in when_blocks {
+        ids.extend([*when, *then]);
+    }
+    ids.extend(else_expr);
+    ids
+}
+
+fn window_children(window: &Window) -> Vec<NodeId> {
+    let Window {
+        partition,
+        ordering,
+        frame,
+    } = window;
+    let mut ids = Vec::new();
+    ids.extend(partition.iter().flatten());
+    ids.extend(ordering.iter().flatten().filter_map(
+        |OrderByElement { entity, .. }| match entity {
+            OrderByEntity::Expression { expr_id } => Some(*expr_id),
+            OrderByEntity::Index { .. } => None,
+        },
+    ));
+    let offset = |bound: &BoundType| match bound {
+        BoundType::PrecedingOffset(id) | BoundType::FollowingOffset(id) => Some(*id),
+        _ => None,
+    };
+    match frame.as_ref().map(|frame| &frame.bound) {
+        Some(Bound::Single(bound)) => ids.extend(offset(bound)),
+        Some(Bound::Between(from, to)) => ids.extend(offset(from).into_iter().chain(offset(to))),
+        None => {}
+    }
+    ids
 }

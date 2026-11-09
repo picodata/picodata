@@ -1,290 +1,103 @@
-use std::cell::Cell;
+use std::slice;
 
-use super::{PlanTreeIterator, Snapshot, TreeIterator};
+use super::children::ChildIds;
+use super::expression::expr_children;
+use super::relation::{children_then_subqueries, projection_child};
+use super::Snapshot;
 use crate::ir::node::expression::Expression;
 use crate::ir::node::relational::Relational;
 use crate::ir::node::{
-    ArrayLiteral, GroupBy, Having, Join, Motion, NodeId, OrderBy, Projection, Row, ScalarFunction,
-    ScanFunction, SelectWithoutScan, Selection, SubQueryReference, Values,
+    GroupBy, Having, Join, Motion, NodeId, OrderBy, ScanFunction, SelectWithoutScan, Selection,
+    SubQueryReference, Values,
 };
-use crate::ir::operator::{OrderByElement, OrderByEntity};
-use crate::ir::{Node, Nodes, Plan};
+use crate::ir::{Node, Plan};
 
-trait SubtreePlanIterator<'plan>: PlanTreeIterator<'plan> {
+/// What a subtree traversal enters.
+#[derive(Clone, Copy)]
+struct SubtreeOpts {
+    snapshot: Snapshot,
     /// Whether to yield the output tuple of a `Motion`. The rows of
     /// `Projection` and `SelectWithoutScan` are always yielded; a motion row
     /// only copies the child's columns, so most traversals skip it.
-    fn need_motion_output(&self) -> bool;
-    fn need_motion_subtree(&self) -> bool;
-    fn output_first(&self) -> bool;
-    fn need_subquery(&self) -> bool;
-}
-
-/// Expression and relational nodes iterator.
-#[allow(clippy::module_name_repetitions)]
-#[derive(Debug)]
-pub struct SubtreeIterator<'plan> {
-    node: Option<Node<'plan>>,
-    child: Cell<usize>,
-    plan: &'plan Plan,
     motion_output: bool,
+    motion_subtree: bool,
     output_first: bool,
-    traverse_subquery: bool,
+    subquery: bool,
 }
 
-impl<'nodes> TreeIterator<'nodes> for SubtreeIterator<'nodes> {
-    fn get_node(&self) -> Option<Node<'nodes>> {
-        self.node.clone()
-    }
-
-    fn get_child(&self) -> &Cell<usize> {
-        &self.child
-    }
-
-    fn get_nodes(&self) -> &'nodes Nodes {
-        &self.plan.nodes
-    }
-}
-
-impl<'plan> PlanTreeIterator<'plan> for SubtreeIterator<'plan> {
-    fn get_plan(&self) -> &'plan Plan {
-        self.plan
-    }
-}
-
-impl<'plan> SubtreePlanIterator<'plan> for SubtreeIterator<'plan> {
-    fn need_motion_output(&self) -> bool {
-        self.motion_output
-    }
-    fn need_motion_subtree(&self) -> bool {
-        true
-    }
-    fn output_first(&self) -> bool {
-        self.output_first
-    }
-    fn need_subquery(&self) -> bool {
-        self.traverse_subquery
-    }
-}
-
-impl Iterator for SubtreeIterator<'_> {
-    type Item = NodeId;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        subtree_next(self, &Snapshot::Latest)
-    }
-}
+const SUBTREE: SubtreeOpts = SubtreeOpts {
+    snapshot: Snapshot::Latest,
+    motion_output: false,
+    motion_subtree: true,
+    output_first: true,
+    subquery: true,
+};
 
 impl<'plan> Plan {
     /// Whole subtree, motion output tuples excluded (the syntax planner
     /// must not see them: a motion renders as its virtual table).
     #[must_use]
-    pub fn subtree_iter(&'plan self, current: NodeId) -> SubtreeIterator<'plan> {
-        SubtreeIterator {
-            node: self.nodes.get(current),
-            child: Cell::new(0),
-            plan: self,
-            motion_output: false,
-            output_first: true,
-            traverse_subquery: true,
-        }
+    pub fn subtree_iter(&'plan self, current: NodeId) -> ChildIds<'plan> {
+        self.subtree_children(self.nodes.get(current), SUBTREE)
     }
 
     /// [`Self::subtree_iter`] of a node that is already taken from the arena.
     #[must_use]
-    pub fn subtree_iter_of(&'plan self, node: Node<'plan>) -> SubtreeIterator<'plan> {
-        SubtreeIterator {
-            node: Some(node),
-            child: Cell::new(0),
-            plan: self,
-            motion_output: false,
-            output_first: true,
-            traverse_subquery: true,
-        }
+    pub fn subtree_iter_of(&'plan self, node: Node<'plan>) -> ChildIds<'plan> {
+        self.subtree_children(Some(node), SUBTREE)
     }
 
     /// Whole subtree, motion output tuples included (their references are
     /// part of the plan).
-    pub fn parameter_iter(&'plan self, current: NodeId) -> SubtreeIterator<'plan> {
-        SubtreeIterator {
-            node: self.nodes.get(current),
-            child: Cell::new(0),
-            plan: self,
+    pub fn parameter_iter(&'plan self, current: NodeId) -> ChildIds<'plan> {
+        let opts = SubtreeOpts {
             motion_output: true,
             output_first: false,
-            traverse_subquery: true,
-        }
+            ..SUBTREE
+        };
+        self.subtree_children(self.nodes.get(current), opts)
     }
 
     /// Everything a subtree owns, motion output tuples included, but not the
     /// shared subqueries: the traversal of the subtree cloner.
-    pub fn subtree_iter_except_subquery(&'plan self, current: NodeId) -> SubtreeIterator<'plan> {
-        SubtreeIterator {
-            node: self.nodes.get(current),
-            child: Cell::new(0),
-            plan: self,
+    pub fn subtree_iter_except_subquery(&'plan self, current: NodeId) -> ChildIds<'plan> {
+        let opts = SubtreeOpts {
             motion_output: true,
             output_first: false,
-            traverse_subquery: false,
-        }
-    }
-}
-
-/// Expression and relational nodes flashback iterator.
-/// It uses the UNDO transformation log to go back to the
-/// original state of some subtrees in the plan (selections
-/// at the moment).
-#[derive(Debug)]
-pub struct FlashbackSubtreeIterator<'plan> {
-    node: Option<Node<'plan>>,
-    child: Cell<usize>,
-    plan: &'plan Plan,
-}
-
-impl<'nodes> TreeIterator<'nodes> for FlashbackSubtreeIterator<'nodes> {
-    fn get_node(&self) -> Option<Node<'nodes>> {
-        self.node.clone()
+            subquery: false,
+            ..SUBTREE
+        };
+        self.subtree_children(self.nodes.get(current), opts)
     }
 
-    fn get_child(&self) -> &Cell<usize> {
-        &self.child
-    }
-
-    fn get_nodes(&self) -> &'nodes Nodes {
-        &self.plan.nodes
-    }
-}
-
-impl<'plan> PlanTreeIterator<'plan> for FlashbackSubtreeIterator<'plan> {
-    fn get_plan(&self) -> &'plan Plan {
-        self.plan
-    }
-}
-
-impl<'plan> SubtreePlanIterator<'plan> for FlashbackSubtreeIterator<'plan> {
-    fn need_motion_output(&self) -> bool {
-        false
-    }
-
-    fn need_motion_subtree(&self) -> bool {
-        true
-    }
-
-    fn output_first(&self) -> bool {
-        true
-    }
-
-    fn need_subquery(&self) -> bool {
-        true
-    }
-}
-
-impl Iterator for FlashbackSubtreeIterator<'_> {
-    type Item = NodeId;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        subtree_next(self, &Snapshot::Oldest)
-    }
-}
-
-impl<'plan> Plan {
-    /// [`Self::subtree_iter_of`] over the oldest snapshot.
+    /// [`Self::subtree_iter_of`] over the oldest snapshot: the UNDO
+    /// transformation log gives the original filters and join conditions.
     #[must_use]
-    pub fn flashback_subtree_iter_of(
-        &'plan self,
-        node: Node<'plan>,
-    ) -> FlashbackSubtreeIterator<'plan> {
-        FlashbackSubtreeIterator {
-            node: Some(node),
-            child: Cell::new(0),
-            plan: self,
-        }
-    }
-}
-
-/// An iterator used while copying and execution plan subtree.
-#[derive(Debug)]
-pub struct ExecPlanSubtreeIterator<'plan> {
-    node: Option<Node<'plan>>,
-    child: Cell<usize>,
-    plan: &'plan Plan,
-    snapshot_type: Snapshot,
-    output_first: bool,
-}
-
-impl<'nodes> TreeIterator<'nodes> for ExecPlanSubtreeIterator<'nodes> {
-    fn get_node(&self) -> Option<Node<'nodes>> {
-        self.node.clone()
+    pub fn flashback_subtree_iter_of(&'plan self, node: Node<'plan>) -> ChildIds<'plan> {
+        let opts = SubtreeOpts {
+            snapshot: Snapshot::Oldest,
+            ..SUBTREE
+        };
+        self.subtree_children(Some(node), opts)
     }
 
-    fn get_child(&self) -> &Cell<usize> {
-        &self.child
-    }
-
-    fn get_nodes(&self) -> &'nodes Nodes {
-        &self.plan.nodes
-    }
-}
-
-impl<'plan> PlanTreeIterator<'plan> for ExecPlanSubtreeIterator<'plan> {
-    fn get_plan(&self) -> &'plan Plan {
-        self.plan
-    }
-}
-
-impl<'plan> SubtreePlanIterator<'plan> for ExecPlanSubtreeIterator<'plan> {
-    fn need_motion_output(&self) -> bool {
-        true
-    }
-
-    fn need_motion_subtree(&self) -> bool {
-        false
-    }
-    fn output_first(&self) -> bool {
-        self.output_first
-    }
-    fn need_subquery(&self) -> bool {
-        true
-    }
-}
-
-impl Iterator for ExecPlanSubtreeIterator<'_> {
-    type Item = NodeId;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        let snapshot = self.snapshot_type;
-        subtree_next(self, &snapshot)
-    }
-}
-
-impl<'plan> Plan {
+    /// The traversal used while copying an execution plan subtree: motion
+    /// output tuples included, the subtrees of non-local motions excluded.
     #[must_use]
     pub fn exec_plan_subtree_iter(
         &'plan self,
         current: NodeId,
         snapshot: Snapshot,
-    ) -> ExecPlanSubtreeIterator<'plan> {
-        ExecPlanSubtreeIterator {
-            node: self.nodes.get(current),
-            child: Cell::new(0),
-            plan: self,
-            snapshot_type: snapshot,
-            output_first: false,
-        }
+    ) -> ChildIds<'plan> {
+        self.subtree_children(self.nodes.get(current), exec_plan_opts(snapshot, false))
     }
 
     pub fn exec_plan_subtree_output_first_iter(
         &'plan self,
         current: NodeId,
         snapshot: Snapshot,
-    ) -> ExecPlanSubtreeIterator<'plan> {
-        ExecPlanSubtreeIterator {
-            node: self.nodes.get(current),
-            child: Cell::new(0),
-            plan: self,
-            snapshot_type: snapshot,
-            output_first: true,
-        }
+    ) -> ChildIds<'plan> {
+        self.subtree_children(self.nodes.get(current), exec_plan_opts(snapshot, true))
     }
 
     /// [`Self::exec_plan_subtree_iter`] or
@@ -296,264 +109,119 @@ impl<'plan> Plan {
         node: Node<'plan>,
         snapshot: Snapshot,
         output_first: bool,
-    ) -> ExecPlanSubtreeIterator<'plan> {
-        ExecPlanSubtreeIterator {
-            node: Some(node),
-            child: Cell::new(0),
-            plan: self,
-            snapshot_type: snapshot,
-            output_first,
+    ) -> ChildIds<'plan> {
+        self.subtree_children(Some(node), exec_plan_opts(snapshot, output_first))
+    }
+
+    fn subtree_children(
+        &'plan self,
+        node: Option<Node<'plan>>,
+        opts: SubtreeOpts,
+    ) -> ChildIds<'plan> {
+        match node {
+            Some(Node::Expression(Expression::SubQueryReference(SubQueryReference {
+                rel_id,
+                ..
+            }))) => {
+                if opts.subquery {
+                    ChildIds::one(rel_id)
+                } else {
+                    ChildIds::empty()
+                }
+            }
+            Some(Node::Expression(expr)) => expr_children(expr),
+            Some(Node::Relational(rel)) => self.subtree_rel_children(rel, opts),
+            _ => ChildIds::empty(),
+        }
+    }
+
+    fn subtree_rel_children(
+        &'plan self,
+        rel: Relational<'plan>,
+        opts: SubtreeOpts,
+    ) -> ChildIds<'plan> {
+        let snapshot_of = |id: &'plan NodeId| match opts.snapshot {
+            Snapshot::Latest => id,
+            Snapshot::Oldest => self.undo.get_oldest(id),
+        };
+        match rel {
+            Relational::Join(Join {
+                left,
+                right,
+                condition,
+                ..
+            }) => ChildIds::slices(
+                slice::from_ref(left),
+                slice::from_ref(right),
+                slice::from_ref(snapshot_of(condition)),
+            ),
+            Relational::Selection(Selection { child, filter, .. })
+            | Relational::Having(Having { child, filter, .. }) => {
+                ChildIds::two(child, snapshot_of(filter))
+            }
+            Relational::GroupBy(GroupBy {
+                child, gr_exprs, ..
+            }) => ChildIds::slices(slice::from_ref(child), gr_exprs, &[]),
+            Relational::OrderBy(OrderBy {
+                child,
+                order_by_elements,
+                ..
+            }) => ChildIds::order_by(*child, order_by_elements),
+            Relational::Motion(Motion {
+                child,
+                output,
+                policy,
+                ..
+            }) => {
+                let output = if opts.motion_output {
+                    slice::from_ref(output)
+                } else {
+                    &[]
+                };
+                if policy.is_local() || opts.motion_subtree {
+                    ChildIds::slices(child.as_slice(), output, &[])
+                } else {
+                    // A non-local motion whose subtree is not wanted is
+                    // represented by its output tuple alone.
+                    ChildIds::slices(output, &[], &[])
+                }
+            }
+            Relational::Values(Values { rows, .. }) => ChildIds::slices(rows, &[], &[]),
+            // Subqueries are reached from the expressions that refer to them.
+            Relational::SelectWithoutScan(SelectWithoutScan { output, .. }) => {
+                ChildIds::one(output)
+            }
+            Relational::Projection(projection) => {
+                let output = &projection.output;
+                let child = projection_child(projection);
+                if opts.output_first {
+                    ChildIds::two(output, child)
+                } else {
+                    ChildIds::two(child, output)
+                }
+            }
+            Relational::ScanFunction(ScanFunction { function, .. }) => ChildIds::one(function),
+            Relational::ScanRelation(_) => ChildIds::empty(),
+            Relational::Except(_)
+            | Relational::Insert(_)
+            | Relational::Intersect(_)
+            | Relational::ScanSubQuery(_)
+            | Relational::Union(_)
+            | Relational::UnionAll(_)
+            | Relational::Delete(_)
+            | Relational::ScanCte(_)
+            | Relational::Limit(_)
+            | Relational::Update(_) => children_then_subqueries(rel),
         }
     }
 }
 
-#[allow(clippy::too_many_lines)]
-fn subtree_next<'plan>(
-    iter: &mut impl SubtreePlanIterator<'plan>,
-    snapshot: &Snapshot,
-) -> Option<NodeId> {
-    if let Some(child) = iter.get_node() {
-        return match child {
-            Node::Invalid(..)
-            | Node::Ddl(..)
-            | Node::Acl(..)
-            | Node::Tcl(..)
-            | Node::Block(..)
-            | Node::Plugin(..)
-            | Node::Deallocate(..)
-            | Node::Discard(..) => None,
-            Node::Expression(expr) => match expr {
-                Expression::Window { .. } => iter.handle_window_iter(expr),
-                Expression::Over { .. } => iter.handle_over_iter(expr),
-                Expression::Alias { .. } | Expression::Cast { .. } | Expression::Unary { .. } => {
-                    iter.handle_single_child(expr)
-                }
-                Expression::Case { .. } => iter.handle_case_iter(expr),
-                Expression::Bool { .. }
-                | Expression::Arithmetic { .. }
-                | Expression::Concat { .. } => iter.handle_left_right_children(expr),
-                Expression::Index { .. } => iter.handle_index_iter(expr),
-                Expression::Trim { .. } => iter.handle_trim(expr),
-                Expression::Like { .. } | Expression::Between { .. } => iter.handle_like(expr),
-                Expression::Row(Row { list, .. })
-                | Expression::ArrayLiteral(ArrayLiteral { list, .. })
-                | Expression::ScalarFunction(ScalarFunction { children: list, .. }) => {
-                    let child_step = iter.get_child().get();
-                    return match list.get(child_step) {
-                        None => None,
-                        Some(child) => {
-                            iter.advance();
-                            Some(*child)
-                        }
-                    };
-                }
-                Expression::Constant { .. }
-                | Expression::CountAsterisk { .. }
-                | Expression::Timestamp { .. }
-                | Expression::CurrentUser { .. }
-                | Expression::Reference { .. }
-                | Expression::Parameter { .. }
-                | Expression::LetVarRef { .. } => None,
-                Expression::SubQueryReference(SubQueryReference { rel_id, .. }) => {
-                    if !iter.need_subquery() {
-                        return None;
-                    }
-                    let step = iter.get_child().get();
-                    if step == 0 {
-                        iter.advance();
-                        Some(*rel_id)
-                    } else {
-                        None
-                    }
-                }
-            },
-            Node::Relational(r) => match r {
-                Relational::Join(Join {
-                    left,
-                    right,
-                    condition,
-                    ..
-                }) => {
-                    let step = iter.get_child().get();
-
-                    iter.advance();
-                    match step {
-                        0 => Some(*left),
-                        1 => Some(*right),
-                        2 => match snapshot {
-                            Snapshot::Latest => Some(*condition),
-                            Snapshot::Oldest => {
-                                return Some(*iter.get_plan().undo.get_oldest(condition));
-                            }
-                        },
-                        _ => None,
-                    }
-                }
-                Relational::Except(_)
-                | Relational::Insert(_)
-                | Relational::Intersect(_)
-                | Relational::ScanSubQuery(_)
-                | Relational::Union(_)
-                | Relational::UnionAll(_)
-                | Relational::Delete(_)
-                | Relational::ScanCte(_)
-                | Relational::Limit(_)
-                | Relational::Update(_) => {
-                    let step = iter.get_child().get();
-                    iter.advance();
-                    let children = r.children();
-                    if step < children.len() {
-                        return children.get(step).copied();
-                    }
-                    let step = step - children.len();
-                    let subqueries = r.subqueries();
-                    subqueries.get(step).copied()
-                }
-                Relational::GroupBy(GroupBy {
-                    child, gr_exprs, ..
-                }) => {
-                    let step = iter.get_child().get();
-                    if step == 0 {
-                        iter.advance();
-                        return Some(*child);
-                    }
-                    let col_idx = step - 1;
-                    if col_idx < gr_exprs.len() {
-                        iter.advance();
-                        return gr_exprs.get(col_idx).copied();
-                    }
-                    None
-                }
-                Relational::OrderBy(OrderBy {
-                    child,
-                    order_by_elements,
-                    ..
-                }) => {
-                    let step = iter.get_child().get();
-                    if step == 0 {
-                        iter.advance();
-                        return Some(*child);
-                    }
-                    let mut col_idx = step - 1;
-                    while col_idx < order_by_elements.len() {
-                        let current_element = order_by_elements
-                            .get(col_idx)
-                            .expect("Wrong index passed for OrderBy element retrieval.");
-                        iter.advance();
-                        if let OrderByElement {
-                            entity: OrderByEntity::Expression { expr_id },
-                            ..
-                        } = current_element
-                        {
-                            return Some(*expr_id);
-                        }
-                        col_idx += 1;
-                    }
-                    None
-                }
-                Relational::Motion(Motion {
-                    child,
-                    output,
-                    policy,
-                    ..
-                }) => {
-                    if policy.is_local() || iter.need_motion_subtree() {
-                        let step = iter.get_child().get();
-                        let len = child.iter().len();
-                        if step < len {
-                            iter.advance();
-                            return *child;
-                        }
-                        if iter.need_motion_output() && step == len {
-                            iter.advance();
-                            return Some(*output);
-                        }
-                    } else {
-                        // A non-local motion whose subtree is not wanted is
-                        // represented by its output tuple alone.
-                        let step = iter.get_child().get();
-                        if iter.need_motion_output() && step == 0 {
-                            iter.advance();
-                            return Some(*output);
-                        }
-                    }
-                    None
-                }
-                Relational::Values(Values { rows, .. }) => {
-                    let step = iter.get_child().get();
-                    iter.advance();
-                    rows.get(step).copied()
-                }
-                // Subqueries are reached from the expressions that refer to them.
-                Relational::SelectWithoutScan(SelectWithoutScan { output, .. }) => {
-                    let step = iter.get_child().get();
-                    iter.advance();
-                    (step == 0).then_some(*output)
-                }
-                Relational::Projection(Projection {
-                    output,
-                    child,
-                    group_by,
-                    having,
-                    ..
-                }) => {
-                    let step = iter.get_child().get();
-                    iter.advance();
-                    let mut step_shift: usize = 0;
-                    if iter.output_first() {
-                        if step == 0 {
-                            return Some(*output);
-                        }
-                        step_shift += 1;
-                    }
-                    if having.is_some() {
-                        if step - step_shift == 0 {
-                            return *having;
-                        }
-                        step_shift += 1;
-                    } else if group_by.is_some() {
-                        if step - step_shift == 0 {
-                            return *group_by;
-                        }
-                        step_shift += 1;
-                    } else if child.is_some() {
-                        if step - step_shift == 0 {
-                            return *child;
-                        }
-                        step_shift += 1;
-                    } else {
-                        unreachable!("nothing was set");
-                    }
-
-                    (!iter.output_first() && step == step_shift).then_some(*output)
-                }
-                Relational::Selection(Selection { child, filter, .. })
-                | Relational::Having(Having { child, filter, .. }) => {
-                    let step = iter.get_child().get();
-
-                    iter.advance();
-                    match step {
-                        0 => Some(*child),
-                        1 => match snapshot {
-                            Snapshot::Latest => Some(*filter),
-                            Snapshot::Oldest => {
-                                return Some(*iter.get_plan().undo.get_oldest(filter));
-                            }
-                        },
-                        _ => None,
-                    }
-                }
-                Relational::ScanFunction(ScanFunction { function, .. }) => {
-                    let step = iter.get_child().get();
-                    if step == 0 {
-                        iter.advance();
-                        return Some(*function);
-                    }
-                    None
-                }
-                Relational::ScanRelation(_) => None,
-            },
-        };
+fn exec_plan_opts(snapshot: Snapshot, output_first: bool) -> SubtreeOpts {
+    SubtreeOpts {
+        snapshot,
+        motion_output: true,
+        motion_subtree: false,
+        output_first,
+        subquery: true,
     }
-    None
 }

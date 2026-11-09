@@ -1,168 +1,86 @@
-use std::cell::Cell;
+use std::slice;
 
-use super::TreeIterator;
+use super::children::ChildIds;
 use crate::ir::node::relational::Relational;
-use crate::ir::node::{Limit, NodeId, Projection, ScanCte};
+use crate::ir::node::{
+    Delete, Except, GroupBy, Having, Insert, Intersect, Join, Limit, Motion, NodeId, OrderBy,
+    Projection, ScanCte, ScanSubQuery, Selection, Union, UnionAll, Update,
+};
 use crate::ir::{Node, Nodes};
 
-trait RelationalTreeIterator<'nodes>: TreeIterator<'nodes> {}
-
-/// Relational node's child iterator.
-///
-/// The iterator returns the next relational node in the plan tree.
-#[derive(Debug)]
-pub struct RelationalIterator<'n> {
-    node: Option<Node<'n>>,
-    child: Cell<usize>,
-    nodes: &'n Nodes,
-}
-
 impl<'n> Nodes {
+    /// The relational children of a node, then its subqueries.
     #[must_use]
-    pub fn rel_iter(&'n self, current: NodeId) -> RelationalIterator<'n> {
-        RelationalIterator {
-            node: self.get(current),
-            child: Cell::new(0),
-            nodes: self,
+    pub fn rel_iter(&'n self, current: NodeId) -> ChildIds<'n> {
+        match self.get(current) {
+            Some(Node::Relational(rel)) => children_then_subqueries(rel),
+            _ => ChildIds::empty(),
         }
     }
 
     /// Like [`Self::rel_iter`], for a node that the caller already has.
     #[must_use]
-    pub fn rel_iter_of(&'n self, node: Node<'n>) -> RelationalIterator<'n> {
-        RelationalIterator {
-            node: Some(node),
-            child: Cell::new(0),
-            nodes: self,
-        }
-    }
-
-    #[must_use]
-    pub fn empty_rel_iter(&'n self) -> RelationalIterator<'n> {
-        RelationalIterator {
-            node: None,
-            child: Cell::new(0),
-            nodes: self,
+    pub fn rel_iter_of(&'n self, node: Node<'n>) -> ChildIds<'n> {
+        match node {
+            Node::Relational(rel) => children_then_subqueries(rel),
+            _ => ChildIds::empty(),
         }
     }
 }
 
-impl<'nodes> TreeIterator<'nodes> for RelationalIterator<'nodes> {
-    fn get_node(&self) -> Option<Node<'nodes>> {
-        self.node.clone()
-    }
-
-    fn get_child(&self) -> &Cell<usize> {
-        &self.child
-    }
-
-    fn get_nodes(&self) -> &'nodes Nodes {
-        self.nodes
+/// [`Relational::children`], then [`Relational::subqueries`]. The child of a
+/// projection is [`projection_child`].
+///
+/// `Relational::children` returns a copy of the ids, so this function
+/// matches the node again to borrow them from the arena.
+pub(crate) fn children_then_subqueries(rel: Relational<'_>) -> ChildIds<'_> {
+    let subqueries = rel.subqueries();
+    match rel {
+        Relational::Limit(Limit { child, .. })
+        | Relational::ScanSubQuery(ScanSubQuery { child, .. })
+        | Relational::Update(Update { child, .. })
+        | Relational::Delete(Delete {
+            child: Some(child), ..
+        })
+        | Relational::Motion(Motion {
+            child: Some(child), ..
+        })
+        | Relational::Insert(Insert { child, .. })
+        | Relational::ScanCte(ScanCte { child, .. })
+        | Relational::Having(Having { child, .. })
+        | Relational::Selection(Selection { child, .. })
+        | Relational::GroupBy(GroupBy { child, .. })
+        | Relational::OrderBy(OrderBy { child, .. }) => {
+            ChildIds::slices(slice::from_ref(child), subqueries, &[])
+        }
+        Relational::Projection(projection) => ChildIds::slices(
+            slice::from_ref(projection_child(projection)),
+            subqueries,
+            &[],
+        ),
+        Relational::Except(Except { left, right, .. })
+        | Relational::Intersect(Intersect { left, right, .. })
+        | Relational::UnionAll(UnionAll { left, right, .. })
+        | Relational::Union(Union { left, right, .. })
+        | Relational::Join(Join { left, right, .. }) => {
+            ChildIds::slices(slice::from_ref(left), slice::from_ref(right), subqueries)
+        }
+        Relational::Delete(Delete { child: None, .. })
+        | Relational::Motion(Motion { child: None, .. })
+        | Relational::ScanRelation(_)
+        | Relational::ScanFunction(_)
+        | Relational::SelectWithoutScan(_)
+        | Relational::Values(_) => ChildIds::slices(subqueries, &[], &[]),
     }
 }
 
-impl<'nodes> RelationalTreeIterator<'nodes> for RelationalIterator<'nodes> {}
-
-impl Iterator for RelationalIterator<'_> {
-    type Item = NodeId;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        relational_next(self)
-    }
-}
-
-fn relational_next<'nodes>(iter: &mut impl RelationalTreeIterator<'nodes>) -> Option<NodeId> {
-    let next = iter.get_node();
-    match next {
-        Some(node) => match node {
-            Node::Relational(rel_node) => match rel_node {
-                node @ (Relational::Except { .. }
-                | Relational::Join { .. }
-                | Relational::Insert { .. }
-                | Relational::Intersect { .. }
-                | Relational::Delete { .. }
-                | Relational::Motion { .. }
-                | Relational::ScanSubQuery { .. }
-                | Relational::Selection { .. }
-                | Relational::SelectWithoutScan { .. }
-                | Relational::Having { .. }
-                | Relational::GroupBy { .. }
-                | Relational::OrderBy { .. }
-                | Relational::Union { .. }
-                | Relational::UnionAll { .. }
-                | Relational::Update { .. }
-                | Relational::ScanFunction { .. }
-                | Relational::Values { .. }) => {
-                    let step = iter.get_child().get();
-                    iter.advance();
-                    let children = node.children();
-                    if step < children.len() {
-                        return children.get(step).copied();
-                    }
-
-                    let step = step - children.len();
-                    let subqueries = node.subqueries();
-                    if step < subqueries.len() {
-                        return subqueries.get(step).copied();
-                    }
-
-                    None
-                }
-                Relational::Projection(Projection {
-                    child,
-                    subqueries,
-                    group_by,
-                    having,
-                    ..
-                }) => {
-                    let step = iter.get_child().get();
-                    iter.advance();
-                    let mut step_shift: usize = 0;
-                    if having.is_some() {
-                        if step == 0 {
-                            return *having;
-                        }
-                        step_shift += 1;
-                    } else if group_by.is_some() {
-                        if step - step_shift == 0 {
-                            return *group_by;
-                        }
-                        step_shift += 1;
-                    } else if child.is_some() {
-                        if step - step_shift == 0 {
-                            return *child;
-                        }
-                        step_shift += 1;
-                    } else {
-                        unreachable!("nothing was set");
-                    }
-                    let subqueries_idx = step - step_shift;
-                    if subqueries_idx < subqueries.len() {
-                        return subqueries.get(subqueries_idx).copied();
-                    }
-                    None
-                }
-                Relational::ScanCte(ScanCte { child, .. })
-                | Relational::Limit(Limit { child, .. }) => {
-                    let step = iter.get_child().get();
-                    if step == 0 {
-                        iter.advance();
-                        return Some(child).copied();
-                    }
-                    None
-                }
-                Relational::ScanRelation { .. } => None,
-            },
-            Node::Expression(_)
-            | Node::Invalid(_)
-            | Node::Ddl(_)
-            | Node::Acl(_)
-            | Node::Tcl(_)
-            | Node::Block(_)
-            | Node::Plugin(_)
-            | Node::Deallocate(_)
-            | Node::Discard(_) => None,
-        },
-        None => None,
-    }
+/// The relational child of a projection: HAVING, else GROUP BY, else the
+/// scan. `Projection::children()` has no child in the first two cases.
+pub(crate) fn projection_child(projection: &Projection) -> &NodeId {
+    projection
+        .having
+        .as_ref()
+        .or(projection.group_by.as_ref())
+        .or(projection.child.as_ref())
+        .unwrap_or_else(|| unreachable!("nothing was set"))
 }

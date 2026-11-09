@@ -20,6 +20,7 @@ use crate::ir::node::{
 use crate::ir::operator::JoinKind;
 use crate::ir::transformation::redistribution::{MotionKey, MotionPolicy, Target};
 use crate::ir::transformation::BlockExecutionRestriction;
+use crate::ir::tree::children::ChildIds;
 use crate::ir::tree::traversal::{NodeIter, PostOrder};
 use crate::ir::value::Value;
 use crate::ir::{Plan, PlanKind};
@@ -226,7 +227,7 @@ where
             &ir_plan.nodes,
             |id, node| match node {
                 Node::Relational(rel) => self.exec_plan.exec_rel_children(id, &rel),
-                _ => ir_plan.nodes.empty_rel_iter(),
+                _ => ChildIds::empty(),
             },
             top_id,
         );
@@ -289,7 +290,7 @@ where
                     .exec_plan
                     .exec_rel_children(id, &rel)
                     .take(walked_children(&rel)),
-                _ => ir_plan.nodes.empty_rel_iter().take(0),
+                _ => ChildIds::empty().take(0),
             },
             top_id,
         );

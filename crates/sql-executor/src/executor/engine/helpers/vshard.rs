@@ -6,6 +6,7 @@ use crate::ir::bucket::Buckets;
 use crate::ir::node::relational::Relational;
 use crate::ir::node::{Motion, Node, NodeId};
 use crate::ir::transformation::redistribution::{MotionOpcode, MotionPolicy};
+use crate::ir::tree::children::ChildIds;
 use crate::ir::tree::traversal::{NodeIter, PostOrder};
 use crate::ir::Plan;
 use ahash::AHashSet;
@@ -65,7 +66,7 @@ impl PlanSerializeAsEmptyExt for Plan {
         let iter_children = |node_id, node: Node| {
             // do not traverse subtree with this child
             if is_serialize_as_empty_motion_node(&node, true) {
-                return self.nodes.empty_rel_iter();
+                return ChildIds::empty();
             }
             self.nodes.rel_iter(node_id)
         };
