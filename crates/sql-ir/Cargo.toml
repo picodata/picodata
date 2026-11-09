@@ -9,7 +9,6 @@ edition.workspace = true
 [dependencies]
 ahash = { workspace = true }
 arrayvec = { workspace = true }
-rustc-hash = { workspace = true }
 bitflags = { version = "2.9.1", features = ["serde"] }
 chrono = { workspace = true }
 itertools = "0.10"
@@ -17,6 +16,7 @@ pgdatetime = { workspace = true }
 rmp = { workspace = true }
 rmp-serde = { workspace = true }
 rmpv = { workspace = true }
+rustc-hash = { workspace = true }
 serde = { workspace = true, features = ["derive", "rc"] }
 serde_bytes = { workspace = true }
 smallvec = { workspace = true }

@@ -1,7 +1,7 @@
 //! Undo transformation module.
 
+use rustc_hash::FxHashMap;
 use serde::Serialize;
-use std::collections::HashMap;
 
 use crate::ir::node::NodeId;
 
@@ -10,7 +10,7 @@ use crate::ir::node::NodeId;
 /// the key is a new subtree top node and the value is the previous version.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct TransformationLog {
-    log: HashMap<NodeId, NodeId>,
+    log: FxHashMap<NodeId, NodeId>,
 }
 
 impl Default for TransformationLog {
@@ -23,7 +23,7 @@ impl TransformationLog {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            log: HashMap::new(),
+            log: FxHashMap::default(),
         }
     }
 
