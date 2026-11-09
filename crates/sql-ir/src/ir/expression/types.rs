@@ -91,7 +91,7 @@ impl Expression<'_> {
                     }
                 };
 
-                for (_, ret_expr) in when_blocks {
+                for [_, ret_expr] in when_blocks {
                     let ret_expr_type = plan.get_node_type(*ret_expr)?;
                     check_types_corresponds(&ret_expr_type);
                 }

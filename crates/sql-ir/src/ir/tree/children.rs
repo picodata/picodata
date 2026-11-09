@@ -24,7 +24,7 @@ pub enum ChildIds<'n> {
         child: Option<NodeId>,
         elements: slice::Iter<'n, OrderByElement>,
     },
-    /// `Case` and `Window` keep their ids in pairs or in optional parts.
+    /// `Window` keeps its ids in optional parts and in its ordering.
     Owned(vec::IntoIter<NodeId>),
 }
 

@@ -773,7 +773,7 @@ impl<'plan> Comparator<'plan> {
         if when_blocks_left.len() != when_blocks_right.len() {
             return Ok(false);
         }
-        for ((cond_l, res_l), (cond_r, res_r)) in
+        for ([cond_l, res_l], [cond_r, res_r]) in
             when_blocks_left.iter().zip(when_blocks_right.iter())
         {
             if !self.are_subtrees_equal(*cond_l, *cond_r)?
@@ -1331,7 +1331,7 @@ impl<'plan> Comparator<'plan> {
                 if let Some(search_expr) = search_expr {
                     self.hash_for_child_expr(*search_expr, depth);
                 }
-                for (cond_expr, res_expr) in when_blocks {
+                for [cond_expr, res_expr] in when_blocks {
                     self.hash_for_child_expr(*cond_expr, depth);
                     self.hash_for_child_expr(*res_expr, depth);
                 }

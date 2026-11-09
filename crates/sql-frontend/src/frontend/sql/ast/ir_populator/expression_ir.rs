@@ -299,12 +299,12 @@ impl ParseExpression {
         let when_block_ids = when_blocks
             .iter()
             .map(|(cond, res)| {
-                Ok((
+                Ok([
                     cond.populate_plan(plan, worker)?,
-                    (res.populate_plan(plan, worker)?),
-                ))
+                    res.populate_plan(plan, worker)?,
+                ])
             })
-            .collect::<Result<Vec<(NodeId, NodeId)>, SbroadError>>()?;
+            .collect::<Result<Vec<[NodeId; 2]>, SbroadError>>()?;
         let else_expr_id = if let Some(else_expr) = else_expr {
             Some(else_expr.populate_plan(plan, worker)?)
         } else {

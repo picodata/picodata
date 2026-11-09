@@ -89,7 +89,15 @@ pub(crate) fn expr_children(expr: Expression<'_>) -> ChildIds<'_> {
             filter.as_slice(),
             slice::from_ref(window),
         ),
-        Expression::Case(case) => ChildIds::owned(case_children(case)),
+        Expression::Case(Case {
+            search_expr,
+            when_blocks,
+            else_expr,
+        }) => ChildIds::slices(
+            search_expr.as_slice(),
+            when_blocks.as_flattened(),
+            else_expr.as_slice(),
+        ),
         Expression::Window(window) => ChildIds::owned(window_children(window)),
         Expression::Constant { .. }
         | Expression::Reference { .. }
@@ -100,21 +108,6 @@ pub(crate) fn expr_children(expr: Expression<'_>) -> ChildIds<'_> {
         | Expression::Parameter { .. }
         | Expression::LetVarRef { .. } => ChildIds::empty(),
     }
-}
-
-fn case_children(case: &Case) -> Vec<NodeId> {
-    let Case {
-        search_expr,
-        when_blocks,
-        else_expr,
-    } = case;
-    let mut ids = Vec::with_capacity(when_blocks.len() * 2 + 2);
-    ids.extend(search_expr);
-    for (when, then) in when_blocks {
-        ids.extend([*when, *then]);
-    }
-    ids.extend(else_expr);
-    ids
 }
 
 fn window_children(window: &Window) -> Vec<NodeId> {

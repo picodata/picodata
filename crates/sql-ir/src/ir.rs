@@ -1632,7 +1632,7 @@ impl Plan {
     pub fn add_case(
         &mut self,
         search_expr: Option<NodeId>,
-        when_blocks: Vec<(NodeId, NodeId)>,
+        when_blocks: Vec<[NodeId; 2]>,
         else_expr: Option<NodeId>,
     ) -> NodeId {
         self.nodes.push(
@@ -2658,7 +2658,7 @@ impl Plan {
                     return Ok(false);
                 }
 
-                for ((lhs_cond, lhs_res), (rhs_cond, rhs_res)) in
+                for ([lhs_cond, lhs_res], [rhs_cond, rhs_res]) in
                     lhs_when_blocks.iter().zip(rhs_when_blocks.iter())
                 {
                     if !self.are_order_by_exprs_equal(*lhs_cond, *rhs_cond, position_mapping)?

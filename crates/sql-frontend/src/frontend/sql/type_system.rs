@@ -458,7 +458,7 @@ fn case_to_type_expr(
         .map(|search| to_type_expr(search, plan, subquery_map))
         .transpose()?;
 
-    for (when, result) in when_blocks {
+    for [when, result] in when_blocks {
         let when = to_type_expr(*when, plan, subquery_map)?;
         let result = to_type_expr(*result, plan, subquery_map)?;
         when_exprs.push(when);

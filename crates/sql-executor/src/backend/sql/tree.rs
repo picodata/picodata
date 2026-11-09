@@ -1846,7 +1846,7 @@ impl<'p> SyntaxPlan<'p> {
             panic!("Expected CASE node");
         };
         let search_expr = *search_expr;
-        let when_blocks: Vec<(NodeId, NodeId)> = when_blocks.clone();
+        let when_blocks: Vec<[NodeId; 2]> = when_blocks.clone();
         let else_expr = *else_expr;
 
         let mut children = Vec::with_capacity(1 + when_blocks.len() * 4 + 1);
@@ -1855,7 +1855,7 @@ impl<'p> SyntaxPlan<'p> {
             children.push(self.pop_expr_from_stack(else_expr_id, id));
             children.push(self.nodes.push_sn_non_plan(SyntaxNode::new_else()));
         }
-        for (cond_expr_id, res_expr_id) in when_blocks.iter().rev() {
+        for [cond_expr_id, res_expr_id] in when_blocks.iter().rev() {
             children.push(self.pop_expr_from_stack(*res_expr_id, id));
             children.push(self.nodes.push_sn_non_plan(SyntaxNode::new_then()));
             children.push(self.pop_expr_from_stack(*cond_expr_id, id));

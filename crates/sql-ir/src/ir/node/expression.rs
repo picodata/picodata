@@ -271,7 +271,7 @@ impl ExprChildren for Case {
         if let Some(e) = self.search_expr {
             children.push(e);
         }
-        for &(cond, res) in &self.when_blocks {
+        for &[cond, res] in &self.when_blocks {
             children.push(cond);
             children.push(res);
         }
@@ -285,7 +285,7 @@ impl ExprChildren for Case {
         if let Some(e) = &mut self.search_expr {
             children.push(e);
         }
-        for (cond, res) in &mut self.when_blocks {
+        for [cond, res] in &mut self.when_blocks {
             children.push(cond);
             children.push(res);
         }

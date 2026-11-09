@@ -601,7 +601,9 @@ impl From<UnaryExpr> for NodeAligned {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct Case {
     pub search_expr: Option<NodeId>,
-    pub when_blocks: Vec<(NodeId, NodeId)>,
+    /// `[condition, result]` pairs. An array, not a tuple, so that
+    /// `as_flattened` gives all the ids as one slice.
+    pub when_blocks: Vec<[NodeId; 2]>,
     pub else_expr: Option<NodeId>,
 }
 

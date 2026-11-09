@@ -1047,7 +1047,7 @@ fn translate_case<'q>(
     let search = search.map(|expr| expr.translate(ir, ctx)).transpose()?;
     let when_blocks = when_blocks
         .into_iter()
-        .map(|(cond, res)| Ok((cond.translate(ir, ctx)?, res.translate(ir, ctx)?)))
+        .map(|(cond, res)| Ok([cond.translate(ir, ctx)?, res.translate(ir, ctx)?]))
         .collect::<AstResult<_>>()?;
     let else_expr = else_expr.map(|expr| expr.translate(ir, ctx)).transpose()?;
     Ok(ir.add_case(search, when_blocks, else_expr))

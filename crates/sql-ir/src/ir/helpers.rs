@@ -156,7 +156,7 @@ impl Plan {
                         writeln_with_tabulation(buf, tabulation_number + 1, "Search_expr")?;
                         self.formatted_arena_node(buf, tabulation_number + 1, *search_expr)?;
                     }
-                    for (cond_expr, res_expr) in when_blocks {
+                    for [cond_expr, res_expr] in when_blocks {
                         writeln_with_tabulation(buf, tabulation_number + 1, "WHEN")?;
                         self.formatted_arena_node(buf, tabulation_number + 1, *cond_expr)?;
                         writeln_with_tabulation(buf, tabulation_number + 1, "THEN")?;
