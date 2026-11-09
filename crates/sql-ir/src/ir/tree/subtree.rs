@@ -113,6 +113,10 @@ impl<'plan> Plan {
         self.subtree_children(Some(node), exec_plan_opts(snapshot, output_first))
     }
 
+    // Inlined into each constructor: otherwise the node goes to this call
+    // through memory and the iterator comes back through memory, and the
+    // copy of the iterator into the traversal frame stalls on that store.
+    #[inline(always)]
     fn subtree_children(
         &'plan self,
         node: Option<Node<'plan>>,
@@ -135,6 +139,7 @@ impl<'plan> Plan {
         }
     }
 
+    #[inline(always)]
     fn subtree_rel_children(
         &'plan self,
         rel: Relational<'plan>,

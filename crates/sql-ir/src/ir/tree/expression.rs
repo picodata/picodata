@@ -45,6 +45,8 @@ impl<'n> Nodes {
 
 /// The children of an expression that every traversal enters. A subquery
 /// reference has none here: only the subtree traversal enters it.
+// Inlined for the same reason as `Plan::subtree_children`.
+#[inline(always)]
 pub(crate) fn expr_children(expr: Expression<'_>) -> ChildIds<'_> {
     match expr {
         Expression::Alias(Alias { child, .. })
