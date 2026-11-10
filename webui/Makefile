@@ -31,7 +31,7 @@ lint: yarn-install
 
 .PHONY: clean
 clean:
-	rm -rf node_modules dist dist-ssr packages/ui-kit/dist
+	rm -rf node_modules dist dist-ssr packages/ui-kit/dist packages/webui-sdk-dev/dist
 
 # Useful to keep in mind while debugging the setup.
 .PHONY: corepack-cache-clean

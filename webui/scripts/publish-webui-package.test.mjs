@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { publicationConfig } from "./publish-ui-kit.mjs";
+import { publicationConfig } from "./webui-package-publication.mjs";
 
 const registry = "https://nexus.example.test/repository/npm/";
 

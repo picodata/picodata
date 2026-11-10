@@ -1161,10 +1161,10 @@ test-ui-kit:
     - if: $CI_COMMIT_BRANCH == $MAIN_BRANCH && $CI_PIPELINE_SOURCE != "schedule"
   script:
     - make -C webui yarn-install
-    - cd webui && yarn test:ui-kit
+    - cd webui && yarn test:ui-kit && yarn test:sdk-dev
 
-# Fail merge requests that change the published ui-kit contents without
-# bumping its version. Reads the registry anonymously, without
+# Fail merge requests that change published WebUI package contents without
+# bumping their versions. Reads the registry anonymously, without
 # NPM_REGISTRY_TOKEN.
 check-ui-kit-version:
   stage: test
@@ -1181,7 +1181,7 @@ check-ui-kit-version:
         - LICENSE
   script:
     - make -C webui yarn-install
-    - cd webui && yarn check:ui-kit
+    - cd webui && yarn check:ui-kit && yarn check:sdk-dev
 
 publish-ui-kit:
   stage: pack
@@ -1194,7 +1194,7 @@ publish-ui-kit:
     - if: $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_TAG =~ /^\d+\.\d+\.\d+$/
   script:
     - make -C webui yarn-install
-    - cd webui && yarn publish:ui-kit
+    - cd webui && yarn publish:ui-kit && yarn publish:sdk-dev
 
 publish-picodata-plugin:
   stage: pack

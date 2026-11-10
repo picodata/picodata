@@ -1,0 +1,29 @@
+{
+  "name": "@picodata/webui-sdk-dev",
+  "version": "0.1.0",
+  "description": "Local preview SDK and mounting helpers for Picodata WebUI plugins",
+  "license": "BSD-2-Clause",
+  "type": "module",
+  "sideEffects": false,
+  "repository": {
+    "type": "git",
+    "url": "https://git.picodata.io/core/picodata.git",
+    "directory": "webui/packages/webui-sdk-dev"
+  },
+  "types": "./dist/index.d.ts",
+  "main": "./dist/index.js",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "AUTHORS"
+  ],
+  "peerDependencies": {
+    "@picodata/ui-kit": "^0.1.0"
+  }
+}

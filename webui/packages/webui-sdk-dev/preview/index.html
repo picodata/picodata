@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Picodata plugin preview</title>
+    <style>
+      body {
+        max-width: 900px;
+        margin: 40px auto;
+        padding: 0 20px;
+        font-family: var(--pico-font-family, sans-serif);
+      }
+      nav {
+        display: flex;
+        gap: 16px;
+        flex-wrap: wrap;
+        align-items: center;
+        margin-bottom: 24px;
+      }
+      button,
+      select {
+        padding: 8px;
+        font: inherit;
+      }
+      #page {
+        border: 1px solid #ccc;
+        border-radius: 8px;
+        padding: 24px;
+      }
+      #status {
+        min-height: 24px;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>Picodata plugin preview</h1>
+    <nav aria-label="Preview settings">
+      <label
+        >Theme
+        <select id="theme">
+          <option>light</option>
+          <option>dark</option>
+        </select></label
+      >
+      <label
+        >Locale
+        <select id="locale">
+          <option>en</option>
+          <option>ru</option>
+        </select></label
+      >
+      <button id="remount">Remount page</button>
+      <button id="unmount">Unmount page</button>
+    </nav>
+    <main id="page"></main>
+    <p id="status" role="status"></p>
+    <a href="/test/">Run browser checks</a>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

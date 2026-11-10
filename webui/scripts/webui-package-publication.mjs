@@ -12,7 +12,8 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { Parser } from "tar";
 import { buildUiKit } from "./build-ui-kit.mjs";
-import { runYarn } from "./ui-kit-yarn.mjs";
+import { buildWebuiSdkDev } from "./build-webui-sdk-dev.mjs";
+import { runYarn } from "./webui-package-yarn.mjs";
 
 export function registryUrl(value) {
   const url = new URL(value);
@@ -32,10 +33,23 @@ export function registryUrl(value) {
   return url.href;
 }
 
-export function preparePackage(directory) {
-  const packageDirectory = new URL("../packages/ui-kit/", import.meta.url);
+const packages = new Map([
+  ["ui-kit", { build: buildUiKit, files: ["index.d.ts"] }],
+  ["webui-sdk-dev", { build: buildWebuiSdkDev, files: [] }],
+]);
+
+function packageConfig(name) {
+  const config = packages.get(name);
+  if (!config) throw new Error(`Unknown WebUI package: ${name}`);
+  return config;
+}
+
+export function preparePackage(directory, name) {
+  const config = packageConfig(name);
+  const packageDirectory = new URL(`../packages/${name}/`, import.meta.url);
   mkdirSync(directory, { recursive: true });
-  for (const file of ["package.json", "index.d.ts", "README.md", "dist"]) {
+  const files = ["package.json", "README.md", "dist", ...config.files];
+  for (const file of files) {
     cpSync(new URL(file, packageDirectory), join(directory, file), {
       recursive: true,
     });
@@ -45,13 +59,13 @@ export function preparePackage(directory) {
   }
 }
 
-export async function packUiKit(directory) {
-  await buildUiKit();
+export async function packWebuiPackage(directory, packageName) {
+  await packageConfig(packageName).build();
   const packageDirectory = join(directory, "package");
-  preparePackage(packageDirectory);
+  preparePackage(packageDirectory, packageName);
   // Keep the staged package independent of the host workspace and user project.
   writeFileSync(join(packageDirectory, "yarn.lock"), "");
-  // Yarn publication needs a resolved project; ui-kit has no dependencies.
+  // Published WebUI packages have no runtime dependencies to download.
   runYarn(packageDirectory, ["install", "--mode=skip-build"], {
     env: {
       YARN_ENABLE_IMMUTABLE_INSTALLS: "false",
@@ -174,14 +188,17 @@ export async function needsPublication(registry, token, archive, archivePath) {
   return false;
 }
 
-async function main() {
+export async function checkPackage(packageName) {
   if (!process.env.NPM_REGISTRY_URL) {
     throw new Error("The check requires NPM_REGISTRY_URL");
   }
   const registry = registryUrl(process.env.NPM_REGISTRY_URL);
-  const directory = mkdtempSync(join(tmpdir(), "picodata-ui-kit-"));
+  const directory = mkdtempSync(join(tmpdir(), "picodata-webui-package-"));
   try {
-    const { archive, archivePath } = await packUiKit(directory);
+    const { archive, archivePath } = await packWebuiPackage(
+      directory,
+      packageName
+    );
     const id = `${archive.name}@${archive.version}`;
     console.info(
       (await needsPublication(registry, undefined, archive, archivePath))
@@ -193,12 +210,69 @@ async function main() {
   }
 }
 
+export function publicationConfig({ NPM_REGISTRY_URL, NPM_REGISTRY_TOKEN }) {
+  if (!NPM_REGISTRY_URL || !NPM_REGISTRY_TOKEN) {
+    throw new Error(
+      "Publication requires NPM_REGISTRY_URL and NPM_REGISTRY_TOKEN"
+    );
+  }
+  const registry = registryUrl(NPM_REGISTRY_URL);
+  return {
+    registry,
+    token: NPM_REGISTRY_TOKEN,
+    yarnrc: JSON.stringify({
+      npmScopes: { picodata: { npmPublishRegistry: registry } },
+      npmRegistries: {
+        [registry]: {
+          npmAuthToken: "${NPM_REGISTRY_TOKEN}",
+          npmAlwaysAuth: true,
+        },
+      },
+    }),
+  };
+}
+
+export async function publishPackage(packageName) {
+  const { registry, token, yarnrc } = publicationConfig(process.env);
+  const directory = mkdtempSync(join(tmpdir(), "picodata-webui-package-"));
+  try {
+    const { archive, archivePath, packageDirectory } = await packWebuiPackage(
+      directory,
+      packageName
+    );
+    if (!(await needsPublication(registry, token, archive, archivePath))) {
+      console.info(
+        `${archive.name}@${archive.version} is already published with equivalent contents (excluding AUTHORS)`
+      );
+      return;
+    }
+    writeFileSync(join(packageDirectory, ".yarnrc.yml"), yarnrc, {
+      mode: 0o600,
+    });
+    runYarn(packageDirectory, ["npm", "publish"], { stdio: "inherit" });
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+async function main() {
+  const [action, packageName, ...extra] = process.argv.slice(2);
+  if (!["check", "publish"].includes(action) || !packageName || extra.length) {
+    throw new Error(
+      "Usage: webui-package-publication.mjs <check|publish> <ui-kit|webui-sdk-dev>"
+    );
+  }
+  packageConfig(packageName);
+  const run = action === "publish" ? publishPackage : checkPackage;
+  await run(packageName);
+}
+
 if (
   process.argv[1] &&
   import.meta.url === pathToFileURL(process.argv[1]).href
 ) {
   main().catch((error) => {
-    console.error(error.message);
+    console.error(error);
     process.exitCode = 1;
   });
 }

@@ -7,9 +7,14 @@
     "packages/*"
   ],
   "scripts": {
-    "check:ui-kit": "node scripts/check-ui-kit.mjs",
-    "publish:ui-kit": "node scripts/publish-ui-kit.mjs",
-    "test:ui-kit": "yarn build:ui-kit && tsc -p packages/ui-kit/tsconfig.json && node --test scripts/build-ui-kit.test.mjs scripts/check-ui-kit.test.mjs scripts/publish-ui-kit.test.mjs scripts/ui-kit-publication.test.mjs",
+    "build:sdk-dev": "node scripts/build-webui-sdk-dev.mjs",
+    "test:sdk-dev": "yarn build:sdk-dev && node --test packages/webui-sdk-dev/test/sdk.test.mjs",
+    "check:sdk-dev": "node scripts/webui-package-publication.mjs check webui-sdk-dev",
+    "publish:sdk-dev": "node scripts/webui-package-publication.mjs publish webui-sdk-dev",
+    "preview:sdk-dev": "yarn build:ui-kit && yarn build:sdk-dev && vite --config packages/webui-sdk-dev/preview/vite.config.mjs",
+    "check:ui-kit": "node scripts/webui-package-publication.mjs check ui-kit",
+    "publish:ui-kit": "node scripts/webui-package-publication.mjs publish ui-kit",
+    "test:ui-kit": "yarn build:ui-kit && tsc -p packages/ui-kit/tsconfig.json && node --test scripts/build-ui-kit.test.mjs scripts/check-webui-package.test.mjs scripts/publish-webui-package.test.mjs scripts/webui-package-publication.test.mjs",
     "start": "vite --config vite.config.js",
     "build": "vite build && rimraf ./build/**/*.js.map",
     "test": "jest --watchAll=false",

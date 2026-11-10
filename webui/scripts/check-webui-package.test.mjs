@@ -17,7 +17,7 @@ import {
   preparePackage,
   packageContents,
   registryUrl,
-} from "./check-ui-kit.mjs";
+} from "./webui-package-publication.mjs";
 
 const archive = {
   name: "@picodata/ui-kit",
@@ -77,7 +77,7 @@ test("registry metadata with only a shasum is supported", async (t) => {
 test("publication stages root legal files together with the package assets", (t) => {
   const directory = mkdtempSync(join(tmpdir(), "ui-kit-package-test-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
-  preparePackage(directory);
+  preparePackage(directory, "ui-kit");
   assert.deepEqual(
     readdirSync(directory).sort(),
     [

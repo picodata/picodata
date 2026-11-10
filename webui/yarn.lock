@@ -1167,6 +1167,14 @@ __metadata:
   languageName: unknown
   linkType: soft
 
+"@picodata/webui-sdk-dev@workspace:packages/webui-sdk-dev":
+  version: 0.0.0-use.local
+  resolution: "@picodata/webui-sdk-dev@workspace:packages/webui-sdk-dev"
+  peerDependencies:
+    "@picodata/ui-kit": ^0.1.0
+  languageName: unknown
+  linkType: soft
+
 "@popperjs/core@npm:^2.11.8":
   version: 2.11.8
   resolution: "@popperjs/core@npm:2.11.8"
