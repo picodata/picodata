@@ -3455,6 +3455,17 @@ def picodata_expel(
         raise CommandFailed(e.stdout, e.stderr) from e
 
 
+def allow_view_ddl(*instances: "Instance") -> None:
+    """
+    Let a user run CREATE VIEW and DROP VIEW on the instances. Only the
+    system catalog upgrade can run these statements without the injection.
+    """
+    for instance in instances:
+        # The variable arms the injection again after a restart.
+        instance.env[f"{ERROR_INJECTION_ENV_PREFIX}ALLOW_USER_VIEW_DDL"] = "1"
+        instance.call("pico._inject_error", "ALLOW_USER_VIEW_DDL", True)
+
+
 @pytest.fixture(scope="session")
 def cargo_build_fixt(pytestconfig: pytest.Config) -> None:
     enable_webui = pytestconfig.getoption("--with-webui")

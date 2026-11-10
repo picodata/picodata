@@ -10,6 +10,7 @@ use crate::catalog::governor_queue;
 use crate::catalog::pico_bucket::DEFAULT_BUCKET_ID_COLUMN_NAME;
 use crate::catalog::pico_view::PicoView;
 use crate::config::{AlterSystemParameters, DYNAMIC_CONFIG};
+use crate::error_injection;
 use crate::metrics;
 use crate::plugin::{InheritOpts, PluginIdentifier, TopologyUpdateOpKind};
 use crate::rpc::sharding;
@@ -1715,6 +1716,12 @@ mod tests {
     }
 }
 
+/// Only a catalog upgrade operation creates and drops views so far. The error
+/// injection lets the tests do it as a user.
+fn view_ddl_is_allowed(governor_op_id: Option<u64>) -> bool {
+    governor_op_id.is_some() || error_injection::is_enabled("ALLOW_USER_VIEW_DDL")
+}
+
 fn check_column_types<'a>(
     columns: impl Iterator<Item = &'a sql::ir::ddl::ColumnDef>,
     governor_op_id: Option<u64>,
@@ -1908,6 +1915,10 @@ fn ddl_ir_node_to_op_or_result(
             if_not_exists,
             ..
         }) => {
+            if !view_ddl_is_allowed(governor_op_id) {
+                return Err(Error::Other("CREATE VIEW is not supported yet".into()));
+            }
+
             // Not the local `_space`: an instance which joined before the
             // catalog upgrade has the table, and those upgraded in place would
             // panic applying the view.
@@ -1963,6 +1974,10 @@ fn ddl_ir_node_to_op_or_result(
         DdlOwned::DropView(DropView {
             name, if_exists, ..
         }) => {
+            if !view_ddl_is_allowed(governor_op_id) {
+                return Err(Error::Other("DROP VIEW is not supported yet".into()));
+            }
+
             let Some(view) = storage.pico_view.by_name(name)? else {
                 if storage.pico_table.by_name(name)?.is_some() {
                     return Err(Error::Other(

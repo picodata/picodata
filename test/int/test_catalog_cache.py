@@ -1,6 +1,14 @@
 import pytest
 
-from conftest import Cluster, Instance, ProcessDead, Retriable, TarantoolError, log_crawler
+from conftest import (
+    allow_view_ddl,
+    Cluster,
+    Instance,
+    log_crawler,
+    ProcessDead,
+    Retriable,
+    TarantoolError,
+)
 from framework.util.build import (
     has_debug_assertions,
     picodata_executable_path,
@@ -73,6 +81,7 @@ def test_raft_propose_dml_into_catalog(instance: Instance):
 def test_raft_propose_dml_into_views(instance: Instance):
     # The same for `_pico_view`. A deletion gets the key from the old row.
     skip_unless_debug_build(instance)
+    allow_view_ddl(instance)
     instance.sql("CREATE VIEW v AS SELECT 1 AS a")
     id = instance.eval("return box.space._pico_view.index._pico_view_name:get('v').id")
     index = instance.eval(
@@ -96,6 +105,7 @@ def test_raft_propose_dml_into_views(instance: Instance):
 
 def test_table_found_after_restart(cluster: Cluster):
     i1, i2 = cluster.deploy(instance_count=2)
+    allow_view_ddl(i1)
     i1.sql("CREATE TABLE t (id INT PRIMARY KEY) DISTRIBUTED BY (id)")
     i1.sql("ALTER TABLE t ADD COLUMN v INT")
     i1.sql("INSERT INTO t VALUES " + ", ".join(f"({x}, {x})" for x in range(8)))
@@ -125,6 +135,7 @@ def test_new_replica_finds_tables(cluster: Cluster):
 def test_cache_after_catchup_by_snapshot(cluster: Cluster):
     # i3 is a replica, so DDL doesn't wait for it while it's offline.
     i1, i2, i3 = cluster.deploy(instance_count=3, init_replication_factor=3)
+    allow_view_ddl(i1)
     i1.sql("CREATE TABLE a (id INT PRIMARY KEY) DISTRIBUTED GLOBALLY")
     i1.sql("CREATE VIEW view_a AS SELECT id FROM a")
     i3.raft_wait_index(i1.call(".proc_get_index"))

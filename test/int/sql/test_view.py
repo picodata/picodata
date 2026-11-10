@@ -1,6 +1,10 @@
 import pytest
-from conftest import Cluster, Instance, Retriable, TarantoolError
+from conftest import Cluster, Instance, Retriable, TarantoolError, allow_view_ddl
 from framework.util.build import has_debug_assertions
+
+# CREATE VIEW and DROP VIEW are available only to system migrations so far:
+# the tests create views with `allow_view_ddl`. See test_view_gating.py for
+# the test of the restriction itself.
 
 
 def create_tables(instance: Instance):
@@ -21,6 +25,7 @@ def view_rows(instance: Instance):
 
 def test_create_and_query_view(cluster: Cluster):
     i1, i2 = cluster.deploy(instance_count=2)
+    allow_view_ddl(i1, i2)
     create_tables(i1)
 
     ddl = i1.sql("CREATE VIEW v AS SELECT a, b FROM t WHERE a > 1")
@@ -108,6 +113,7 @@ def test_create_and_query_view(cluster: Cluster):
 
 def test_view_column_names_and_bodies(cluster: Cluster):
     i1 = cluster.deploy(instance_count=1)[0]
+    allow_view_ddl(i1)
     create_tables(i1)
 
     # An explicit column list renames the columns of the query.
@@ -183,6 +189,7 @@ def test_view_column_names_and_bodies(cluster: Cluster):
 
 def test_view_names_and_existence_checks(cluster: Cluster):
     i1 = cluster.deploy(instance_count=1)[0]
+    allow_view_ddl(i1)
     create_tables(i1)
     i1.sql("CREATE VIEW v AS SELECT a FROM t")
 
@@ -246,6 +253,7 @@ def test_view_names_and_existence_checks(cluster: Cluster):
 
 def test_view_reaches_new_instance_with_snapshot(cluster: Cluster):
     i1 = cluster.deploy(instance_count=1)[0]
+    allow_view_ddl(i1)
     create_tables(i1)
     i1.sql("CREATE VIEW v AS SELECT a, b FROM t WHERE a > 1")
 
@@ -253,6 +261,7 @@ def test_view_reaches_new_instance_with_snapshot(cluster: Cluster):
     # snapshot.
     i1.raft_compact_log()
     i2 = cluster.add_instance(wait_online=True)
+    allow_view_ddl(i2)
     assert view_rows(i2) == view_rows(i1)
     assert i2.sql("SELECT * FROM v ORDER BY a") == [[2, "two"], [3, "three"]]
 
@@ -263,6 +272,7 @@ def test_view_reaches_new_instance_with_snapshot(cluster: Cluster):
 
 def test_view_follows_schema_changes(cluster: Cluster):
     i1, i2 = cluster.deploy(instance_count=2)
+    allow_view_ddl(i1, i2)
     create_tables(i1)
 
     # Run every query twice: the second run takes the plan from the cache,
@@ -324,6 +334,7 @@ def test_view_follows_schema_changes(cluster: Cluster):
 
 def test_cached_view_follows_views_it_references(cluster: Cluster):
     i1, i2 = cluster.deploy(instance_count=2)
+    allow_view_ddl(i1, i2)
     create_tables(i1)
 
     # Only a view changes here, the tables stay the same, so the plans cached
@@ -352,6 +363,7 @@ def test_cached_view_follows_views_it_references(cluster: Cluster):
 
 def test_view_privileges(cluster: Cluster):
     i1 = cluster.deploy(instance_count=1)[0]
+    allow_view_ddl(i1)
     create_tables(i1)
     i1.sql("CREATE USER alice WITH PASSWORD 'T0psecret' USING chap-sha1", sudo=True)
     i1.sql("CREATE USER bob WITH PASSWORD 'T0psecret' USING chap-sha1", sudo=True)
@@ -411,6 +423,7 @@ def test_view_privileges(cluster: Cluster):
 
 def test_view_in_pgproto(cluster: Cluster):
     i1 = cluster.deploy(instance_count=1)[0]
+    allow_view_ddl(i1)
     create_tables(i1)
     i1.sql("CREATE USER postgres WITH PASSWORD 'Passw0rd'", sudo=True)
     i1.sql("GRANT CREATE TABLE TO postgres", sudo=True)
@@ -500,6 +513,7 @@ def test_view_before_catalog_upgrade(cluster: Cluster):
 
 def test_view_before_catalog_upgrade_on_joined_instance(cluster: Cluster):
     i1 = cluster.deploy(instance_count=1)[0]
+    allow_view_ddl(i1)
     # An instance which joins a cluster before the catalog upgrade creates
     # `_pico_view` locally on bootstrap, while the cluster has no such table:
     # the instances upgraded in place would panic applying CREATE VIEW.

@@ -20,7 +20,7 @@ from pg8000.core import (  # type: ignore
 )
 from pg8000.dbapi import Connection
 import json
-from conftest import Postgres
+from conftest import Postgres, allow_view_ddl
 
 
 def check_query_metadata(conn: Connection, query: str, sharding_indexes):
@@ -244,6 +244,7 @@ def test_pico_stmt_invalidation_by_dropped_index(postgres: Postgres):
 
 
 def test_pico_stmt_invalidation_by_view(postgres: Postgres):
+    allow_view_ddl(postgres.instance)
     password = "Passw0rd"
     postgres.instance.sql(f"CREATE USER postgres WITH PASSWORD '{password}'")
     postgres.instance.sql("GRANT CREATE TABLE TO postgres", sudo=True)
@@ -279,6 +280,7 @@ def test_pico_stmt_invalidation_by_view(postgres: Postgres):
 
 
 def test_stmt_invalidation_by_view_without_option(postgres: Postgres):
+    allow_view_ddl(postgres.instance)
     password = "Passw0rd"
     postgres.instance.sql(f"CREATE USER postgres WITH PASSWORD '{password}'")
     postgres.instance.sql("GRANT CREATE TABLE TO postgres", sudo=True)
@@ -319,6 +321,7 @@ def test_stmt_invalidation_by_view_without_option(postgres: Postgres):
 # A client without `pico_stmt_invalidation`: a Bind of a statement with a
 # changed view prepares the statement again on the server.
 def connect_without_stmt_invalidation(postgres: Postgres) -> Connection:
+    allow_view_ddl(postgres.instance)
     password = "Passw0rd"
     postgres.instance.sql(f"CREATE USER postgres WITH PASSWORD '{password}'")
     postgres.instance.sql("GRANT CREATE TABLE TO postgres", sudo=True)

@@ -6,7 +6,7 @@ import subprocess
 import re
 import os
 import psycopg
-from conftest import CLI_TIMEOUT, Postgres
+from conftest import CLI_TIMEOUT, Postgres, allow_view_ddl
 from packaging.version import Version  # type: ignore
 
 
@@ -59,6 +59,8 @@ def test_tab_completion(postgres: Postgres):
 
 
 def test_completion_query_15_plus(postgres: Postgres):
+    allow_view_ddl(postgres.instance)
+
     def fmt_query(table: str) -> str:
         table = table.replace("_", r"\\_")
         return f"""
@@ -109,6 +111,7 @@ def test_completion_query_15_plus(postgres: Postgres):
 
 
 def test_completion_query_picodata(postgres: Postgres):
+    allow_view_ddl(postgres.instance)
     query = """
         select * from (
             select

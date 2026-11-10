@@ -8,3 +8,6 @@
 - Tab completion in psql does not work until the catalog upgrade creates
   `_pico_view`: the query that psql sends reads the table, and the missing
   table stops completion for all names.
+- The two statements are not available to users yet: only the system
+  catalog upgrade runs them. A user connection gets
+  `CREATE VIEW is not supported yet`.
