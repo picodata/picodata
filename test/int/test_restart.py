@@ -1,7 +1,7 @@
 import threading
 
 import pytest
-from conftest import Cluster, TarantoolError, log_crawler
+from conftest import Cluster, Retriable, TarantoolError, log_crawler
 
 
 def test_wait_vshard_storage(cluster: Cluster):
@@ -70,41 +70,103 @@ def test_wait_vshard_storage(cluster: Cluster):
     assert dml and dml["row_count"] == 1
 
 
-def test_no_wait_on_master_switchover(cluster: Cluster):
-    i1 = cluster.add_instance(replicaset_name="default_1", init_replication_factor=2)
-    i2 = cluster.add_instance(replicaset_name="default_1")
-    i3 = cluster.add_instance(replicaset_name="default_2")
+def test_sql_dispatch_uses_catalog_master_during_vshard_switchover(cluster: Cluster):
+    """
+    SQL dispatch takes the master from the catalog, so it does not wait for
+    the local vshard router to learn about a new master:
 
-    i3.sql("CREATE TABLE t0 (a INT PRIMARY KEY, b INT)")
-    i3.sql("INSERT INTO t0 VALUES(1, 1)")
+    1. Block vshard reconfiguration on the old master.
+    2. Switch the master of its replicaset in the catalog.
+    3. Send DML through the old master while its vshard config is stale.
+    4. Check that the DML is executed on the new master.
+    """
 
-    # i1 is the current master of default_1
-    assert i1.replicaset_master_name() == i1.name
+    old_master = cluster.add_instance(replicaset_name="default_1", init_replication_factor=2)
+    new_master = cluster.add_instance(replicaset_name="default_1")
+    router = cluster.add_instance(replicaset_name="default_2")
+
+    router.sql("CREATE TABLE t0 (a INT PRIMARY KEY, b INT)")
+    router.sql("INSERT INTO t0 VALUES(1, 1)")
+
+    assert old_master.replicaset_master_name() == old_master.name
     v_master = cluster.master_change_counter("default_1")
 
-    # i1 must not accept i2 as master
     vshard_block = "BLOCK_BEFORE_VSHARD_RECONFIGURATION"
-    i1.call("pico._inject_error", vshard_block, True)
-    lc_vshard = log_crawler(i1, f"ERROR INJECTION '{vshard_block}': BLOCKING")
+    old_master.call("pico._inject_error", vshard_block, True)
+    blocked = log_crawler(old_master, f"ERROR INJECTION '{vshard_block}': BLOCKING")
 
-    # switch master from i1 to i2
     index, _ = cluster.cas(
         "update",
         "_pico_replicaset",
         key=["default_1"],
-        ops=[("=", "target_master_name", i2.name)],
+        ops=[("=", "target_master_name", new_master.name)],
     )
     cluster.raft_wait_index(index)
-    i2.replicaset_master_name()  # wait for switchover to complete
+    assert new_master.replicaset_master_name() == new_master.name
     assert cluster.master_change_counter("default_1") == v_master + 1
+    blocked.wait_matched()
 
-    lc_vshard.wait_matched()
+    local_rows_before = new_master.eval("return box.space.t0:count()")
+    try:
+        # Several rows, so that some of them belong to default_1.
+        values = ", ".join(f"({a}, {a})" for a in range(2, 12))
+        result = old_master.sql(f"INSERT INTO t0 VALUES {values}", timeout=60)
+        assert result["row_count"] == 10
+    finally:
+        old_master.call("pico._inject_error", vshard_block, False)
 
-    # we should get an error instead of waiting
+    assert new_master.eval("return box.space.t0:count()") > local_rows_before
+    assert sorted(router.sql("SELECT a FROM t0")) == [[a] for a in range(1, 12)]
+
+
+def test_dml_fails_on_demoted_master_during_switchover(cluster: Cluster):
+    """
+    A DML that reaches the old master after the governor has demoted it, and
+    before the catalog names the new master, fails at once with an error that
+    asks to retry, instead of waiting for the old master to become writable:
+
+    1. Make the new master fail to synchronize, so that the switchover stops
+       right after the old master is demoted.
+    2. Switch the master in the catalog and wait for the old master to become
+       read-only.
+    3. Check that a DML that the router sends to the old master fails.
+    """
+
+    old_master = cluster.add_instance(replicaset_name="default_1", init_replication_factor=2)
+    new_master = cluster.add_instance(replicaset_name="default_1")
+    # default_2 lacks a second instance, so it gets no buckets: every row
+    # belongs to default_1.
+    router = cluster.add_instance(replicaset_name="default_2")
+    router.sql("CREATE TABLE t0 (a INT PRIMARY KEY, b INT)")
+
+    sync_error = "TIMEOUT_WHEN_SYNCHING_BEFORE_PROMOTION_TO_MASTER"
+    new_master.call("pico._inject_error", sync_error, True)
+    index, _ = cluster.cas(
+        "update",
+        "_pico_replicaset",
+        key=["default_1"],
+        ops=[("=", "target_master_name", new_master.name)],
+    )
+    cluster.raft_wait_index(index)
+
+    def demoted():
+        assert old_master.eval("return box.info.ro") is True
+
+    Retriable().call(demoted)
+    current_master = "return box.space._pico_replicaset:get('default_1').current_master_name"
+    assert router.eval(current_master) == old_master.name
+
     with pytest.raises(TarantoolError, match=r"DML was sent to the replica during master switchover"):
-        i1.sql("INSERT INTO t0 VALUES(2, 2)", timeout=60)
+        router.sql("INSERT INTO t0 VALUES (1, 1)", timeout=60)
 
-    i1.call("pico._inject_error", vshard_block, False)
+    new_master.call("pico._inject_error", sync_error, False)
+
+    def switched():
+        assert router.eval(current_master) == new_master.name
+
+    # The router sends the DML to the master of its own catalog.
+    Retriable().call(switched)
+    assert router.sql("INSERT INTO t0 VALUES (1, 1)")["row_count"] == 1
 
 
 def test_wait_vshard_router(cluster: Cluster):

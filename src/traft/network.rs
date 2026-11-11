@@ -4,6 +4,7 @@ use crate::instance::InstanceName;
 use crate::mailbox::Mailbox;
 use crate::reachability::InstanceReachabilityManagerRef;
 use crate::rpc;
+use crate::schema::ADMIN_ID;
 use crate::storage::{Catalog, Instances, PeerAddresses};
 use crate::tlog;
 use crate::tlog_ratelimited;
@@ -24,6 +25,7 @@ use ::tarantool::fiber::r#async::watch;
 use ::tarantool::network::AsClient as _;
 use ::tarantool::network::ClientError;
 use ::tarantool::network::ReconnClient;
+use ::tarantool::session::with_su;
 use ::tarantool::tuple::{ToTupleBuffer, Tuple, TupleBuffer};
 use ::tarantool::util::IntoClones;
 use futures::future::poll_fn;
@@ -49,6 +51,16 @@ pub struct WorkerOptions {
     pub connect_timeout: Duration,
     pub max_concurrent_futs: usize,
     pub tls_connector: Option<tls::TlsConnector>,
+    /// If `true`, a request that times out drops the connection: a Raft
+    /// message is answered at once, so a timeout means the peer is
+    /// unreachable.
+    ///
+    /// If `false`, a timeout drops the connection only if nothing has come
+    /// over it since the request was queued. A request may time out just
+    /// because it is slow, e.g. an SQL query, while the connection serves
+    /// other requests. A connection silent for a whole request timeout is
+    /// still dropped, so a peer that vanished without closing it is noticed.
+    pub reconnect_on_any_timeout: bool,
 }
 
 impl Default for WorkerOptions {
@@ -58,6 +70,7 @@ impl Default for WorkerOptions {
             connect_timeout: DEFAULT_CONNECT_TIMEOUT,
             max_concurrent_futs: DEFAULT_CUNCURRENT_FUTURES,
             tls_connector: None,
+            reconnect_on_any_timeout: true,
         }
     }
 }
@@ -150,7 +163,7 @@ impl PoolWorker {
     pub fn run(
         raft_id: RaftId,
         instance_name: impl Into<Option<InstanceName>>,
-        storage: PeerAddresses,
+        full_address: traft::Address,
         options: WorkerOptions,
         instance_reachability: Option<InstanceReachabilityManagerRef>,
     ) -> Result<PoolWorker> {
@@ -158,10 +171,6 @@ impl PoolWorker {
         let (stop_sender, stop_receiver) = oneshot::channel();
         let (inbox_ready_sender, inbox_ready_receiver) = watch::channel(());
         let instance_name = instance_name.into();
-        let full_address = storage.try_get(
-            raft_id,
-            &traft::ConnectionType::System(traft::SystemConnectionType::Iproto),
-        )?;
         let (address, port) = full_address
             .rsplit_once(':')
             .ok_or_else(|| Error::AddressParseFailure(full_address.clone()))?;
@@ -225,6 +234,10 @@ impl PoolWorker {
 
         let mut client_ver: usize = 0;
         let mut futures = VecDeque::new();
+        let reconnect_on_any_timeout = options.reconnect_on_any_timeout;
+        // When a response last came over the connection, of any version.
+        // See `WorkerOptions::reconnect_on_any_timeout`.
+        let mut last_response_at = fiber::clock();
         loop {
             let requests = inbox.try_receive_n(options.max_concurrent_futs - futures.len());
             // If there are no new requests and no requests are being sent - wait.
@@ -241,6 +254,7 @@ impl PoolWorker {
                 let client = client.clone();
                 futures.push_back((
                     client_ver,
+                    fiber::clock(),
                     request.on_result,
                     Box::pin(async move {
                         client
@@ -258,21 +272,29 @@ impl PoolWorker {
                 let mut has_ready: bool = false;
                 let mut cursor = 0;
                 while cursor < futures.len() {
-                    let poll_result = Future::poll(futures[cursor].2.as_mut(), cx);
+                    let poll_result = Future::poll(futures[cursor].3.as_mut(), cx);
                     if let Poll::Ready(result) = poll_result {
-                        let (client_ver, on_result, _) = futures.remove(cursor).unwrap();
+                        let (client_ver, queued_at, on_result, _) =
+                            futures.remove(cursor).unwrap();
 
                         let is_connected;
                         match result {
+                            // A response came over the connection.
                             Ok(_)
                             | Err(TOError::Failed(ClientError::ErrorResponse(_)))
-                            | Err(TOError::Failed(ClientError::RequestEncode(_)))
                             | Err(TOError::Failed(ClientError::ResponseDecode(_))) => {
                                 is_connected = true;
+                                last_response_at = fiber::clock();
                             }
-                            Err(TOError::Failed(ClientError::ConnectionClosed(_)))
-                            | Err(TOError::Expired) => {
+                            Err(TOError::Failed(ClientError::RequestEncode(_))) => {
+                                is_connected = true;
+                            }
+                            Err(TOError::Failed(ClientError::ConnectionClosed(_))) => {
                                 is_connected = false;
+                            }
+                            Err(TOError::Expired) => {
+                                is_connected =
+                                    !reconnect_on_any_timeout && last_response_at >= queued_at;
                             }
                         }
 
@@ -410,6 +432,28 @@ impl PoolWorker {
             // The error is already passed to the callback
             return;
         };
+        self.send_request(request);
+    }
+
+    /// Same as [`Self::rpc_raw`], but passes the whole IPROTO return tuple to
+    /// `cb`, however many values the procedure returned.
+    pub fn rpc_raw_response<Args>(
+        &self,
+        proc: &'static str,
+        args: &Args,
+        timeout: Duration,
+        cb: impl FnOnce(Result<Tuple>) + 'static,
+    ) where
+        Args: ToTupleBuffer + ?Sized,
+    {
+        let Some(request) = prepare_raw_response_request(proc, args, timeout, cb) else {
+            // The error is already passed to the callback
+            return;
+        };
+        self.send_request(request);
+    }
+
+    fn send_request(&self, request: Request) {
         self.inbox.send(request);
         if self.inbox_ready.send(()).is_err() {
             tlog!(
@@ -460,6 +504,27 @@ where
     let deadline = fiber::clock().saturating_add(timeout);
     let request = Request::with_callback(proc, args, move |res| cb(convert_result(res)), deadline);
     Some(request)
+}
+
+fn prepare_raw_response_request<Args>(
+    proc: &'static str,
+    args: &Args,
+    timeout: Duration,
+    cb: impl FnOnce(Result<Tuple>) + 'static,
+) -> Option<Request>
+where
+    Args: ToTupleBuffer + ?Sized,
+{
+    let args = unwrap_ok_or!(args.to_tuple_buffer(),
+        Err(e) => {
+            // Send the encoding error into the callback so that it's received
+            // where the response is expected
+            cb(Err(e.into()));
+            return None;
+        }
+    );
+    let deadline = fiber::clock().saturating_add(timeout);
+    Some(Request::with_callback(proc, args, cb, deadline))
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -529,21 +594,21 @@ impl ConnectionPool {
             }
         }
 
-        let mut instance_name: Option<InstanceName> = None;
-        if let Ok(tuple) = self.instances.get_raw(&raft_id) {
-            instance_name = tuple.field(Instance::FIELD_INSTANCE_NAME)?;
-        }
-        // Check if address of this peer is known.
-        // No need to store the result,
-        // because it will be updated in the loop
-        let _ = self.peer_addresses.try_get(
-            raft_id,
-            &traft::ConnectionType::System(traft::SystemConnectionType::Iproto),
-        )?;
+        let (instance_name, address) = read_catalog_as_admin(|| {
+            let mut instance_name: Option<InstanceName> = None;
+            if let Ok(tuple) = self.instances.get_raw(&raft_id) {
+                instance_name = tuple.field(Instance::FIELD_INSTANCE_NAME)?;
+            }
+            let address = self.peer_addresses.try_get(
+                raft_id,
+                &traft::ConnectionType::System(traft::SystemConnectionType::Iproto),
+            )?;
+            Ok((instance_name, address))
+        })?;
         let worker = PoolWorker::run(
             raft_id,
             instance_name.clone(),
-            self.peer_addresses.clone(),
+            address,
             self.worker_options.clone(),
             self.instance_reachability.clone(),
         )?;
@@ -584,11 +649,12 @@ impl ConnectionPool {
         }
 
         let instance_name = InstanceName::from(instance_name);
-        let tuple = self.instances.get_raw(&instance_name)?;
-        let Some(raft_id) = tuple.field(Instance::FIELD_RAFT_ID)? else {
-            #[rustfmt::skip]
-            return Err(Error::other("storage corrupted: couldn't decode instance's raft id"));
-        };
+        let raft_id = read_catalog_as_admin(|| {
+            let tuple = self.instances.get_raw(&instance_name)?;
+            tuple.field(Instance::FIELD_RAFT_ID)?.ok_or_else(|| {
+                Error::other("storage corrupted: couldn't decode instance's raft id")
+            })
+        })?;
         self.get_or_create_by_raft_id(raft_id)
     }
 
@@ -689,6 +755,60 @@ impl ConnectionPool {
         });
         f
     }
+
+    /// Call a stored procedure and return its whole IPROTO return tuple.
+    ///
+    /// Unlike [`Self::call_raw`], the procedure may return any number of
+    /// values, and none of them is decoded. SQL dispatch uses it for
+    /// `.proc_sql_execute`, which returns two values: `(pcall_ok, payload)`.
+    pub fn call_raw_response<Args>(
+        &self,
+        id: &impl IdOfInstance,
+        proc: &'static str,
+        args: &Args,
+        timeout: Duration,
+    ) -> impl Future<Output = Result<Tuple>>
+    where
+        Args: ToTupleBuffer + ?Sized,
+    {
+        let (tx, mut rx) = oneshot::channel();
+
+        let on_response = move |res| {
+            if tx.send(res).is_err() {
+                tlog!(
+                    Debug,
+                    "rpc response ignored because caller dropped the future"
+                )
+            }
+        };
+
+        if let Some(test_override) = &self.test_override {
+            handle_test_override_raw_response(test_override, id, proc, args, timeout, on_response);
+        } else {
+            match id.get_or_create_in(self) {
+                Ok(worker) => worker.rpc_raw_response(proc, args, timeout, on_response),
+                Err(e) => on_response(Err(e)),
+            }
+        }
+
+        poll_fn(move |cx| {
+            let rx = Pin::new(&mut rx);
+            Future::poll(rx, cx).map(|r| r.unwrap_or_else(|_| Err(Error::other("disconnected"))))
+        })
+    }
+}
+
+/// Reads the system tables needed to connect to a peer as admin.
+///
+/// Connecting to a peer is internal, but the caller may be any user, e.g. the
+/// user of an SQL query. Their privileges on the system tables must not decide
+/// whether the connection is created.
+///
+/// The switch to admin is local to the current fiber, so the other fibers of
+/// the session keep their user. `f` must not panic: unwinding out of
+/// [`with_su`] aborts the process.
+fn read_catalog_as_admin<T>(f: impl FnOnce() -> Result<T>) -> Result<T> {
+    with_su(ADMIN_ID, f)?
 }
 
 impl Drop for ConnectionPool {
@@ -720,6 +840,25 @@ fn handle_test_override<Args, Response>(
 {
     let id = id.clone().into_raft_id_or_name();
     let Some(request) = prepare_request(proc, args, timeout, cb) else {
+        // The error is already passed to the callback
+        return;
+    };
+    test_override.send((id, request));
+}
+
+#[cold]
+fn handle_test_override_raw_response<Args>(
+    test_override: &OverrideChannel,
+    id: &impl IdOfInstance,
+    proc: &'static str,
+    args: &Args,
+    timeout: Duration,
+    cb: impl FnOnce(Result<Tuple>) + 'static,
+) where
+    Args: ToTupleBuffer + ?Sized,
+{
+    let id = id.clone().into_raft_id_or_name();
+    let Some(request) = prepare_raw_response_request(proc, args, timeout, cb) else {
         // The error is already passed to the callback
         return;
     };
@@ -815,7 +954,12 @@ mod tests {
                 return a + b
             end
 
+            function test_stored_proc_raw_response(a, b)
+                return true, a + b
+            end
+
             box.schema.func.create('test_stored_proc')
+            box.schema.func.create('test_stored_proc_raw_response')
             "#,
         )
         .unwrap();
@@ -854,6 +998,28 @@ mod tests {
         );
         let result: u32 = fiber::block_on(f).unwrap();
         assert_eq!(result, 3u32);
+
+        // `call_raw` rejects a response of more than one value.
+        let f = pool.call_raw::<_, u32>(
+            &instance.raft_id,
+            "test_stored_proc_raw_response",
+            &(1u32, 2u32),
+            Duration::MAX,
+        );
+        let err = fiber::block_on(f).unwrap_err().to_string();
+        assert!(
+            err.contains("expected a msgpack array of length 1"),
+            "{err}"
+        );
+
+        let f = pool.call_raw_response(
+            &instance.raft_id,
+            "test_stored_proc_raw_response",
+            &(1u32, 2u32),
+            Duration::MAX,
+        );
+        let response = fiber::block_on(f).unwrap();
+        assert_eq!(response.decode::<(bool, u32)>().unwrap(), (true, 3));
     }
 
     /// A peer that closed the connection, e.g. by restarting, gets the next
@@ -945,6 +1111,79 @@ mod tests {
         fiber::sleep(Duration::from_millis(100));
 
         assert_eq!(call().unwrap(), 3);
+    }
+
+    /// With `reconnect_on_any_timeout: false`, a request that times out while
+    /// the connection answers other requests keeps the connection. One that
+    /// times out on a silent connection drops it, as by default.
+    #[::tarantool::test]
+    fn slow_request_timeout_keeps_live_connection() {
+        let l = tarantool::lua_state();
+        l.exec(
+            r#"
+            function test_session_id(sleep_seconds)
+                if sleep_seconds > 0 then
+                    require('fiber').sleep(sleep_seconds)
+                end
+                return box.session.id()
+            end
+            box.schema.func.create('test_session_id', {if_not_exists = true})
+            "#,
+        )
+        .unwrap();
+
+        let node = traft::node::Node::for_tests();
+        let pool = ConnectionPool::new(
+            node.storage.clone(),
+            WorkerOptions {
+                reconnect_on_any_timeout: false,
+                ..Default::default()
+            },
+        );
+        let listen = test_util::listen_address();
+
+        let instance = traft::Instance {
+            raft_id: 1337,
+            name: "default_1_1".into(),
+            ..traft::Instance::default()
+        };
+        node.storage.instances.put(&instance).unwrap();
+        node.storage
+            .peer_addresses
+            .put(
+                instance.raft_id,
+                &listen,
+                &traft::ConnectionType::System(traft::SystemConnectionType::Iproto),
+            )
+            .unwrap();
+
+        let session_id = |sleep_seconds: f64, timeout: Duration| {
+            pool.call_raw::<_, u64>(
+                &instance.raft_id,
+                "test_session_id",
+                &(sleep_seconds,),
+                timeout,
+            )
+        };
+        let first = fiber::block_on(session_id(0.0, Duration::from_secs(5))).unwrap();
+
+        // A slow request times out while the connection answers another one.
+        let slow = session_id(1.0, Duration::from_millis(300));
+        let fast = session_id(0.0, Duration::from_secs(5));
+        let (slow, fast) = fiber::block_on(futures::future::join(slow, fast));
+        assert!(slow.is_err());
+        assert_eq!(fast.unwrap(), first);
+        assert_eq!(
+            fiber::block_on(session_id(0.0, Duration::from_secs(5))).unwrap(),
+            first
+        );
+
+        // A request that times out on a silent connection drops it.
+        fiber::sleep(Duration::from_millis(10));
+        let slow = fiber::block_on(session_id(1.0, Duration::from_millis(300)));
+        assert!(slow.is_err());
+        let next = fiber::block_on(session_id(0.0, Duration::from_secs(5))).unwrap();
+        assert_ne!(next, first);
     }
 
     #[::tarantool::test(skip_if(

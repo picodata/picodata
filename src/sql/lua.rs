@@ -1,17 +1,13 @@
 use crate::vshard::VshardErrorCode;
 use ::tarantool::error::{BoxError, Error as TntError, TarantoolError, TarantoolErrorCode};
 use ::tarantool::ffi::json::{luaT_pushjson, MP_JSON};
-use ::tarantool::ffi::sql::{ibuf_reinit, Ibuf, Port, PortC};
+use ::tarantool::ffi::sql::{Port, PortC};
 use ::tarantool::tlua;
 use ::tarantool::tlua::ffi as lua;
 use ::tarantool::tlua::ffi::lua_State;
-use ::tarantool::tlua::{
-    AsLua, CDataOnStack, LuaError, LuaFunction, LuaRead, LuaState, LuaTable, LuaThread, PushGuard,
-    PushInto, StringInLua, Void,
-};
+use ::tarantool::tlua::{AsLua, LuaError, LuaFunction, LuaRead, LuaTable, LuaThread, PushGuard};
 use rmp::decode::{read_array_len, read_int, read_marker, RmpRead};
 use rmp::Marker;
-use sql::ir::options::ReadPreference;
 use sql_protocol::iterators::ExplainIter;
 use std::cell::{Cell, RefCell};
 use std::fmt::Write;
@@ -19,7 +15,6 @@ use std::io::Cursor;
 use std::ops::Deref;
 use std::os::raw::{c_char, c_int};
 use std::ptr::NonNull;
-use std::rc::Rc;
 use std::time::Duration;
 use tarantool::error::IntoBoxError;
 use tarantool::fiber;
@@ -518,57 +513,8 @@ unsafe fn push_metadata_to_lua(l: *mut lua_State, metadata_mp: &[u8]) -> Result<
     Ok(())
 }
 
-pub(crate) type IbufTable<'lua> = LuaTable<PushGuard<SqlFunction<'lua>>>;
 /// A pinned Lua function pushed from the registry, see [`sql_lua_function`].
 pub(crate) type SqlFunction<'lua> = LuaFunction<PushGuard<&'lua LuaThread>>;
-
-pub(crate) struct LuaInputBuffer<'lua> {
-    // Input buffer pointer.
-    ibuf_ptr: *mut Ibuf,
-    // Reference to lua table, where ibuf was created (destruction guard).
-    _guard: Rc<IbufTable<'lua>>,
-}
-
-impl LuaInputBuffer<'_> {
-    pub(crate) fn data(&self) -> Result<&[u8]> {
-        let ibuf: &Ibuf = unsafe {
-            NonNull::new(self.ibuf_ptr)
-                .ok_or_else(|| {
-                    TarantoolError::new(TarantoolErrorCode::IllegalParams, "Ibuf pointer is null")
-                })?
-                .as_ref()
-        };
-        let data = unsafe {
-            std::slice::from_raw_parts(ibuf.rpos, ibuf.wpos.offset_from(ibuf.rpos) as usize)
-        };
-        Ok(data)
-    }
-}
-
-impl Drop for LuaInputBuffer<'_> {
-    fn drop(&mut self) {
-        unsafe {
-            ibuf_reinit(self.ibuf_ptr);
-        }
-    }
-}
-
-pub(crate) fn lua_decode_rs_ibufs<'lua>(
-    table: &Rc<IbufTable<'lua>>,
-    len: usize,
-) -> Result<Vec<(String, LuaInputBuffer<'lua>)>> {
-    let mut ibufs = Vec::with_capacity(len);
-    let iter = table.iter::<StringInLua<_>, CDataOnStack<_>>();
-    for item in iter {
-        let (rs, mut ibuf_raw) = item.map_err(|e| TntError::other(format!("{e}")))?;
-        let ibuf = LuaInputBuffer {
-            ibuf_ptr: ibuf_raw.data_mut().as_mut_ptr() as *mut Ibuf,
-            _guard: Rc::clone(table),
-        };
-        ibufs.push(((*rs).to_string(), ibuf));
-    }
-    Ok(ibufs)
-}
 
 /// The pool never keeps more free Lua threads than this, even when
 /// `sql_runtime_concurrency_max` is set huge to lift the limit.
@@ -665,70 +611,35 @@ pub(crate) fn sql_lua_pool_stats() -> SqlLuaPoolStats {
     })
 }
 
-pub(crate) fn lua_single_plan_dispatch<'lua, T>(
-    lua: &'lua LuaThread,
-    args: T,
-    replicasets: &[String],
-    timeout: Duration,
-    tier: &str,
-    read_preference: ReadPreference,
-    do_two_step: bool,
-) -> Result<Rc<IbufTable<'lua>>>
-where
-    T: PushInto<LuaState>,
-    T::Err: std::fmt::Debug,
-    Void: From<<T as PushInto<*mut lua_State>>::Err>,
-{
-    let func = sql_lua_function(lua, SqlLuaFn::SinglePlanDispatch)?;
-
-    let call_res = func.into_call_with_args::<LuaTable<_>, _>((
-        args,
-        replicasets,
-        timeout.as_secs_f64(),
-        tier,
-        read_preference.as_str(),
-        do_two_step,
-    ));
-    match call_res {
-        Ok(v) => Ok(Rc::new(v)),
-        Err(e) => Err(TarantoolError::new(
+/// UUIDs of all replicasets in the vshard route map of `tier`.
+pub(crate) fn replicasets_from_tier(lua: &LuaThread, tier: &str) -> Result<Vec<String>> {
+    let func = sql_lua_function(lua, SqlLuaFn::ReplicasetsFromTier)?;
+    func.into_call_with_args((tier,)).map_err(|e| {
+        TarantoolError::new(
             TarantoolErrorCode::ProcLua,
             format!("{}", LuaError::from(e)),
         )
-        .into()),
-    }
+        .into()
+    })
 }
 
-pub(crate) fn lua_custom_plan_dispatch<'lua, T>(
-    lua: &'lua LuaThread,
-    args: T,
-    timeout: Duration,
+/// Names of the connected and healthy replicas of the replicaset in the
+/// vshard priority order, master included. Empty if vshard does not know the
+/// replicaset.
+pub(crate) fn replicaset_read_candidates(
+    lua: &LuaThread,
+    replicaset_uuid: &str,
     tier: &str,
-    read_preference: ReadPreference,
-    do_two_step: bool,
-) -> Result<Rc<IbufTable<'lua>>>
-where
-    T: PushInto<LuaState>,
-    T::Err: std::fmt::Debug,
-    Void: From<<T as PushInto<*mut lua_State>>::Err>,
-{
-    let func = sql_lua_function(lua, SqlLuaFn::CustomPlanDispatch)?;
-
-    let call_res = func.into_call_with_args::<IbufTable, _>((
-        args,
-        timeout.as_secs_f64(),
-        tier,
-        read_preference.as_str(),
-        do_two_step,
-    ));
-    match call_res {
-        Ok(v) => Ok(Rc::new(v)),
-        Err(e) => Err(TarantoolError::new(
-            TarantoolErrorCode::ProcLua,
-            format!("{}", LuaError::from(e)),
-        )
-        .into()),
-    }
+) -> Result<Vec<String>> {
+    let func = sql_lua_function(lua, SqlLuaFn::ReplicasetReadCandidates)?;
+    func.into_call_with_args((replicaset_uuid, tier))
+        .map_err(|e| {
+            TarantoolError::new(
+                TarantoolErrorCode::ProcLua,
+                format!("{}", LuaError::from(e)),
+            )
+            .into()
+        })
 }
 
 pub(crate) fn bucket_into_rs(
@@ -889,8 +800,8 @@ impl VshardError {
 ::tarantool::define_enum_with_introspection! {
     /// Lua functions that SQL calls, pinned in the Lua registry on the first call.
     enum SqlLuaFn {
-        SinglePlanDispatch,
-        CustomPlanDispatch,
+        ReplicasetsFromTier,
+        ReplicasetReadCandidates,
         BucketIntoRs,
         SchedRefEnd,
         RefAdd,
@@ -903,8 +814,8 @@ impl SqlLuaFn {
     /// The name in `pico.dispatch`, or in `pico.dispatch.lref` for the storage references.
     fn name(self) -> &'static str {
         match self {
-            Self::SinglePlanDispatch => "single_plan_dispatch",
-            Self::CustomPlanDispatch => "custom_plan_dispatch",
+            Self::ReplicasetsFromTier => "replicasets_from_tier",
+            Self::ReplicasetReadCandidates => "replicaset_read_candidates",
             Self::BucketIntoRs => "bucket_into_rs",
             Self::SchedRefEnd => "sched_ref_end",
             Self::RefAdd => "add",
@@ -1254,19 +1165,30 @@ mod tarantool_tests {
         sched_ref_end = function(count)
             rawset(_G, 'sched_ref_ended', (rawget(_G, 'sched_ref_ended') or 0) + count)
         end,
+        replicasets_from_tier = function(tier) return {'rs-' .. tier} end,
+        replicaset_read_candidates = function(uuid, tier)
+            if uuid == 'missing' then return {} end
+            return {'i1', 'i2'}
+        end,
         lref = {use = function() return true end},
     }})";
+
+    fn replicasets(tier: &str) -> Result<Vec<String>> {
+        replicasets_from_tier(&sql_lua_state(), tier)
+    }
 
     #[tarantool::test]
     fn sql_lua_function_is_called_by_pin() {
         crate::tarantool::exec(PICO_STUB).unwrap();
         crate::tarantool::exec("rawset(_G, 'sched_ref_ended', 0)").unwrap();
         sched_ref_end(1).unwrap();
+        assert_eq!(replicasets("t").unwrap(), ["rs-t"]);
         reference_use(1, "sid").unwrap();
 
         // Pinned functions no longer need `pico.dispatch`.
         crate::tarantool::exec("rawset(_G, 'pico', nil)").unwrap();
         sched_ref_end(2).unwrap();
+        assert_eq!(replicasets("t").unwrap(), ["rs-t"]);
         reference_use(1, "sid").unwrap();
         // The pinned function ran both times and got the count.
         let ended: u32 = crate::tarantool::eval("return sched_ref_ended").unwrap();
@@ -1282,14 +1204,27 @@ mod tarantool_tests {
         crate::tarantool::exec("rawset(_G, 'pico', nil)").unwrap();
         let err = sched_ref_end(1).unwrap_err().to_string();
         assert!(err.contains("no module pico"), "{err}");
+        let err = replicasets("t").unwrap_err().to_string();
+        assert!(err.contains("no module pico"), "{err}");
 
         crate::tarantool::exec(PICO_STUB).unwrap();
         let err = reference_del(1, "sid").unwrap_err().to_string();
         assert!(err.contains("no function 'del'"), "{err}");
         sched_ref_end(1).unwrap();
+        assert_eq!(replicasets("t").unwrap(), ["rs-t"]);
 
         // Failed lookups left the stack clean too.
         let stats = sql_lua_pool_stats();
         assert_eq!((stats.idle, stats.created), (1, 1));
+    }
+
+    #[tarantool::test]
+    fn sql_lua_read_candidates() {
+        crate::tarantool::exec(PICO_STUB).unwrap();
+        let lua = sql_lua_state();
+        let names = replicaset_read_candidates(&lua, "rs", "t").unwrap();
+        assert_eq!(names, ["i1", "i2"]);
+        let names = replicaset_read_candidates(&lua, "missing", "t").unwrap();
+        assert!(names.is_empty());
     }
 }

@@ -291,7 +291,11 @@ fn init_sbroad() {
     )
     .unwrap();
 
-    lua.exec(r#" require('sbroad.dispatch').init() "#).unwrap();
+    lua.exec_with(
+        "require('sbroad.dispatch').init(...)",
+        tlua::Function::new(sql::dispatch::router_ref_session),
+    )
+    .unwrap();
     init_sbroad_builtins_lua();
     init_sbroad_builtins_rust();
 }

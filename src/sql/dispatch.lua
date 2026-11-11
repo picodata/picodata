@@ -1,371 +1,24 @@
--- Intermediate layer of communication between Sbroad and vshard.
--- Function, described in this file are called from `vshard` Sbroad module.
+-- Thin wrappers over the vshard router internals that Rust cannot reach yet.
+-- SQL dispatch itself lives in `src/sql/dispatch.rs`. These wrappers go away
+-- once the new sharding subsystem replaces vshard routing.
 
-local lerror = require('vshard.error')
-local vrs = require('vshard.replicaset')
-local table = require('table')
 local fiber = require('fiber')
-local buffer = require('buffer')
-local ref_id = 0
-local session_id = require('uuid').str()
-local SQL_MIN_TIMEOUT = 10
+local vconsts = require('vshard.consts')
 
 local dispatch = {}
-
-local function ref_new()
-    ref_id = ref_id + 1
-    return ref_id
-end
-
-local function session_current()
-    return session_id
-end
-
--- Helper function to convert table in form of
--- key-value table to array table.
---
--- Functions from this module are called from rust,
--- rust structs are transformed into lua key-value
--- tables, while our stored procedure expects arguments
--- as msgpack array.
--- FIXME: this should be removed, we should pass tuple
--- from rust without using lua tables at all.
---
-local function prepare_args(args, rid, sid, timeout, need_ref)
-    local call_args = {}
-    table.insert(call_args, timeout)
-    table.insert(call_args, rid)
-    table.insert(call_args, sid)
-    table.insert(call_args, need_ref)
-    table.insert(call_args, args) -- as is
-
-    return call_args
-end
-
---
--- Wait until the connection is established. This is necessary at least for
--- async requests because they fail immediately if the connection is not done.
--- Returns the remaining timeout because is expected to be used to connect to
--- many instances in a loop, where such return saves one clock get in the caller
--- code and is just cleaner code.
---
-local function netbox_wait_connected(conn, timeout)
-    -- Fast path. Usually everything is connected.
-    if conn:is_connected() then
-        return timeout
-    end
-    local deadline = fiber.clock() + timeout
-    -- Loop against spurious wakeups.
-    repeat
-        -- Netbox uses fiber_cond inside, which throws an irrelevant usage error
-        -- at negative timeout. Need to check the case manually.
-        if timeout < 0 then
-            return nil, lerror.timeout()
-        end
-        local ok, res = pcall(conn.wait_connected, conn, timeout)
-        if not ok then
-            return nil, lerror.make(res)
-        end
-        if not res then
-            return nil, lerror.timeout()
-        end
-        timeout = deadline - fiber.clock()
-    until conn:is_connected()
-    return timeout
-end
 
 local function get_router_for_tier(tier_name)
     return _G.pico.get_router_for_tier(tier_name)
 end
 
-local function get_replicasets_from_tier(tier_name)
+-- Returns the UUIDs of all replicasets in the vshard route map of the tier.
+dispatch.replicasets_from_tier = function(tier_name)
     local router = get_router_for_tier(tier_name)
-    local replicasets = router:routeall()
-    return replicasets
-end
-
-local function future_wait(cond, timeout)
-    local f = function(cond, timeout)
-        if timeout and timeout <= 0 then
-            error(lerror.make("dql timeout exceeded"))
-        end
-        local res, err = cond:wait_result(timeout)
-        if err then
-            error(lerror.make(err))
-        end
-        return res
+    local uuids = {}
+    for uuid, _ in pairs(router:routeall()) do
+        table.insert(uuids, uuid)
     end
-    local ok, res = pcall(f, cond, timeout)
-    if ok then
-        return res
-    end
-    return nil, res
-end
-
---
--- Helper function to execute SQL request on multiple storages,
--- without buckets being moved between the storages by vhard
--- rebalancer. This function is a modified version of `map_callrw`
--- from vshard router api (see its doc for more details).
---
--- To ensure data does not move between storages during execution,
--- there are two stages: ref and map.
--- 1. Ref stage creates a reference with deadline on each specified
--- replicaset's master. While this reference is alive the master
--- will not receive, nor send data.
--- 2. Map stage - after references were created on each master, request to execute
--- the given function is sent to each master. After function was executed the
--- reference is deleted. If the reference expires, the error will be returned
--- to router.
---
--- NOTE: this function does not work correctly as it does not account for
--- for outdated bucket to replicaset mapping. This will be fixed as soon as
--- https://github.com/tarantool/vshard/pull/442 is merged.
---
--- @param uuid_to_args Mapping between replicaset uuid and function arguments
--- for that replicaset.
--- @param func Name of the function to call.
--- @param opts Table which may have the following options:
---  1. timeout - timeout for the whole function execution.
---  all buckets. If this is true, the error will be returned if router's bucket
---  count != bucket count covered by ref stage. It may mean that router has
---  outdated configuration (some buckets were added/deleted on storages that router
---  does not know about). This option should be used only if you intend to execute
---  the function on all replicasets and want to ensure that all buckets were covered.
---  @param tier Name of the vshard tier to use.
---
--- @return mapping between replicaset uuid and ibuf containing result
---
-local function two_step_dispatch(uuid_to_args, opts, tier)
-    local router = get_router_for_tier(tier)
-    local replicasets = router:routeall()
-    local timeout
-    local res_map = {}
-    for uuid, _ in pairs(uuid_to_args) do
-        res_map[uuid] = buffer.ibuf()
-    end
-    if opts then
-        timeout = opts.timeout or SQL_MIN_TIMEOUT
-    else
-        timeout = SQL_MIN_TIMEOUT
-    end
-
-    local err, err_uuid, res
-    local futures = {}
-    local opts_ref = { is_async = true }
-    local opts_map = { is_async = true, skip_header = true }
-    local rs_count = 0
-    local rid = ref_new()
-    local sid = session_current()
-    local deadline = fiber.clock() + timeout
-    -- Nil checks are done explicitly here (== nil instead of 'not'), because
-    -- netbox requests return box.NULL instead of nils.
-
-    -- Wait for all masters to connect.
-    vrs.wait_masters_connect(replicasets, timeout)
-    timeout = deadline - fiber.clock()
-
-
-    --
-    -- Ref stage: send.
-    --
-    for uuid, _ in pairs(uuid_to_args) do
-        local rs = replicasets[uuid]
-        res, err = rs:callrw('pico.dispatch.lref.add',
-            { rid, sid, timeout }, opts_ref)
-        if res == nil then
-            err_uuid = uuid
-            goto fail
-        end
-        futures[uuid] = res
-        rs_count = rs_count + 1
-    end
-    --
-    -- Ref stage: collect.
-    --
-    for uuid, future in pairs(futures) do
-        res, err = future_wait(future, timeout)
-        -- Handle netbox error first.
-        if res == nil then
-            err_uuid = uuid
-            goto fail
-        end
-        -- Ref returns nil,err or bucket count.
-        res, err = res[1], res[2]
-        if res == nil then
-            err_uuid = uuid
-            goto fail
-        end
-        timeout = deadline - fiber.clock()
-    end
-
-    -- Map stage: send.
-    --
-    for uuid, rs_args in pairs(uuid_to_args) do
-        local rs = replicasets[uuid]
-        opts_map['buffer'] = res_map[uuid]
-        res, err = rs:callrw(
-            '.proc_sql_execute',
-            prepare_args(rs_args, rid, sid, timeout, false),
-            opts_map
-        )
-        if res == nil then
-            err_uuid = uuid
-            goto fail
-        end
-        futures[uuid] = res
-    end
-    --
-    -- Map stage: collect.
-    --
-    for uuid, f in pairs(futures) do
-        res, err = future_wait(f, timeout)
-        if res == nil then
-            err_uuid = uuid
-            goto fail
-        end
-        if err ~= nil then
-            err_uuid = uuid
-            goto fail
-        end
-        timeout = deadline - fiber.clock()
-    end
-    do return res_map end
-
-    ::fail::
-    for uuid, f in pairs(futures) do
-        f:discard()
-        -- Best effort to remove the created refs before exiting. Can help if
-        -- the timeout was big and the error happened early.
-        f = replicasets[uuid]:callrw('pico.dispatch.lref.del',
-            { rid, sid }, opts_ref)
-        if f ~= nil then
-            -- Don't care waiting for a result - no time for this. But it won't
-            -- affect the request sending if the connection is still alive.
-            f:discard()
-        end
-    end
-    local msg = "Unknown error"
-    if err ~= nil and err.message ~= nil then
-        msg = err.message
-    end
-    error(lerror.make("Error on replicaset " .. err_uuid .. ": " .. msg))
-end
-
-local function one_step_dispatch(uuid_to_args, opts, tier)
-    local router = get_router_for_tier(tier)
-    local replicasets = router:routeall()
-    local timeout
-    local res_map = {}
-    for uuid, _ in pairs(uuid_to_args) do
-        res_map[uuid] = buffer.ibuf()
-    end
-    if opts then
-        timeout = opts.timeout or SQL_MIN_TIMEOUT
-    else
-        timeout = SQL_MIN_TIMEOUT
-    end
-
-    local err, err_uuid, res
-    local futures = {}
-    local opts_ref = { is_async = true }
-    local opts_map = { is_async = true, skip_header = true }
-    local rid = ref_new()
-    local sid = session_current()
-    local deadline = fiber.clock() + timeout
-    local read_preference = opts.read_preference;
-    -- Nil checks are done explicitly here (== nil instead of 'not'), because
-    -- netbox requests return box.NULL instead of nils.
-
-    -- Wait for all masters to connect.
-    vrs.wait_masters_connect(replicasets, timeout)
-    timeout = deadline - fiber.clock()
-    if read_preference == "replica" or read_preference == "any" then
-        -- Wait for all replicas to connect. Usually it is a cheap operation.
-        for uuid in pairs(uuid_to_args) do
-            local rs = replicasets[uuid]
-            timeout, err, err_uuid = rs:wait_connected_all({
-                timeout = timeout,
-                except = opts.except,
-            })
-            if not timeout then
-                goto fail
-            end
-            timeout = deadline - fiber.clock()
-        end
-    end
-
-    -- Send.
-    --
-    for uuid, rs_args in pairs(uuid_to_args) do
-        local rs = replicasets[uuid]
-        opts_map['buffer'] = res_map[uuid]
-        if read_preference == "leader" then
-            res, err = rs:callrw(
-                '.proc_sql_execute',
-                prepare_args(rs_args, rid, sid, timeout, true),
-                opts_map
-            )
-        elseif read_preference == "any" then
-            -- `need_ref = true` is for the leader fallback only
-            res, err = rs:callbre(
-                '.proc_sql_execute',
-                prepare_args(rs_args, rid, sid, timeout, true),
-                opts_map
-            )
-        elseif read_preference == "replica" then
-            opts_map['force_replica'] = true
-            res, err = rs:callbre(
-                '.proc_sql_execute',
-                prepare_args(rs_args, rid, sid, timeout, false),
-                opts_map
-            )
-        end
-        if res == nil then
-            err_uuid = uuid
-            goto fail
-        end
-        futures[uuid] = res
-    end
-    --
-    -- Collect.
-    --
-    for uuid, f in pairs(futures) do
-        res, err = future_wait(f, timeout)
-        if res == nil then
-            err_uuid = uuid
-            goto fail
-        end
-        if err ~= nil then
-            err_uuid = uuid
-            goto fail
-        end
-        timeout = deadline - fiber.clock()
-    end
-    do return res_map end
-
-    ::fail::
-    for uuid, f in pairs(futures) do
-        f:discard()
-        -- Best effort to remove the created refs before exiting. Can help if
-        -- the timeout was big and the error happened early.
-        --
-        -- A storage of this version takes the ref of a one-step execution in
-        -- its own session, so this finds nothing there. A storage of an older
-        -- version still takes it with the rid and sid of the router.
-        f = replicasets[uuid]:callrw('pico.dispatch.lref.del',
-            { rid, sid }, opts_ref)
-        if f ~= nil then
-            -- Don't care waiting for a result - no time for this. But it won't
-            -- affect the request sending if the connection is still alive.
-            f:discard()
-        end
-    end
-    local msg = "Unknown error"
-    if err ~= nil and err.message ~= nil then
-        msg = err.message
-    end
-    error(lerror.make("Error on replicaset " .. err_uuid .. ": " .. msg))
+    return uuids
 end
 
 dispatch.bucket_into_rs = function(bucket_id, tier)
@@ -385,52 +38,95 @@ dispatch.bucket_into_rs = function(bucket_id, tier)
     return rs.uuid, nil
 end
 
-dispatch.custom_plan_dispatch = function(uuid_to_args, timeout, tier, read_preference, do_two_step)
-    local opts = { timeout = timeout, read_preference = read_preference }
-
-    if do_two_step then
-        return two_step_dispatch(uuid_to_args, opts, tier)
-    else
-        return one_step_dispatch(uuid_to_args, opts, tier)
+--
+-- Whether vshard considers the replica fit for reads.
+--
+-- A read-only copy of `replicaset_check_replica_health` from
+-- vshard/vshard/replicaset.lua; compare the two when bumping the vshard
+-- submodule. Unlike vshard's `replica_check_backoff`, it does not clear
+-- an expired `backoff_ts`, it only compares the timestamps.
+--
+-- `is_replication_alive` is computed once per replicaset by the caller.
+--
+local function replica_is_healthy(replica, is_replication_alive, now)
+    if replica.backoff_ts ~= nil and
+       replica.backoff_ts + vconsts.REPLICA_BACKOFF_INTERVAL > now then
+        return false
     end
+    -- `down_ts` set does not mean the replica is disconnected: it may be
+    -- fetching the schema or authenticating. It is unhealthy only when it has
+    -- been down for too long.
+    if replica.down_ts ~= nil and
+       now - replica.down_ts >= vconsts.FAILOVER_DOWN_TIMEOUT then
+        return false
+    end
+    if replica.net_sequential_fail >= replica.failover_sequential_fail_count then
+        return false
+    end
+    -- A replica with a broken or lagging upstream has stale data. This only
+    -- counts when some node of the replicaset has alive replication.
+    if is_replication_alive and replica.health_status == vconsts.STATUS.RED then
+        return false
+    end
+    return true
 end
 
--- Execute an SQL query on the given replicasets UUIDs
--- using the same plan for each replicaset.
---
--- @param args to pass to stored procedure that will be called
--- on each replicaset;
--- @param uuids replicasets UUIDs on which to execute plan;
--- @param timeout timeout in seconds for whole function;
--- @param tier name of the vshard tier to use.
---
--- @return mapping between a replicaset UUID and am ibuf with result.
---
-dispatch.single_plan_dispatch = function(args, uuids, timeout, tier, read_preference, do_two_step)
-    if not next(uuids) then
-        -- An empty list of UUIDs means execution on all replicasets.
-        local uuid_to_rs = get_replicasets_from_tier(tier)
-        for uuid, _ in pairs(uuid_to_rs) do
-            table.insert(uuids, uuid)
+local function replicaset_is_replication_alive(replicaset)
+    for _, r in pairs(replicaset.replicas) do
+        local is_master = r == replicaset.master
+        if (is_master and r.health_status == vconsts.STATUS.GREEN) or
+           (not is_master and r.health_status ~= vconsts.STATUS.RED) then
+            return true
         end
     end
-
-    local uuid_to_args = {}
-    for _, uuid in pairs(uuids) do
-        uuid_to_args[uuid] = args
-    end
-
-    local opts = { timeout = timeout, read_preference = read_preference }
-
-    if do_two_step then
-        return two_step_dispatch(uuid_to_args, opts, tier)
-    else
-        return one_step_dispatch(uuid_to_args, opts, tier)
-    end
+    return false
 end
 
+-- When `replicaset_read_candidates` last asked vshard to connect to a replica.
+local connect_requested_at = setmetatable({}, {__mode = 'k'})
 
-local function init()
+--
+-- Returns the instance names of the replicas of the replicaset that are
+-- connected and healthy, in the vshard priority order. The master is not
+-- excluded: Rust filters the candidates against the catalog.
+--
+-- Returns an empty list if the route map has no such replicaset, e.g. when a
+-- reconfiguration replaced it between planning and dispatch.
+--
+dispatch.replicaset_read_candidates = function(replicaset_uuid, tier_name)
+    local router = get_router_for_tier(tier_name)
+    local replicaset = router:routeall()[replicaset_uuid]
+    local names = {}
+    if replicaset == nil then
+        return names
+    end
+    local now = fiber.clock()
+    local is_replication_alive = replicaset_is_replication_alive(replicaset)
+    for _, replica in ipairs(replicaset.priority_list) do
+        if replica:is_connected() then
+            if replica_is_healthy(replica, is_replication_alive, now) then
+                table.insert(names, replica.name)
+            end
+        else
+            -- vshard restores a connection it has closed, e.g. on a peer
+            -- uuid mismatch, only on a request to the replica: SQL sends
+            -- none through vshard. Does not wait for the connection, and asks
+            -- as often as net.box reconnects, as the next one may be closed
+            -- for the same reason.
+            local requested_at = connect_requested_at[replica]
+            if requested_at == nil or
+               now - requested_at >= vconsts.RECONNECT_TIMEOUT then
+                connect_requested_at[replica] = now
+                replica:connect()
+            end
+        end
+    end
+    return names
+end
+
+-- `router_session_id` returns the vshard ref session of the refs this instance
+-- takes on storages as a router. Rust owns the session.
+local function init(router_session_id)
     if rawget(_G, 'pico') == nil then
         error("dispatch must be initialized after pico module was set!")
     end
@@ -446,7 +142,7 @@ local function init()
         return require('vshard.registry').storage_sched.ref_end(count)
     end
     -- The session of the refs this instance takes on storages as a router.
-    _G.pico.dispatch.session_id = session_current
+    _G.pico.dispatch.session_id = router_session_id
 end
 
 return {

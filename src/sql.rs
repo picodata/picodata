@@ -3151,10 +3151,16 @@ fn proc_sql_execute_impl(args: &ExecuteArgs, msg: ProtocolMessage, port: &mut Pi
                     return report("Failed to use a storage reference: ", e.into())
                 }
             }
-        } else if let Err(e) = reference_use(args.rid, args.sid) {
+        } else {
             // The router took this ref on the first step of the dispatch.
-            return report("Failed to use a storage reference: ", e.into());
-        };
+            crate::error_injection!("SQL_STORAGE_REF_USE_FAIL" => return report(
+                "Failed to use a storage reference: ",
+                Error::other("injected error"),
+            ));
+            if let Err(e) = reference_use(args.rid, args.sid) {
+                return report("Failed to use a storage reference: ", e.into());
+            }
+        }
     }
 
     let rc = StorageRuntime::new().execute_plan(msg, port, args.timeout);

@@ -200,6 +200,10 @@ pub struct Node {
     pub(crate) sentinel_loop: sentinel::Loop,
     pub(crate) resharder_loop: ResharderLoop,
     pub(crate) pool: Rc<ConnectionPool>,
+    /// Connections for SQL requests to other instances. Kept apart from
+    /// [`Self::pool`], so that SQL traffic neither delays Raft messages nor is
+    /// limited by its small number of requests in flight per peer.
+    pub(crate) sql_pool: ConnectionPool,
     pub(crate) status: watch::Receiver<Status>,
     applied: watch::Receiver<RaftIndex>,
     startup_complete: watch::Receiver<bool>,
@@ -230,6 +234,11 @@ impl std::fmt::Debug for Node {
             .finish_non_exhaustive()
     }
 }
+
+/// Requests in flight per peer in [`Node::sql_pool`]. Not limited, as with
+/// the vshard connections SQL used before: the number of SQL requests is
+/// already bounded by `sql_runtime_concurrency_max`.
+const SQL_MAX_CONCURRENT_FUTURES: usize = usize::MAX;
 
 static mut RAFT_NODE: Option<Box<Node>> = None;
 
@@ -267,6 +276,13 @@ impl Node {
             tls_connector: tls_connector.cloned(),
             ..Default::default()
         };
+        let sql_pool_opts = WorkerOptions {
+            max_concurrent_futs: SQL_MAX_CONCURRENT_FUTURES,
+            // A query that hits its deadline is slow, not a sign of a dead peer.
+            reconnect_on_any_timeout: false,
+            ..opts.clone()
+        };
+        let sql_pool = ConnectionPool::new_impl(storage.clone(), sql_pool_opts, for_tests);
         let mut pool = ConnectionPool::new_impl(storage.clone(), opts, for_tests);
         let instance_reachability =
             instance_reachability_manager(alter_system_parameters.clone(), applied);
@@ -345,6 +361,7 @@ impl Node {
             sentinel_loop,
             resharder_loop,
             pool,
+            sql_pool,
             node_impl,
             catalog_cache,
             storage,

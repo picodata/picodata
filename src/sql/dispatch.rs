@@ -7,18 +7,21 @@ use super::port::PicoPortOwned;
 use super::router::DEFAULT_QUERY_TIMEOUT;
 use super::storage::StorageRuntime;
 use crate::config::{DEFAULT_SQL_PREEMPTION, DYNAMIC_CONFIG};
+use crate::instance::{InstanceName, StateVariant};
 use crate::metrics::{observe_sql_local_query_duration, record_sql_local_query_total};
 use crate::schema::ADMIN_ID;
 use crate::sql::lua::{
-    bucket_into_rs, escape_bytes, lua_custom_plan_dispatch, lua_decode_rs_ibufs,
-    lua_single_plan_dispatch, reference_add, reference_del, reference_use, sched_ref_end,
-    sql_lua_state, LuaInputBuffer,
+    bucket_into_rs, escape_bytes, reference_add, reference_del, reference_use,
+    replicaset_read_candidates, replicasets_from_tier, sched_ref_end, sql_lua_state, PooledLua,
 };
 use crate::sql::router::catalog_cache;
 use crate::traft::node;
 use crate::util::MpValueAsJson;
 use crate::vshard;
+use ahash::AHashMap;
 use rmp::decode::{read_array_len, read_bool, read_int};
+use rmp::encode::{write_array_len, write_bool, write_f64, write_sint, write_str};
+use smallvec::SmallVec;
 use smol_str::{format_smolstr, SmolStr, ToSmolStr};
 use sql::errors::{Entity, SbroadError};
 use sql::executor::engine::helpers::vshard::{prepare_rs_to_ir_map, prepare_single_rs_ir_plan};
@@ -48,17 +51,18 @@ use sql_protocol::decode::{execute_read_response, SqlExecute, TupleIter};
 use sql_protocol::dml::delete::DeleteFullPacket;
 use sql_protocol::dql_encoder::{DQLOptions, MsgpackEncode};
 use std::borrow::Cow;
-use std::cell::{Cell, LazyCell};
+use std::cell::{Cell, LazyCell, OnceCell, RefCell};
 use std::collections::hash_map::Entry;
 use std::collections::HashMap;
 use std::io::{Cursor, Error as IoError, Result as IoResult};
 use std::rc::{Rc, Weak};
 use std::time::Duration;
+use tarantool::fiber;
 use tarantool::fiber::Mutex;
 use tarantool::session::with_su;
 use tarantool::space::SpaceId;
 use tarantool::time::Instant;
-use tarantool::tuple::{Tuple, TupleBuilder};
+use tarantool::tuple::{ToTupleBuffer, Tuple, TupleBuffer, TupleBuilder};
 
 pub type SqlResult<T> = Result<T, SbroadError>;
 
@@ -200,6 +204,371 @@ fn put_query_meta(plan: Option<DqlProtocol>, request_id: &str) -> SqlResult<Opti
     };
     let query_meta_storage = QueryMetaStorage::new();
     Ok(Some(query_meta_storage.put(plan, request_id)?))
+}
+
+////////////////////////////////////////////////////////////////////////////////
+// Remote dispatch
+////////////////////////////////////////////////////////////////////////////////
+
+/// The `.proc_sql_execute` return tuple, `[pcall_ok, payload]`, of each
+/// replicaset, in the order of the requests.
+type RemoteResponses<'a> = Vec<(&'a str, Tuple)>;
+
+/// How long a `READ_PREFERENCE = REPLICA` request sleeps between the checks
+/// for a replica fit for reads. Neither vshard nor the catalog notify when one
+/// appears.
+const REPLICA_WAIT_INTERVAL: Duration = Duration::from_millis(10);
+
+thread_local! {
+    /// Position of the next read in each replicaset's list of read candidates.
+    /// Every replicaset is balanced on its own, as in vshard, so that a fan-out
+    /// read does not pick the same position in every replicaset.
+    static REPLICA_BALANCE: RefCell<AHashMap<String, usize>> = RefCell::default();
+
+    /// See [`router_ref_session`].
+    static ROUTER_REF_SESSION: OnceCell<&'static str> = const { OnceCell::new() };
+
+    /// The rid of the next ref in [`router_ref_session`].
+    static ROUTER_REF_RID: Cell<i64> = const { Cell::new(1) };
+}
+
+/// The vshard ref session of the refs this instance takes on storages as
+/// a router: on the first step of a two-step dispatch, and as the rid and sid
+/// of every `.proc_sql_execute` request.
+///
+/// A UUID, so that it never clashes with [`STORAGE_REF_SESSION`] or with the
+/// session of another router. One session per process keeps vshard from
+/// collecting a dead session per query. `pico.dispatch.session_id()` returns
+/// it to Lua.
+pub(crate) fn router_ref_session() -> &'static str {
+    ROUTER_REF_SESSION.with(|cell| {
+        // Leaked once per process, so that queries do not copy it.
+        *cell.get_or_init(|| uuid::Uuid::new_v4().to_string().leak())
+    })
+}
+
+fn next_router_ref_rid() -> i64 {
+    ROUTER_REF_RID.with(|c| c.replace(c.get() + 1))
+}
+
+/// The arguments of `.proc_sql_execute`: `[timeout, rid, sid, need_ref, data]`.
+struct SqlExecuteArgs<'a> {
+    timeout: Duration,
+    rid: i64,
+    sid: &'a str,
+    need_ref: bool,
+    /// The protocol message, a tuple itself.
+    data: &'a Tuple,
+}
+
+impl ToTupleBuffer for SqlExecuteArgs<'_> {
+    fn to_tuple_buffer(&self) -> tarantool::Result<TupleBuffer> {
+        // The array header and the scalars take at most 32 bytes besides `sid`.
+        // The default implementation starts with 128 bytes and would copy
+        // the plan again on every reallocation.
+        let mut buf = Vec::with_capacity(32 + self.sid.len() + self.data.bsize());
+        self.write_tuple_data(&mut buf)?;
+        TupleBuffer::try_from_vec(buf)
+    }
+
+    fn write_tuple_data(&self, w: &mut impl std::io::Write) -> tarantool::Result<()> {
+        write_array_len(w, 5)?;
+        write_f64(w, self.timeout.as_secs_f64())?;
+        write_sint(w, self.rid)?;
+        write_str(w, self.sid)?;
+        write_bool(w, self.need_ref)?;
+        w.write_all(self.data.data())?;
+        Ok(())
+    }
+}
+
+fn dispatch_error(e: impl std::fmt::Display) -> SbroadError {
+    SbroadError::DispatchError(e.to_smolstr())
+}
+
+fn remaining_timeout(deadline: Instant) -> SqlResult<Duration> {
+    let timeout = deadline.duration_since(Instant::now_fiber());
+    if timeout.is_zero() {
+        return Err(SbroadError::DispatchError("dql timeout exceeded".into()));
+    }
+    Ok(timeout)
+}
+
+fn replicaset_master(node: &node::Node, replicaset_uuid: &str) -> SqlResult<InstanceName> {
+    let catalog = node.catalog_cache.get();
+    let replicaset = catalog
+        .replicaset_by_uuid(replicaset_uuid)
+        .map_err(dispatch_error)?;
+    Ok(replicaset.current_master_name.clone())
+}
+
+fn next_replica_index(replicaset_uuid: &str) -> usize {
+    REPLICA_BALANCE.with_borrow_mut(|balance| {
+        if let Some(next) = balance.get_mut(replicaset_uuid) {
+            let index = *next;
+            *next = index.wrapping_add(1);
+            return index;
+        }
+        balance.insert(replicaset_uuid.to_owned(), 1);
+        0
+    })
+}
+
+/// Selects the instance of the replicaset to execute a request on.
+///
+/// The leader is the current master from the catalog. A replica is picked
+/// round-robin among the replicas that vshard has connected and considers
+/// healthy, and that are Online in the catalog. Without such a replica, `any`
+/// falls back to the leader, and `replica` waits for one until the deadline.
+fn replicaset_target(
+    node: &node::Node,
+    lua: &mut Option<PooledLua>,
+    replicaset_uuid: &str,
+    tier: &str,
+    read_preference: ReadPreference,
+    deadline: Instant,
+) -> SqlResult<InstanceName> {
+    loop {
+        let master = replicaset_master(node, replicaset_uuid)?;
+        if read_preference == ReadPreference::Leader {
+            // The master is the target even if vshard has not connected to
+            // it yet: the pool connects on the first request.
+            return Ok(master);
+        }
+
+        let thread = lua.get_or_insert_with(sql_lua_state);
+        let names = replicaset_read_candidates(thread, replicaset_uuid, tier).map_err(|e| {
+            SbroadError::DispatchError(format_smolstr!(
+                "failed to get read candidates of replicaset {replicaset_uuid}: {e}"
+            ))
+        })?;
+        {
+            let catalog = node.catalog_cache.get();
+            let candidates: SmallVec<[&InstanceName; 4]> = names
+                .iter()
+                .filter_map(|name| catalog.instance_by_name(name).ok())
+                .filter(|instance| {
+                    instance.replicaset_uuid == replicaset_uuid
+                        && instance.current_state.variant == StateVariant::Online
+                        && instance.may_respond()
+                        && instance.name != master
+                })
+                .map(|instance| &instance.name)
+                .collect();
+            if !candidates.is_empty() {
+                let index = next_replica_index(replicaset_uuid) % candidates.len();
+                return Ok(candidates[index].clone());
+            }
+        }
+
+        if read_preference == ReadPreference::Any {
+            return Ok(master);
+        }
+        let remaining = deadline.duration_since(Instant::now_fiber());
+        if remaining.is_zero() {
+            return Err(SbroadError::DispatchError(format_smolstr!(
+                "timed out waiting for a replica in replicaset {replicaset_uuid}"
+            )));
+        }
+        // Do not hold a pooled Lua thread while waiting.
+        *lua = None;
+        fiber::sleep(remaining.min(REPLICA_WAIT_INTERVAL));
+    }
+}
+
+/// Checks the response of `lref.add`: `true`, or `nil, err` on failure.
+fn check_ref_add_response(response: &Tuple) -> Result<(), String> {
+    let mut cur = Cursor::new(response.data());
+    let value = rmpv::decode::read_value(&mut cur).map_err(|e| e.to_string())?;
+    let values = value.as_array().map(Vec::as_slice).unwrap_or_default();
+    if let [rmpv::Value::Boolean(true), ..] = values {
+        return Ok(());
+    }
+    let Some(err) = values.get(1) else {
+        return Err("unexpected empty result from vshard".into());
+    };
+    // A vshard error is a map with a message, other errors are shown as is.
+    let message = err.as_map().and_then(|fields| {
+        fields
+            .iter()
+            .find(|(k, _)| k.as_str() == Some("message"))
+            .and_then(|(_, v)| v.as_str())
+    });
+    match message {
+        Some(message) => Err(message.into()),
+        None => Err(serde_json::to_string(&MpValueAsJson(err)).unwrap_or_else(|e| e.to_string())),
+    }
+}
+
+/// Pins the buckets of every target master for a two-step dispatch.
+fn add_refs(
+    node: &node::Node,
+    replicasets: &[&str],
+    masters: &[InstanceName],
+    rid: i64,
+    sid: &str,
+    deadline: Instant,
+) -> SqlResult<()> {
+    let timeout = remaining_timeout(deadline)?;
+    let args = (rid, sid, timeout.as_secs_f64());
+    let calls = replicasets.iter().zip(masters).map(|(rs, master)| {
+        let call =
+            node.sql_pool
+                .call_raw_response(master, "pico.dispatch.lref.add", &args, timeout);
+        async move { (*rs, call.await) }
+    });
+    for (rs, result) in fiber::block_on(futures::future::join_all(calls)) {
+        result
+            .map_err(|e| e.to_string())
+            .and_then(|response| check_ref_add_response(&response))
+            .map_err(|e| {
+                SbroadError::DispatchError(format_smolstr!(
+                    "failed to add bucket reference on replicaset {rs}: {e}"
+                ))
+            })?;
+    }
+    Ok(())
+}
+
+/// Deletes the refs of a failed two-step dispatch from every target master,
+/// without waiting for the responses.
+///
+/// Some of the refs may not exist, as a storage removes its ref once it
+/// executes the request. The remaining ones would also expire at the deadline
+/// if a request is lost.
+fn delete_refs(
+    node: &node::Node,
+    masters: &[InstanceName],
+    rid: i64,
+    sid: &str,
+    deadline: Instant,
+) {
+    let timeout = deadline.duration_since(Instant::now_fiber());
+    if timeout.is_zero() {
+        // The refs have expired already.
+        return;
+    }
+    for master in masters {
+        let response =
+            node.sql_pool
+                .call_raw_response(master, "pico.dispatch.lref.del", &(rid, sid), timeout);
+        // The pool has sent the request already, the response is not needed.
+        drop(response);
+    }
+}
+
+/// Sends `.proc_sql_execute` requests to all targets at once and waits for
+/// all the responses.
+fn execute_remotely<'a>(
+    node: &node::Node,
+    requests: &[(&'a str, &Tuple)],
+    targets: &[InstanceName],
+    rid: i64,
+    sid: &str,
+    need_ref: bool,
+    deadline: Instant,
+) -> SqlResult<RemoteResponses<'a>> {
+    let timeout = remaining_timeout(deadline)?;
+    let calls = requests.iter().zip(targets).map(|(&(rs, data), target)| {
+        let args = SqlExecuteArgs {
+            timeout,
+            rid,
+            sid,
+            need_ref,
+            data,
+        };
+        // `.proc_sql_execute` returns two values, `call_raw` accepts one.
+        let call = node.sql_pool.call_raw_response(
+            target,
+            crate::proc_name!(crate::sql::proc_sql_execute),
+            &args,
+            timeout,
+        );
+        async move { (rs, call.await) }
+    });
+    let mut responses = Vec::with_capacity(requests.len());
+    for (rs, result) in fiber::block_on(futures::future::join_all(calls)) {
+        let response = result.map_err(|e| {
+            SbroadError::DispatchError(format_smolstr!(
+                "failed to execute SQL request on replicaset {rs}: {e}"
+            ))
+        })?;
+        responses.push((rs, response));
+    }
+    Ok(responses)
+}
+
+/// Executes SQL requests on remote replicasets, one request per replicaset.
+///
+/// The whole query shares one deadline and one `(session id, ref id)` pair of
+/// vshard storage references in [`router_ref_session`]. All requests are sent
+/// before any response is awaited.
+///
+/// `do_two_step` is for leader reads from several replicasets: the buckets of
+/// every master are pinned first, then the requests run with `need_ref =
+/// false`. If any step fails, the refs are deleted from every master.
+/// Otherwise every storage pins its buckets itself in `.proc_sql_execute`, in
+/// a session of its own, so a failed dispatch has no refs to delete. Refs on
+/// the masters would not protect reads from replicas anyway.
+fn remote_dispatch<'a>(
+    requests: &[(&'a str, &Tuple)],
+    timeout: Duration,
+    tier: &str,
+    read_preference: ReadPreference,
+    do_two_step: bool,
+) -> SqlResult<RemoteResponses<'a>> {
+    debug_assert!(!do_two_step || read_preference == ReadPreference::Leader);
+    let deadline = Instant::now_fiber().saturating_add(timeout);
+    let node = node::global().map_err(dispatch_error)?;
+    let sid = router_ref_session();
+    let rid = next_router_ref_rid();
+
+    let mut lua = None;
+    let mut targets = Vec::with_capacity(requests.len());
+    for (rs, _) in requests {
+        targets.push(replicaset_target(
+            node,
+            &mut lua,
+            rs,
+            tier,
+            read_preference,
+            deadline,
+        )?);
+    }
+    drop(lua);
+
+    if !do_two_step {
+        // Every target pins its buckets itself, a read-only one ignores refs.
+        // A replica may turn out writable, e.g. the new master of a synchronous
+        // tier between its promotion and the master change in the catalog, and
+        // without `need_ref` it would use a ref the router never took.
+        return execute_remotely(node, requests, &targets, rid, sid, true, deadline);
+    }
+
+    let replicasets: SmallVec<[&str; 8]> = requests.iter().map(|(rs, _)| *rs).collect();
+    if let Err(e) = add_refs(node, &replicasets, &targets, rid, sid, deadline) {
+        delete_refs(node, &targets, rid, sid, deadline);
+        return Err(e);
+    }
+    let result = execute_remotely(node, requests, &targets, rid, sid, false, deadline).and_then(
+        |responses| {
+            // A failed pcall may leave a ref behind, e.g. when `lref.use`
+            // fails, so it must fail the dispatch to delete the refs.
+            for (rs, response) in &responses {
+                if pcall_mp_process(response.data()).is_err() {
+                    return Err(SbroadError::DispatchError(format_smolstr!(
+                        "Remote call on replicaset {rs} returned an error: {}",
+                        pcall_error(response.data()),
+                    )));
+                }
+            }
+            Ok(responses)
+        },
+    );
+    if result.is_err() {
+        delete_refs(node, &targets, rid, sid, deadline);
+    }
+    result
 }
 
 enum DmlRequest {
@@ -608,33 +977,31 @@ fn send(
     timeout: Duration,
     mut write_rows: impl FnMut(&str, TupleIter) -> SqlResult<()>,
 ) -> SqlResult<u64> {
-    let lua = sql_lua_state();
-    let (table, len) = match targets {
-        Targets::Shared(tuple, replicasets) => (
-            lua_single_plan_dispatch(
-                &lua,
-                tuple,
-                replicasets,
-                timeout,
-                tier,
-                read_preference,
-                do_two_step,
-            ),
-            replicasets.len(),
-        ),
-        Targets::PerReplicaset(tuples) => (
-            lua_custom_plan_dispatch(&lua, tuples, timeout, tier, read_preference, do_two_step),
-            tuples.len(),
-        ),
+    let all_replicasets;
+    let requests: Vec<(&str, &Tuple)> = match targets {
+        Targets::Shared(tuple, replicasets) => {
+            let replicasets = if replicasets.is_empty() {
+                all_replicasets = replicasets_from_tier(&sql_lua_state(), tier).map_err(|e| {
+                    SbroadError::DispatchError(format_smolstr!(
+                        "failed to list replicasets in vshard route map: {e}"
+                    ))
+                })?;
+                &all_replicasets
+            } else {
+                replicasets
+            };
+            replicasets.iter().map(|rs| (rs.as_str(), tuple)).collect()
+        }
+        Targets::PerReplicaset(tuples) => tuples
+            .iter()
+            .map(|(rs, tuple)| (rs.as_str(), tuple))
+            .collect(),
     };
-    let table = table.map_err(|e| SbroadError::DispatchError(format_smolstr!("{e}")))?;
-    let rs_ibufs = lua_decode_rs_ibufs(&table, len).map_err(|e| {
-        SbroadError::DispatchError(format_smolstr!("Failed to decode the responses: {e}"))
-    })?;
+    let responses = remote_dispatch(&requests, timeout, tier, read_preference, do_two_step)?;
 
     let mut row_count = 0;
-    for (rs, ibuf) in &rs_ibufs {
-        let got = match (&expected, read_response(rs, ibuf)?) {
+    for (rs, response) in &responses {
+        let got = match (&expected, read_response(rs, response.data())?) {
             (QueryType::DQL, SqlExecute::Dql(_)) => continue,
             (QueryType::DML, SqlExecute::Dml(changed)) => {
                 row_count += changed;
@@ -650,19 +1017,18 @@ fn send(
     }
     if let QueryType::DQL = expected {
         // The second pass reads only the headers again: the rows are read
-        // once, and each buffer is freed as soon as its rows are in the port.
-        for (rs, ibuf) in rs_ibufs {
-            let SqlExecute::Dql(tuples) = read_response(&rs, &ibuf)? else {
+        // once, and each response is freed as soon as its rows are in the port.
+        for (rs, response) in responses {
+            let SqlExecute::Dql(tuples) = read_response(rs, response.data())? else {
                 unreachable!("all the responses are DQL");
             };
-            write_rows(&rs, tuples)?;
+            write_rows(rs, tuples)?;
         }
     }
     Ok(row_count)
 }
 
-fn read_response<'a>(rs: &str, ibuf: &'a LuaInputBuffer) -> SqlResult<SqlExecute<'a>> {
-    let data = ibuf.data()?;
+fn read_response<'a>(rs: &str, data: &'a [u8]) -> SqlResult<SqlExecute<'a>> {
     let mp = pcall_mp_process(data).map_err(|_| {
         SbroadError::DispatchError(format_smolstr!(
             "Remote call on replicaset {rs} returned an error: {}",
@@ -1314,7 +1680,7 @@ fn pcall_mp_process(mp: &[u8]) -> IoResult<&[u8]> {
     }
     let is_ok = read_bool(&mut cur).map_err(IoError::other)?;
     if !is_ok {
-        return Err(IoError::other("Lua pcall returned an error"));
+        return Err(IoError::other("remote pcall returned an error"));
     }
     Ok(&mp[cur.position() as usize..])
 }

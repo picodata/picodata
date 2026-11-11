@@ -391,7 +391,9 @@ fn dql_cache_miss_execute<'p, 'b>(
     let node = node::global().expect("should be init");
 
     let args = (timeout.as_secs_f64(), request_id, plan_id);
-    let future = node.pool.call_raw::<_, RawByteBuf>(
+    // The router waits for this storage in `.proc_sql_execute`, so the callback
+    // is SQL traffic too: keep it off the Raft pool, see `Node::sql_pool`.
+    let future = node.sql_pool.call_raw::<_, RawByteBuf>(
         &raft_id,
         crate::proc_name!(proc_query_metadata),
         &args,
