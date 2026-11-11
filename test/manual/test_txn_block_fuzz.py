@@ -5,10 +5,10 @@ A small Jepsen-style consistency test. Several worker threads run
 transactional blocks against every instance of the cluster at once, while an
 optional nemesis kills, pauses and restarts instances underneath them.
 
-Every block works on sharded rows, grouped by the sharding key: every
-statement of a block stays in one group, so in one bucket. Blocks writing
-DISTRIBUTED GLOBALLY tables are out of scope, because DML on a global table
-inside a block is not supported.
+A block works either on sharded rows or on DISTRIBUTED GLOBALLY rows, never
+on both. Sharded rows are grouped by the sharding key: every statement of a
+block stays in one group, so in one bucket. A block on a global table can
+touch any of its rows.
 
 The cluster is always deployed on a synchronous tier. A block's atomicity
 across a change of replicaset master is guaranteed only there, so an
@@ -30,7 +30,7 @@ This file is the orchestration only; the pieces live in `txn_block_fuzz/`:
     stats     counters, anomalies, expected vs unexpected errors
     report    the summary printed at the end
 
-Two workloads, selected with FUZZ_WORKLOAD:
+Four workloads, selected with FUZZ_WORKLOAD:
 
   * bank -- transfers and snapshot reads. Every read block checks the bank
     invariants against the rows it saw: money is conserved, no account is
@@ -46,11 +46,14 @@ Two workloads, selected with FUZZ_WORKLOAD:
     skew), duplicated and aborted appends, and diverging orders. It cannot
     see an acknowledged append that no read ever shows: such an append is
     placed after everything observed, which is always serializable.
+  * gbank, gappend -- the same on DISTRIBUTED GLOBALLY tables, with no
+    groups in gbank. After the run, every instance must also hold the same
+    gbank rows as the raft leader.
 
 The history is checked by elle-cli (https://github.com/ligurio/elle-cli), a
 standalone jar that runs Elle. It is downloaded on first use into
 ~/.cache/elle-cli and needs Java 21; ELLE_CLI_JAR points at a jar of your own
-instead. Without java the append workload fails before the cluster is
+instead. Without java an append workload fails before the cluster is
 deployed. Three corrupted copies of every
 history are checked as well, and the run fails unless each is flagged -- a
 check that silently stopped working would otherwise look exactly like a pass.
@@ -68,7 +71,7 @@ Knobs, all environment variables:
     FUZZ_WORKERS             concurrent client threads             (default 8)
     FUZZ_INSTANCES           cluster size                          (default 3)
     FUZZ_RF                  replication factor                    (default 3)
-    FUZZ_WORKLOAD            comma separated list of [bank, append] (default bank)
+    FUZZ_WORKLOAD            comma separated list of [bank, append, gbank, gappend] (default bank)
     FUZZ_ACCOUNTS            bank accounts per table and per group (default 6)
     FUZZ_GROUPS              groups in the sharded tables          (default 3)
     FUZZ_KEYS                pre-created append keys per group
@@ -97,13 +100,13 @@ from txn_block_fuzz.runner import check_alive, run_nemesis, run_worker
 from txn_block_fuzz.schema import assert_synchronous_replication, setup
 from txn_block_fuzz.stats import Stats
 from txn_block_fuzz.verify import final_append_read, final_check
-from txn_block_fuzz.workload import KeyPool
+from txn_block_fuzz.workload import APPEND_TABLES, KeyPool
 
 
 @pytest.mark.timeout(3600)
 def test_txn_block_fuzz(cluster: Cluster, tmp_path: Path):
     faults = config.parse_faults()
-    elle_jar = elle_cli_jar() if "append" in config.WORKLOADS else None
+    elle_jar = elle_cli_jar() if {"append", "gappend"} & set(config.WORKLOADS) else None
 
     # `--init-replication-factor` cannot be combined with `--config`, and
     # `replication_mode` can only be set in the config, so the replication factor
@@ -122,18 +125,18 @@ cluster:
     cluster.deploy(instance_count=config.INSTANCES)
     cluster.wait_until_buckets_balanced()
 
-    pool = KeyPool() if "append" in config.WORKLOADS else None
-    endpoints = setup(cluster, pool)
+    pools = {op: KeyPool(op) for op in config.OPS if op in APPEND_TABLES}
+    endpoints = setup(cluster, pools)
     assert_synchronous_replication(cluster)
     stop = threading.Event()
     stats = Stats(expect_faults=bool(faults), stop=stop)
-    history = History(tmp_path / "history.json") if pool is not None else None
+    history = History(tmp_path / "history.json") if pools else None
     print(f"run directory: {tmp_path}", flush=True)
 
     threads: list[threading.Thread] = [
         threading.Thread(
             target=run_worker,
-            args=(i, endpoints, config.SEED + i, stop, stats, pool, history),
+            args=(i, endpoints, config.SEED + i, stop, stats, pools, history),
             name=f"fuzz-worker-{i}",
             # On a sync tier `replication_synchro_timeout` is INFINITY, so a write
             # which reached the limbo before the replicaset was fenced never
@@ -191,11 +194,11 @@ cluster:
                     raise
                 # The checks that read from the cluster are skipped; the history check does not need it.
                 stats.record_not_healed(str(e).strip().splitlines()[0] if str(e).strip() else repr(e))
-        if stats.not_healed is None and "bank" in config.WORKLOADS:
+        if stats.not_healed is None and {"bank", "gbank"} & set(config.WORKLOADS):
             final_check(cluster, stats)
-        if pool is not None and history is not None:
+        if history is not None:
             if stats.not_healed is None:
-                final_append_read(cluster, pool, history, stats)
+                final_append_read(cluster, pools, history, stats)
             history.close()
             history_lines = [f"history: {history.path} ({history.count} records)"]
             assert elle_jar is not None

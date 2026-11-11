@@ -88,9 +88,12 @@ class Append:
 
 Op = Transfer | Read | Append
 
-APPEND_TABLE = "ls"
 KEY_SPAN = 1_000_000
+# The append op, its table, and the first key id: keys of different tables
+# share one history, so they must not overlap.
+APPEND_TABLES = {"append_sharded": ("ls", 0), "append_global": ("gls", 1000 * KEY_SPAN)}
 ACTIVE_KEYS = 8
+GLOBAL_READ = "DO $$ BEGIN RETURN QUERY SELECT id, balance FROM gacc; END $$;"
 
 
 class KeyPoolExhausted(Exception):
@@ -120,11 +123,12 @@ class KeyPool:
     crashes elle-cli.
     """
 
-    def __init__(self):
+    def __init__(self, op: str):
         self.lock = threading.Lock()
         self.element = 0
+        self.table, base = APPEND_TABLES[op]
         # Key ids are unique across every group, so one history holds them all.
-        self.groups = [KeySpace(g, [g * KEY_SPAN + j for j in range(config.KEYS)]) for g in range(config.GROUPS)]
+        self.groups = [KeySpace(g, [base + g * KEY_SPAN + j for j in range(config.KEYS)]) for g in range(config.GROUPS)]
         for group in self.groups:
             self._refill(group)
 
@@ -171,18 +175,18 @@ def build_append(rng: random.Random, pool: KeyPool, kind: str) -> Append:
     params: list[Any] = []
     if reads:
         statements.append(
-            f"RETURN QUERY SELECT k, v FROM {APPEND_TABLE} WHERE grp = %s AND k IN ({', '.join(['%s'] * len(reads))});"
+            f"RETURN QUERY SELECT k, v FROM {pool.table} WHERE grp = %s AND k IN ({', '.join(['%s'] * len(reads))});"
         )
         params += [group.grp] + reads
     for key, element in appends:
-        statements.append(f"UPDATE {APPEND_TABLE} SET v = v || %s::text WHERE grp = %s AND k = %s;")
+        statements.append(f"UPDATE {pool.table} SET v = v || %s::text WHERE grp = %s AND k = %s;")
         params += [f",{element}", group.grp, key]
 
     sql = "DO $$ BEGIN\n    " + "\n    ".join(statements) + "\nEND $$;"
     return Append(kind, sql, tuple(params), reads, appends)
 
 
-def build_op(rng: random.Random, pool: KeyPool | None) -> Op:
+def build_op(rng: random.Random, pools: dict[str, KeyPool]) -> Op:
     """Pick the next operation and build the block that performs it.
 
     Bank amounts are inlined and the group and account ids are bound, so a
@@ -191,9 +195,8 @@ def build_op(rng: random.Random, pool: KeyPool | None) -> Op:
     """
     kind = rng.choices(config.OPS, weights=config.WEIGHTS)[0]
 
-    if kind == "append_sharded":
-        assert pool is not None
-        return build_append(rng, pool, kind)
+    if kind in APPEND_TABLES:
+        return build_append(rng, pools[kind], kind)
 
     if kind == "sharded_transfer":
         grp = rng.randrange(config.GROUPS)
@@ -224,5 +227,25 @@ def build_op(rng: random.Random, pool: KeyPool | None) -> Op:
             """,
             (grp,),
         )
+
+    if kind == "global_transfer":
+        src, dst = rng.sample(range(config.ACCOUNTS), 2)
+        amount = rng.randint(1, config.MAX_TRANSFER)
+        return Transfer(
+            kind,
+            f"""
+            DO $$ BEGIN
+                LET src_balance = (SELECT balance FROM gacc WHERE id = %s);
+                IF src_balance >= {amount} THEN
+                    UPDATE gacc SET balance = balance - {amount} WHERE id = %s;
+                    UPDATE gacc SET balance = balance + {amount} WHERE id = %s;
+                END IF;
+            END $$;
+            """,
+            (src, src, dst),
+        )
+
+    if kind == "global_read":
+        return Read(kind, GLOBAL_READ, ())
 
     raise AssertionError(f"unknown op {kind}")

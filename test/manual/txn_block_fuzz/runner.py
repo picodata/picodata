@@ -26,7 +26,7 @@ def run_worker(
     seed: int,
     stop: threading.Event,
     stats: Stats,
-    pool: KeyPool | None,
+    pools: dict[str, KeyPool],
     history: History | None,
 ):
     """One client: pick a coordinator, run blocks against it, reconnect when it dies."""
@@ -45,7 +45,7 @@ def run_worker(
                 continue
 
         try:
-            op = build_op(rng, pool)
+            op = build_op(rng, pools)
         except KeyPoolExhausted as e:
             # The run cannot go on as configured; stop it and say so.
             stats.record_stop(str(e))

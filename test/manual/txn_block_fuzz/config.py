@@ -55,6 +55,8 @@ def parse_faults() -> list[str]:
 OPS_BY_WORKLOAD = {
     "bank": [("sharded_transfer", 70), ("sharded_read", 30)],
     "append": [("append_sharded", 100)],
+    "gbank": [("global_transfer", 70), ("global_read", 30)],
+    "gappend": [("append_global", 100)],
 }
 
 

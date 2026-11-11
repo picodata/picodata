@@ -7,7 +7,7 @@ from conftest import Cluster, Instance, Retriable
 from . import config
 from .history import History
 from .stats import Anomaly, Stats
-from .workload import APPEND_TABLE, KeyPool, check_bank, parse_list
+from .workload import GLOBAL_READ, KeyPool, check_bank, parse_list
 
 
 def read_accounts(instance: Instance, sql: str) -> list[tuple]:
@@ -52,10 +52,32 @@ def settle(instance: Instance, rounds: int = 10, delay: float = 3.0) -> dict[int
     return broken
 
 
+def final_global_check(cluster: Cluster, stats: Stats):
+    """Check the global bank on every instance: each replica must hold the
+    bank invariants and the same rows as the raft leader, once it has applied
+    the leader's last index."""
+    leader = cluster.leader()
+    index = leader.raft_get_index()
+    reference = sorted(read_accounts(leader, GLOBAL_READ))
+    print(f"\nglobal check: total {sum(row[1] for row in reference)} on {leader.name}", flush=True)
+    for detail in check_bank(reference):
+        stats.record_anomaly(Anomaly("final", "global", detail, leader.name or "?", GLOBAL_READ))
+    for instance in cluster.instances:
+        instance.raft_wait_index(index)
+        rows = sorted(read_accounts(instance, GLOBAL_READ))
+        if rows != reference:
+            detail = f"replica has {rows}, leader {leader.name} has {reference}"
+            stats.record_anomaly(Anomaly("divergence", "global", detail, instance.name or "?", GLOBAL_READ))
+
+
 def final_check(cluster: Cluster, stats: Stats):
     """Check the bank invariants on the quiet cluster after the workload stopped."""
     admin = cluster.instances[0]
 
+    if "gbank" in config.WORKLOADS:
+        final_global_check(cluster, stats)
+    if "bank" not in config.WORKLOADS:
+        return
     print("\nfinal check (workload stopped, cluster healed):", flush=True)
     for grp, details in settle(admin).items():
         for detail in details:
@@ -70,7 +92,7 @@ def final_check(cluster: Cluster, stats: Stats):
             )
 
 
-def final_append_read(cluster: Cluster, pool: KeyPool, history: History, stats: Stats):
+def final_append_read(cluster: Cluster, pools: dict[str, KeyPool], history: History, stats: Stats):
     """Read every key that was ever handed out, on the quiet cluster.
 
     This exposes the order of appends no worker read afterwards. A key whose
@@ -78,13 +100,13 @@ def final_append_read(cluster: Cluster, pool: KeyPool, history: History, stats: 
     row succeeds, so Elle alone would never see the loss."""
     admin = cluster.instances[0]
     admin.raft_read_index()
-    for group in pool.groups:
-        sql = f"DO $$ BEGIN RETURN QUERY SELECT k, v FROM {APPEND_TABLE} WHERE grp = {group.grp}; END $$;"
+    for pool, group in [(pool, group) for pool in pools.values() for group in pool.groups]:
+        sql = f"DO $$ BEGIN RETURN QUERY SELECT k, v FROM {pool.table} WHERE grp = {group.grp}; END $$;"
         lists = {row[0]: parse_list(row[1]) for row in read_accounts(admin, sql)}
         issued = group.keys[: group.issued]
         missing = [key for key in issued if key not in lists]
         if missing:
             detail = f"{len(missing)} of {len(issued)} pre-created rows are gone, first {missing[:10]}"
-            stats.record_anomaly(Anomaly("lost-row", f"{APPEND_TABLE} grp={group.grp}", detail, admin.name or "?", sql))
+            stats.record_anomaly(Anomaly("lost-row", f"{pool.table} grp={group.grp}", detail, admin.name or "?", sql))
         value = [["r", key, lists[key]] for key in issued if key in lists]
         history.record_read(config.WORKERS, value, admin.name or "?")

@@ -8,8 +8,8 @@ CI does not run anything here: `test/manual` is outside `pytest.ini`'s
 `test_txn_block_fuzz.py` is a Jepsen-style consistency test for transactional
 blocks (`DO $$ ... $$`). Client threads run blocks against every instance of a
 synchronous tier at once, while an optional nemesis kills, pauses and
-restarts instances underneath them. Only sharded tables are covered,
-because DML on a global table inside a block is not supported.
+restarts instances underneath them. A block works either on sharded tables
+or on global tables, never on both.
 
 ```
 CI=1 uv run pytest test/manual/test_txn_block_fuzz.py -s
@@ -38,6 +38,9 @@ can be replayed.
   unique elements to others; the history is checked for serializability,
   which also catches write skew, read skew, and duplicated or aborted
   appends.
+- **gbank** and **gappend** are the same workloads on `DISTRIBUTED GLOBALLY`
+  tables. After the run, every instance must also hold the same `gbank`
+  rows as the raft leader.
 
 ### Checking the append history
 
@@ -45,7 +48,7 @@ The check runs through [elle-cli], a standalone jar that needs Java 21. The
 jar is downloaded on first use into `~/.cache/elle-cli` (or
 `$XDG_CACHE_HOME/elle-cli`) and verified against a pinned checksum;
 `ELLE_CLI_JAR` points at a jar of your own instead. Without `java` the
-append workload fails before the cluster is deployed.
+append workloads fail before the cluster is deployed.
 
 ```
 FUZZ_WORKLOAD=append CI=1 uv run pytest test/manual/test_txn_block_fuzz.py -s
