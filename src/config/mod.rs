@@ -3292,6 +3292,11 @@ tarantool::define_str_enum! {
         /// Write-ahead log is not maintained. A node with wal_mode = none can’t be replication master;
         None = "none",
         /// Fibers wait for their data to be written to the write-ahead log (no fsync(2));
+        ///
+        /// The tail of the log therefore is not guaranteed to be durable and lives in OS or disk
+        /// caches and thus can be lost on a host crash. Some raft state is exempt and is
+        /// always fsynced, see `traft::transaction_raft`; the rest of the raft log follows
+        /// this setting, see `traft::transaction_raft_replayable`.
         #[default]
         Write = "write",
         /// Fibers wait for their data, fsync(2) follows each write(2);
