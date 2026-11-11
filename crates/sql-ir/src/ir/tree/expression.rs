@@ -17,6 +17,12 @@ impl<'n> Nodes {
         self.expr_children_of(self.get(current), make_row_leaf)
     }
 
+    /// [`Self::expr_iter`] of a node that is already taken from the arena.
+    #[must_use]
+    pub fn expr_iter_of(&'n self, node: Node<'n>, make_row_leaf: bool) -> ChildIds<'n> {
+        self.expr_children_of(Some(node), make_row_leaf)
+    }
+
     fn expr_children_of(&'n self, node: Option<Node<'n>>, make_row_leaf: bool) -> ChildIds<'n> {
         match node {
             Some(Node::Expression(Expression::Row(Row { list, .. })))

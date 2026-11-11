@@ -16,7 +16,8 @@ use crate::ir::node::{
 };
 use crate::ir::operator::{Bool, OrderByElement, OrderByEntity, OrderByType, Unary};
 use crate::ir::transformation::redistribution::MotionPolicy;
-use crate::ir::tree::traversal::{Arena, EveryPath, NodeIter, PostOrder};
+use crate::ir::tree::children::ChildIds;
+use crate::ir::tree::traversal::{visit_post_by_node, Arena, EveryPath};
 use crate::ir::tree::Snapshot;
 use crate::ir::types::CastType;
 use crate::ir::Plan;
@@ -545,52 +546,6 @@ pub struct SyntaxNodes {
     pub(crate) arena: Vec<SyntaxNode>,
     /// A stack with syntax node identifiers (required on the tree building step).
     stack: Vec<usize>,
-}
-
-#[derive(Debug)]
-pub struct SyntaxIterator<'n> {
-    current: usize,
-    child: usize,
-    nodes: &'n SyntaxNodes,
-}
-
-impl<'n> SyntaxNodes {
-    #[must_use]
-    pub fn iter(&'n self, current: usize) -> SyntaxIterator<'n> {
-        SyntaxIterator {
-            current,
-            child: 0,
-            nodes: self,
-        }
-    }
-}
-
-impl Iterator for SyntaxIterator<'_> {
-    type Item = usize;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        syntax_next(self).copied()
-    }
-}
-
-fn syntax_next<'nodes>(iter: &mut SyntaxIterator<'nodes>) -> Option<&'nodes usize> {
-    match iter.nodes.arena.get(iter.current) {
-        Some(SyntaxNode { left, right, .. }) => {
-            if iter.child == 0 {
-                iter.child += 1;
-                if let Some(left_id) = left {
-                    return Some(left_id);
-                }
-            }
-            let right_idx = iter.child - 1;
-            if right_idx < right.len() {
-                iter.child += 1;
-                return Some(&right[right_idx]);
-            }
-            None
-        }
-        None => None,
-    }
 }
 
 impl<'nodes> Arena for &'nodes SyntaxNodes {
@@ -1252,13 +1207,17 @@ impl<'p> SyntaxPlan<'p> {
 
     fn expression_subtree_contains_or(&self, expr_id: NodeId) -> bool {
         let plan = self.plan.get_ir_plan();
-        PostOrder::new(
+        // `Err` stops the walk at the first OR.
+        visit_post_by_node(
             &plan.nodes,
-            |node| plan.nodes.expr_iter(node, true),
+            |_, node| plan.nodes.expr_iter_of(node, true),
             expr_id,
+            |_, node| match node {
+                Node::Expression(Expression::Bool(BoolExpr { op: Bool::Or, .. })) => Err(()),
+                _ => Ok(()),
+            },
         )
-        .expressions()
-        .any(|(_, expr)| matches!(expr, Expression::Bool(BoolExpr { op: Bool::Or, .. })))
+        .is_err()
     }
 
     fn add_group_by(&mut self, id: NodeId) {
@@ -2764,27 +2723,32 @@ impl<'p> SyntaxPlan<'p> {
     fn gather_selects(&self) -> Result<Vec<Select>, SbroadError> {
         let mut selects: Vec<Select> = Vec::new();
         let top = self.get_top()?;
-        let dfs = PostOrder::new(&self.nodes, |node| self.nodes.iter(node), top);
-        for (pos, node) in dfs {
-            if pos == top {
-                let select = Select::new(self, None, None, pos)?;
-                if let Some(s) = select {
-                    selects.push(s);
+        visit_post_by_node(
+            &self.nodes,
+            |_, node: &SyntaxNode| node.left.iter().chain(&node.right).copied(),
+            top,
+            |pos, node| {
+                if pos == top {
+                    let select = Select::new(self, None, None, pos)?;
+                    if let Some(s) = select {
+                        selects.push(s);
+                    }
                 }
-            }
-            if let Some(left) = node.left {
-                let select = Select::new(self, Some(pos), Some(Branch::Left), left)?;
-                if let Some(s) = select {
-                    selects.push(s);
+                if let Some(left) = node.left {
+                    let select = Select::new(self, Some(pos), Some(Branch::Left), left)?;
+                    if let Some(s) = select {
+                        selects.push(s);
+                    }
                 }
-            }
-            for right in &node.right {
-                let select = Select::new(self, Some(pos), Some(Branch::Right), *right)?;
-                if let Some(s) = select {
-                    selects.push(s);
+                for right in &node.right {
+                    let select = Select::new(self, Some(pos), Some(Branch::Right), *right)?;
+                    if let Some(s) = select {
+                        selects.push(s);
+                    }
                 }
-            }
-        }
+                Ok::<_, SbroadError>(())
+            },
+        )?;
 
         Ok(selects)
     }
@@ -2808,21 +2772,6 @@ impl<'p> SyntaxPlan<'p> {
             plan,
             snapshot: Snapshot::Latest,
         }
-    }
-
-    /// The nodes must come in post-order.
-    fn add_plan_subtree<'n>(
-        &mut self,
-        nodes: impl Iterator<Item = (NodeId, Node<'n>)>,
-        top: NodeId,
-    ) -> Result<(), SbroadError> {
-        for (id, node) in nodes {
-            self.add_plan_node(id, node);
-            if id == top {
-                self.set_top(self.nodes.next_id() - 1)?;
-            }
-        }
-        Ok(())
     }
 
     /// Build the syntax tree of the subtree of the execution plan under `top`.
@@ -2859,32 +2808,37 @@ impl<'p> SyntaxPlan<'p> {
 
         // Wrap plan's nodes and preserve their ids. The SQL text repeats
         // a shared subtree at each use, so the plan is walked along every path.
+        let mut add = |id: NodeId, node: Node<'p>| {
+            sp.add_plan_node(id, node);
+            if id == top {
+                sp.set_top(sp.nodes.next_id() - 1)?;
+            }
+            Ok::<_, SbroadError>(())
+        };
         match snapshot {
-            Snapshot::Latest => sp.add_plan_subtree(
-                PostOrder::new_by_node(
-                    EveryPath(&ir_plan.nodes),
-                    |id, node| {
-                        (!is_leaf(id, &node))
-                            .then(|| ir_plan.subtree_iter_of(node))
-                            .into_iter()
-                            .flatten()
-                    },
-                    top,
-                ),
+            Snapshot::Latest => visit_post_by_node(
+                EveryPath(&ir_plan.nodes),
+                |id, node| {
+                    if is_leaf(id, &node) {
+                        ChildIds::empty()
+                    } else {
+                        ir_plan.subtree_iter_of(node)
+                    }
+                },
                 top,
+                &mut add,
             )?,
-            Snapshot::Oldest => sp.add_plan_subtree(
-                PostOrder::new_by_node(
-                    EveryPath(&ir_plan.nodes),
-                    |id, node| {
-                        (!is_leaf(id, &node))
-                            .then(|| ir_plan.flashback_subtree_iter_of(node))
-                            .into_iter()
-                            .flatten()
-                    },
-                    top,
-                ),
+            Snapshot::Oldest => visit_post_by_node(
+                EveryPath(&ir_plan.nodes),
+                |id, node| {
+                    if is_leaf(id, &node) {
+                        ChildIds::empty()
+                    } else {
+                        ir_plan.flashback_subtree_iter_of(node)
+                    }
+                },
                 top,
+                &mut add,
             )?,
         }
         sp.move_proj_under_scan()?;

@@ -43,6 +43,7 @@ impl<'plan> Plan {
 
     /// [`Self::subtree_iter`] of a node that is already taken from the arena.
     #[must_use]
+    #[inline]
     pub fn subtree_iter_of(&'plan self, node: Node<'plan>) -> ChildIds<'plan> {
         self.subtree_children(Some(node), SUBTREE)
     }
@@ -73,6 +74,7 @@ impl<'plan> Plan {
     /// [`Self::subtree_iter_of`] over the oldest snapshot: the UNDO
     /// transformation log gives the original filters and join conditions.
     #[must_use]
+    #[inline]
     pub fn flashback_subtree_iter_of(&'plan self, node: Node<'plan>) -> ChildIds<'plan> {
         let opts = SubtreeOpts {
             snapshot: Snapshot::Oldest,
@@ -104,6 +106,7 @@ impl<'plan> Plan {
     /// [`Self::exec_plan_subtree_output_first_iter`] of a node that is already
     /// taken from the arena.
     #[must_use]
+    #[inline]
     pub fn exec_plan_subtree_iter_of(
         &'plan self,
         node: Node<'plan>,

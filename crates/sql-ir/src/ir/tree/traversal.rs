@@ -74,6 +74,13 @@ pub trait Arena: Copy {
     fn is_entered_once(_node: &Self::Node) -> bool {
         false
     }
+
+    /// [`Self::node`] for the recursive visitor: inlined into it, so that the
+    /// visitor matches on the node only once.
+    #[inline(always)]
+    fn node_inlined(self, id: Self::Id) -> Option<Self::Node> {
+        self.node(id)
+    }
 }
 
 impl<'nodes> Arena for &'nodes Nodes {
@@ -82,7 +89,15 @@ impl<'nodes> Arena for &'nodes Nodes {
 
     #[inline]
     fn node(self, id: NodeId) -> Option<Node<'nodes>> {
-        self.get(id)
+        self.get_inlined(id)
+    }
+
+    // With the lookup inlined, LLVM merges its match with the match of the
+    // child constructor and does not build `Node` in memory. `PostOrder` does
+    // not use it: there the inlined lookup makes the by-id walks slower.
+    #[inline(always)]
+    fn node_inlined(self, id: NodeId) -> Option<Node<'nodes>> {
+        self.get_inlined(id)
     }
 
     /// The body of a CTE has a parent per reference. A subquery has a parent
@@ -117,6 +132,11 @@ impl<A: Arena> Arena for EveryPath<A> {
     #[inline]
     fn node(self, id: A::Id) -> Option<A::Node> {
         self.0.node(id)
+    }
+
+    #[inline(always)]
+    fn node_inlined(self, id: A::Id) -> Option<A::Node> {
+        self.0.node_inlined(id)
     }
 }
 
@@ -158,6 +178,12 @@ pub struct PostOrder<A: Arena, C, I> {
 /// The children of a node for [`PostOrder`].
 pub trait Children<A: Arena, I> {
     fn children(&mut self, id: A::Id, node: &A::Node) -> I;
+}
+
+impl<A: Arena, I, C: Children<A, I>> Children<A, I> for &mut C {
+    fn children(&mut self, id: A::Id, node: &A::Node) -> I {
+        (**self).children(id, node)
+    }
 }
 
 /// Children found by the node id. The child iterator gets the node from the
@@ -284,6 +310,75 @@ where
             }
         }
     }
+}
+
+/// Post-order walk on the native stack, the recursive form of
+/// [`PostOrder::new`]: calls `f` for each node after its children. An error
+/// stops the walk. The state of the walk lives in the native frames, so it is
+/// cheaper than [`PostOrder`] when the caller does not need an iterator.
+pub fn visit_post<A, F, I, V, E>(arena: A, children_fn: F, root: A::Id, mut f: V) -> Result<(), E>
+where
+    A: Arena,
+    F: FnMut(A::Id) -> I,
+    I: Iterator<Item = A::Id>,
+    V: FnMut(A::Id, A::Node) -> Result<(), E>,
+{
+    walk(arena, &mut ById(children_fn), root, 0, &mut f)
+}
+
+/// [`visit_post`] that gives the node to `children_fn`, as
+/// [`PostOrder::new_by_node`] does.
+pub fn visit_post_by_node<A, F, I, V, E>(
+    arena: A,
+    children_fn: F,
+    root: A::Id,
+    mut f: V,
+) -> Result<(), E>
+where
+    A: Arena,
+    A::Node: Clone,
+    F: FnMut(A::Id, A::Node) -> I,
+    I: Iterator<Item = A::Id>,
+    V: FnMut(A::Id, A::Node) -> Result<(), E>,
+{
+    walk(arena, &mut ByNode(children_fn), root, 0, &mut f)
+}
+
+/// The recursion depth after which [`walk`] continues with [`PostOrder`]. The
+/// SQL code runs on fiber stacks of 512 KiB, and plans can be thousands of
+/// levels deep (long CTE chains, IN lists). 128 levels cover the usual plans
+/// and take at most about 40 KiB of stack in a release build, 104 KiB in a
+/// debug build.
+const MAX_RECURSION: u32 = 128;
+
+fn walk<A, C, I, V, E>(
+    arena: A,
+    children: &mut C,
+    id: A::Id,
+    depth: u32,
+    f: &mut V,
+) -> Result<(), E>
+where
+    A: Arena,
+    C: Children<A, I>,
+    I: Iterator<Item = A::Id>,
+    V: FnMut(A::Id, A::Node) -> Result<(), E>,
+{
+    if depth == MAX_RECURSION {
+        for (id, node) in PostOrder::with_children(arena, children, id) {
+            f(id, node)?;
+        }
+        return Ok(());
+    }
+    // A node that is absent from the arena is skipped with its subtree, as
+    // in `PostOrder`.
+    let Some(node) = arena.node_inlined(id) else {
+        return Ok(());
+    };
+    for child in children.children(id, &node) {
+        walk(arena, children, child, depth + 1, f)?;
+    }
+    f(id, node)
 }
 
 /// Typed views of an iterator over plan nodes.
