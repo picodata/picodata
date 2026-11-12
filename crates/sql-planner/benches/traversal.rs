@@ -26,6 +26,7 @@
 //! itself first: the time of a case in one run of all the cases has moved by
 //! 17% between two runs of the same binary.
 
+use std::convert::Infallible;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use criterion::{black_box, criterion_group, Criterion};
@@ -34,7 +35,8 @@ use sql_frontend::frontend::sql::transform_into_plan;
 use sql_ir::ir::node::expression::Expression;
 use sql_ir::ir::node::relational::Relational;
 use sql_ir::ir::node::{Motion, Node, NodeId};
-use sql_ir::ir::tree::traversal::{EveryPath, PostOrder};
+use sql_ir::ir::tree::children::ChildIds;
+use sql_ir::ir::tree::traversal::{visit_post, visit_post_by_node, EveryPath, PostOrder};
 use sql_ir::ir::tree::Snapshot;
 use sql_ir::ir::Plan;
 
@@ -178,26 +180,141 @@ fn exec_subtree_post_by_node(cases: &[Prepared]) -> usize {
 }
 
 /// The child iterator of `SyntaxPlan::new` in sql-executor's
-/// `backend/sql/tree.rs`: its shape, an `Option` flattened into the
-/// iterator, is part of the cost. `cut` keeps the leaf test without cutting;
-/// `black_box` keeps LLVM from folding the test away.
+/// `backend/sql/tree.rs` over the oldest snapshot. `cut` keeps the leaf test
+/// without cutting; `black_box` keeps LLVM from folding the test away.
+fn sql_gen_children<'p>(
+    p: &'p Prepared,
+    cut: bool,
+) -> impl FnMut(NodeId, Node<'p>) -> ChildIds<'p> {
+    move |_, node| {
+        if matches!(node, Node::Relational(Relational::Motion(_))) && cut {
+            ChildIds::empty()
+        } else {
+            p.plan.flashback_subtree_iter_of(node)
+        }
+    }
+}
+
 fn sql_gen_post_by_node(cases: &[Prepared]) -> usize {
     let cut = black_box(false);
     cases
         .iter()
         .map(|p| {
-            PostOrder::new_by_node(
-                EveryPath(&p.plan.nodes),
+            PostOrder::new_by_node(EveryPath(&p.plan.nodes), sql_gen_children(p, cut), p.top)
+                .count()
+        })
+        .sum()
+}
+
+// The same walks with the recursive visitor.
+
+fn visit_by_id<I: Iterator<Item = NodeId>>(
+    p: &Prepared,
+    children: impl FnMut(NodeId) -> I,
+    root: NodeId,
+) -> usize {
+    let mut visited = 0usize;
+    visit_post(&p.plan.nodes, children, root, |_, _| {
+        visited += 1;
+        Ok::<_, Infallible>(())
+    })
+    .unwrap();
+    visited
+}
+
+fn visit_by_node<'p, I: Iterator<Item = NodeId>>(
+    p: &'p Prepared,
+    children: impl FnMut(NodeId, Node<'p>) -> I,
+    root: NodeId,
+) -> usize {
+    let mut visited = 0usize;
+    visit_post_by_node(&p.plan.nodes, children, root, |_, _| {
+        visited += 1;
+        Ok::<_, Infallible>(())
+    })
+    .unwrap();
+    visited
+}
+
+fn rel_visit(cases: &[Prepared]) -> usize {
+    cases
+        .iter()
+        .map(|p| visit_by_id(p, |id| p.plan.nodes.rel_iter(id), p.top))
+        .sum()
+}
+
+fn subtree_visit(cases: &[Prepared]) -> usize {
+    cases
+        .iter()
+        .map(|p| visit_by_id(p, |id| p.plan.subtree_iter(id), p.top))
+        .sum()
+}
+
+fn exec_subtree_visit(cases: &[Prepared]) -> usize {
+    let mut visited = 0;
+    for p in cases {
+        for &root in &p.exec_roots {
+            visited += visit_by_id(
+                p,
+                |id| p.plan.exec_plan_subtree_iter(id, Snapshot::Oldest),
+                root,
+            );
+        }
+    }
+    visited
+}
+
+fn expr_visit(cases: &[Prepared]) -> usize {
+    let mut visited = 0;
+    for p in cases {
+        for &root in &p.expr_roots {
+            visited += visit_by_id(p, |id| p.plan.nodes.expr_iter(id, false), root);
+        }
+    }
+    visited
+}
+
+fn subtree_visit_by_node(cases: &[Prepared]) -> usize {
+    cases
+        .iter()
+        .map(|p| visit_by_node(p, |_, node| p.plan.subtree_iter_of(node), p.top))
+        .sum()
+}
+
+fn exec_subtree_visit_by_node(cases: &[Prepared]) -> usize {
+    let mut visited = 0;
+    for p in cases {
+        for &root in &p.exec_roots {
+            visited += visit_by_node(
+                p,
                 |_, node| {
-                    let leaf = matches!(&node, Node::Relational(Relational::Motion(_))) && cut;
-                    (!leaf)
-                        .then(|| p.plan.flashback_subtree_iter_of(node))
-                        .into_iter()
-                        .flatten()
+                    p.plan
+                        .exec_plan_subtree_iter_of(node, Snapshot::Oldest, false)
                 },
+                root,
+            );
+        }
+    }
+    visited
+}
+
+fn sql_gen_visit_by_node(cases: &[Prepared]) -> usize {
+    let cut = black_box(false);
+    cases
+        .iter()
+        .map(|p| {
+            let mut visited = 0usize;
+            visit_post_by_node(
+                EveryPath(&p.plan.nodes),
+                sql_gen_children(p, cut),
                 p.top,
+                |_, _| {
+                    visited += 1;
+                    Ok::<_, Infallible>(())
+                },
             )
-            .count()
+            .unwrap();
+            visited
         })
         .sum()
 }
@@ -242,7 +359,7 @@ fn lookup_expression(cases: &[Prepared]) -> usize {
 
 type Bench = (&'static str, fn(&[Prepared]) -> usize);
 
-const BENCHES: [Bench; 10] = [
+const BENCHES: [Bench; 17] = [
     ("rel_post", rel_post),
     ("subtree_post", subtree_post),
     ("exec_subtree_post", exec_subtree_post),
@@ -250,6 +367,13 @@ const BENCHES: [Bench; 10] = [
     ("subtree_post_by_node", subtree_post_by_node),
     ("exec_subtree_post_by_node", exec_subtree_post_by_node),
     ("sql_gen_post_by_node", sql_gen_post_by_node),
+    ("rel_visit", rel_visit),
+    ("subtree_visit", subtree_visit),
+    ("exec_subtree_visit", exec_subtree_visit),
+    ("expr_visit", expr_visit),
+    ("subtree_visit_by_node", subtree_visit_by_node),
+    ("exec_subtree_visit_by_node", exec_subtree_visit_by_node),
+    ("sql_gen_visit_by_node", sql_gen_visit_by_node),
     ("lookup_node", lookup_node),
     ("lookup_relation", lookup_relation),
     ("lookup_expression", lookup_expression),
