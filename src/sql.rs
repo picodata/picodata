@@ -1722,6 +1722,39 @@ fn view_ddl_is_allowed(governor_op_id: Option<u64>) -> bool {
     governor_op_id.is_some() || error_injection::is_enabled("ALLOW_USER_VIEW_DDL")
 }
 
+/// The `format` of a view for `_pico_view`: the output columns of the plan of
+/// the view query, with the explicit names of the view already applied. The
+/// entries are the same as the `format` of a table, so the information views
+/// can read both the same way.
+///
+/// The list says what the columns were when the view was created. It is for
+/// display: the query is planned anew on every use, so the columns of the
+/// view are always those of the query, and a column added to a table behind
+/// the view does not appear here.
+fn view_format(plan: &IrPlan) -> Result<Vec<tarantool::space::Field>, SbroadError> {
+    let top = plan.get_top()?;
+    plan.columns_of(top)?
+        .map(|column| {
+            let column = column?;
+            // A column of an unknown type is stored as `any`: the types of
+            // some expressions (e.g. of a NULL literal) cannot be derived.
+            let field_type = match column.r#type.get() {
+                Some(ty) => FieldType::from(ty),
+                None => FieldType::Any,
+            };
+            // As in PostgreSQL, where `information_schema.columns` reports
+            // every column of a view as nullable: the plan tracks the
+            // nullability of no expression, so any column of a view counts
+            // as nullable.
+            Ok(tarantool::space::Field {
+                name: column.name_owned().to_string(),
+                field_type,
+                is_nullable: true,
+            })
+        })
+        .collect()
+}
+
 fn check_column_types<'a>(
     columns: impl Iterator<Item = &'a sql::ir::ddl::ColumnDef>,
     governor_op_id: Option<u64>,
@@ -1962,6 +1995,7 @@ fn ddl_ir_node_to_op_or_result(
                 id: storage.pico_view.next_id()?,
                 name: name.clone(),
                 columns: columns.clone(),
+                format: view_format(&plan)?,
                 query,
                 owner: current_user,
             };

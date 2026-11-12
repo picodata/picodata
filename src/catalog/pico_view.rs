@@ -7,9 +7,7 @@ use crate::storage::index_by_ids_unchecked;
 use crate::storage::space_by_id_unchecked;
 use crate::storage::SystemTable;
 use crate::storage::ToEntryIter;
-use crate::storage::MP_SERDE;
-use serde::Deserialize;
-use serde::Serialize;
+use crate::storage::MP_CUSTOM;
 use smol_str::SmolStr;
 use tarantool::index::FieldType as IndexFieldType;
 use tarantool::index::Index;
@@ -17,6 +15,7 @@ use tarantool::index::IndexIteratorV2;
 use tarantool::index::IndexType;
 use tarantool::index::IteratorType;
 use tarantool::index::Part;
+use tarantool::msgpack;
 use tarantool::session::UserId;
 use tarantool::space::Field;
 use tarantool::space::FieldType;
@@ -26,8 +25,6 @@ use tarantool::space::SpaceType;
 use tarantool::space::SystemSpace;
 use tarantool::space::TypedArray;
 use tarantool::space::UpdateOps;
-use tarantool::tuple::Encode;
-use tarantool::tuple::Tuple;
 
 ////////////////////////////////////////////////////////////////////////////////
 // ViewDef
@@ -41,13 +38,21 @@ pub type ViewId = u32;
 ///
 /// A view is a named query. The query is inlined into every statement that
 /// references the view, so the view has no space and no data of its own.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, msgpack::Encode, msgpack::Decode, PartialEq, Eq)]
 pub struct ViewDef {
     pub id: ViewId,
     pub name: SmolStr,
     /// Explicit names of the view columns. Empty when the view uses the
     /// column names of its query.
     pub columns: Vec<SmolStr>,
+    /// The columns of the view with their types, as they were when the view
+    /// was created. The entry is the same as the `format` of a table in
+    /// `_pico_table`, so the information views can read both the same way.
+    ///
+    /// The list is for display only: the query is planned anew on every use,
+    /// so the columns of the view are always those of the query, and a column
+    /// added to a table behind the view does not appear here.
+    pub format: Vec<Field>,
     /// The text of the query that defines the view.
     pub query: SmolStr,
     /// `false` while the view is being created or dropped.
@@ -56,13 +61,11 @@ pub struct ViewDef {
     pub owner: UserId,
 }
 
-impl Encode for ViewDef {}
-
 impl ViewDef {
     /// Index (0-based) of field "operable" in the `_pico_view` table format.
-    pub const FIELD_OPERABLE: usize = 4;
+    pub const FIELD_OPERABLE: usize = 5;
     /// Index (0-based) of field "schema_version" in the `_pico_view` table format.
-    pub const FIELD_SCHEMA_VERSION: usize = 5;
+    pub const FIELD_SCHEMA_VERSION: usize = 6;
 
     /// Format of the `_pico_view` global table.
     #[inline(always)]
@@ -71,6 +74,8 @@ impl ViewDef {
             Field::from(("id", FieldType::Unsigned)).is_nullable(false),
             Field::from(("name", FieldType::String)).is_nullable(false),
             Field::from(("columns", FieldType::Array(TypedArray::String))).is_nullable(false),
+            // The entries are msgpack maps, as in the `format` of `_pico_table`.
+            Field::from(("format", FieldType::Array(TypedArray::Any))).is_nullable(false),
             Field::from(("query", FieldType::String)).is_nullable(false),
             Field::from(("operable", FieldType::Boolean)).is_nullable(false),
             Field::from(("schema_version", FieldType::Unsigned)).is_nullable(false),
@@ -85,6 +90,10 @@ impl ViewDef {
             id: 3,
             name: "v".into(),
             columns: vec!["a".into(), "b".into()],
+            format: vec![
+                Field::from(("a", FieldType::Integer)).is_nullable(true),
+                Field::from(("b", FieldType::String)).is_nullable(true),
+            ],
             query: "SELECT x, y FROM t".into(),
             operable: true,
             schema_version: 421,
@@ -152,6 +161,7 @@ impl PicoView {
             id              UNSIGNED  NOT NULL,
             name            TEXT      NOT NULL,
             columns         TEXT[]    NOT NULL,
+            format          ANY[]     NOT NULL,
             query           TEXT      NOT NULL,
             operable        BOOLEAN   NOT NULL,
             schema_version  UNSIGNED  NOT NULL,
@@ -206,8 +216,10 @@ impl PicoView {
         if !self.is_created()? {
             return Ok(None);
         }
-        let tuple = self.space.get(&[id])?;
-        tuple.as_ref().map(Tuple::decode).transpose()
+        let Some(tuple) = self.space.get(&[id])? else {
+            return Ok(None);
+        };
+        Ok(Some(tarantool::msgpack::decode(tuple.data())?))
     }
 
     /// The catalog upgrade creates the name index in the step after the
@@ -220,8 +232,10 @@ impl PicoView {
         if !self.is_created()? {
             return Ok(None);
         }
-        let tuple = self.index_name.get(&[name])?;
-        tuple.as_ref().map(Tuple::decode).transpose()
+        let Some(tuple) = self.index_name.get(&[name])? else {
+            return Ok(None);
+        };
+        Ok(Some(tarantool::msgpack::decode(tuple.data())?))
     }
 
     /// The identifier for a new view: one more than the largest identifier
@@ -241,7 +255,9 @@ impl PicoView {
 
     #[inline]
     pub fn put(&self, view: &ViewDef, cache: &CatalogCache) -> tarantool::Result<()> {
-        let tuple = self.space.replace(view)?;
+        let tuple = self.space.replace(tarantool::tuple::RawBytes::new(
+            &tarantool::msgpack::encode(view),
+        ))?;
         cache.put_view(&tuple);
         Ok(())
     }
@@ -275,7 +291,7 @@ impl Default for PicoView {
     }
 }
 
-impl ToEntryIter<MP_SERDE> for PicoView {
+impl ToEntryIter<MP_CUSTOM> for PicoView {
     type Entry = ViewDef;
 
     #[inline(always)]

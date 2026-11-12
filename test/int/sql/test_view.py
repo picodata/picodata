@@ -32,8 +32,15 @@ def test_create_and_query_view(cluster: Cluster):
     assert ddl["row_count"] == 1
 
     # The view is a record in `_pico_view`, there is no space behind it.
-    [[id, name, columns, query, operable, schema_version, owner]] = view_rows(i1)
+    # `format` holds the columns of the view with their types, as the `format`
+    # of a table in `_pico_table` does. Every column of a view counts as
+    # nullable: the plan tracks the nullability of no expression.
+    [[id, name, columns, format, query, operable, schema_version, owner]] = view_rows(i1)
     assert [id, name, columns, query, operable] == [1, "v", [], "SELECT a, b FROM t WHERE a > 1", True]
+    assert format == [
+        {"name": "a", "field_type": "integer", "is_nullable": True},
+        {"name": "b", "field_type": "string", "is_nullable": True},
+    ]
     assert schema_version > 0
     assert [[owner]] == i1.sql("SELECT id FROM _pico_user WHERE name = 'pico_service'", sudo=True)
     assert i1.sql("SELECT name FROM _pico_table WHERE name = 'v'", sudo=True) == []
@@ -447,7 +454,7 @@ def upgrade_catalog(cluster: Cluster, instance: Instance):
         """
         CREATE TABLE _pico_view (
             id UNSIGNED NOT NULL, name TEXT NOT NULL, columns TEXT[] NOT NULL,
-            query TEXT NOT NULL, operable BOOLEAN NOT NULL,
+            format ANY[] NOT NULL, query TEXT NOT NULL, operable BOOLEAN NOT NULL,
             schema_version UNSIGNED NOT NULL, owner UNSIGNED NOT NULL,
             PRIMARY KEY (id)
         )

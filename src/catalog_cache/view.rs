@@ -74,7 +74,7 @@ impl ViewCache {
 ////////////////////////////////////////////////////////////////////////////////
 
 fn decode_view(tuple: &Tuple) -> ViewDef {
-    tuple.decode().unwrap_or_else(|e| {
+    tarantool::msgpack::decode(tuple.data()).unwrap_or_else(|e| {
         panic!(
             "failed to decode {} row {tuple:?}: {e}",
             PicoView::TABLE_NAME

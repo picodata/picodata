@@ -1145,6 +1145,7 @@ pub enum Ddl {
         id: ViewId,
         name: SmolStr,
         columns: Vec<SmolStr>,
+        format: Vec<Field>,
         query: SmolStr,
         owner: UserId,
     },

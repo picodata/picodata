@@ -68,6 +68,7 @@
 * `id`: (_unsigned_)
 * `name`: (_string_)
 * `columns`: (_text[]_)
+* `format`: (_array_)
 * `query`: (_string_)
 * `operable`: (_boolean_)
 * `schema_version`: (_unsigned_)

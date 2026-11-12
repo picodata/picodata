@@ -2725,6 +2725,7 @@ impl NodeImpl {
                 id,
                 name,
                 columns,
+                format,
                 query,
                 owner,
             } => {
@@ -2732,6 +2733,7 @@ impl NodeImpl {
                     id,
                     name,
                     columns,
+                    format,
                     query,
                     operable: false,
                     schema_version,
