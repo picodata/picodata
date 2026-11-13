@@ -14,7 +14,7 @@ use tarantool::tuple::Tuple;
 
 #[derive(Default)]
 pub struct TableCache {
-    by_id: AHashMap<SpaceId, TableDef>,
+    pub by_id: AHashMap<SpaceId, TableDef>,
     by_name: AHashMap<SmolStr, SpaceId>,
 }
 

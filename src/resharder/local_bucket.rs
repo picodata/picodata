@@ -100,3 +100,16 @@ pub fn write_local_buckets(buckets: Vec<VshardBucketRecord>, version: u64) -> Re
     })?;
     Ok(())
 }
+
+pub fn delete_local_buckets(range: BucketIdRange, version: u64) -> Result<()> {
+    transaction(|| -> Result<()> {
+        for bucket_id in range {
+            SPACE_BUCKET.delete(&[bucket_id])?;
+        }
+
+        set_local_bucket_state_version(version)?;
+
+        Ok(())
+    })?;
+    Ok(())
+}

@@ -2,11 +2,14 @@
 //! simulated code behind a trait, so that multiple isolated instances can be
 //! run in one process for the purpose of simulation testing.
 
+use crate::catalog::pico_bucket::BucketIdRange;
 use crate::catalog_cache::CatalogCache;
 use crate::config::AlterSystemParametersRef;
 use crate::instance::InstanceName;
 use crate::resharder;
 use crate::resharder::local_bucket;
+use crate::resharder::sharded_tables::ShardedTableInfo;
+use crate::resharder::sharded_tables::TableData;
 use crate::resharder::ReshardingStatus;
 use crate::sharding;
 use crate::storage;
@@ -140,6 +143,12 @@ pub trait Platform {
     /// Real implementation redirects to [`local_bucket::write_local_buckets`].
     fn write_local_buckets(&self, buckets: Vec<VshardBucketRecord>, version: u64) -> Result<()>;
 
+    /// Delete given records from local `_bucket` space in a transaction.
+    /// Update `local_bucket_state_version` in the same transaction.
+    ///
+    /// Real implementation redirects to [`local_bucket::delete_local_buckets`].
+    fn delete_local_buckets(&self, range: BucketIdRange, version: u64) -> Result<()>;
+
     /// Get current value of `local_bucket_state_version`.
     ///
     /// Real implementation redirects to [`storage::local_bucket_state_version`].
@@ -164,6 +173,11 @@ pub trait Platform {
     ///
     /// Real implementation redirects to [`box_schema_version`].
     fn box_schema_version(&self) -> u64;
+
+    /// Lookup info about sharded tables belonging to `tier`.
+    ///
+    /// Real implementation redirects to [`resharder::sharded_tables::lookup_sharded_table_info`].
+    fn lookup_sharded_table_info(&self, tier: &str) -> Result<Vec<ShardedTableInfo>>;
 
     /// Returns an index iterator over the bucket_id index selected on the given
     /// `bucket_id`.
@@ -199,6 +213,13 @@ pub trait Platform {
         index_id: IndexId,
         tuple_data: &[u8],
     ) -> Result<TuplePosition>;
+
+    /// Delete sharded table records.
+    ///
+    /// Called during resharding cleanup stage on the sender side.
+    ///
+    /// Real implementation redirects to [`resharder::sharded_tables::delete_sharded_table_data`].
+    fn delete_sharded_table_data(&self, tables_keys: &[TableData]) -> Result<()>;
 
     //
     // vshard refs/locks/router/move
@@ -351,6 +372,10 @@ impl Platform for node::Node {
         local_bucket::write_local_buckets(buckets, version)
     }
 
+    fn delete_local_buckets(&self, range: BucketIdRange, version: u64) -> Result<()> {
+        local_bucket::delete_local_buckets(range, version)
+    }
+
     fn local_bucket_state_version(&self) -> Result<u64> {
         Ok(storage::local_bucket_state_version()?)
     }
@@ -366,6 +391,16 @@ impl Platform for node::Node {
 
     fn box_schema_version(&self) -> u64 {
         box_schema_version()
+    }
+
+    fn lookup_sharded_table_info(&self, tier: &str) -> Result<Vec<ShardedTableInfo>> {
+        let catalog_cache = &self.catalog_cache;
+        let res = resharder::sharded_tables::lookup_sharded_table_info(catalog_cache, tier);
+        Ok(res)
+    }
+
+    fn delete_sharded_table_data(&self, tables_keys: &[TableData]) -> Result<()> {
+        resharder::sharded_tables::delete_sharded_table_data(tables_keys)
     }
 
     fn sched_move_enqueue_and_wait(&self, timeout: Duration) -> Result<()> {

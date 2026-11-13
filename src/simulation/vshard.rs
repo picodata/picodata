@@ -15,7 +15,16 @@ pub fn pretend_vshard_on_commit_trigger(instance: &PretendInstance, entry: &Shar
             }
         }
 
+        ShardedEntry::DeleteBuckets { range, .. } => {
+            for bucket_id in range.clone() {
+                bucket_commit_delete(instance, bucket_id);
+            }
+        }
+
         ShardedEntry::SetVersion { .. } => {}
+
+        // The trigger is on `_bucket`, user tables don't fire it.
+        ShardedEntry::DeleteTableData { .. } => return,
     }
 
     instance.vshard_bucket_generation.update(|v| v + 1);
@@ -40,6 +49,13 @@ fn bucket_commit_update(instance: &PretendInstance, bucket: &VshardBucketRecord)
 
     bucket_ref.ro_lock = !bucket.state.is_readable();
     bucket_ref.rw_lock = !bucket.state.is_writable();
+}
+
+/// Ported from `vshard/storage/init.lua` `bucket_commit_delete`
+fn bucket_commit_delete(instance: &PretendInstance, bucket_id: u64) {
+    let mut bucket_refs = instance.bucket_refs.borrow_mut();
+
+    bucket_refs.remove(&bucket_id);
 }
 
 /// Ported from `vshard/storage/init.lua` `bucket_check_state`

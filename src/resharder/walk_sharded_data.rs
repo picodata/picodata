@@ -469,6 +469,7 @@ fn chunking_failed(e: BoxError, mode: WalkShardedDataMode) -> Error {
 
 mod test {
     use super::*;
+    use crate::resharder::sharded_tables::delete_sharded_table_data;
     use crate::resharder::test::setup_by_spec;
     use crate::simulation::cluster::PretendCluster;
     use crate::simulation::instance::PretendInstance;
@@ -1291,14 +1292,7 @@ mod test {
                 assert!(res.next_offset.is_none());
                 break;
             }
-            let keys = decode_tuples::<(u64,)>(&res.table_data);
-            for (table_id, id) in keys {
-                let table = [&t1, &t2]
-                    .into_iter()
-                    .find(|t| t.info.id == table_id)
-                    .unwrap();
-                table.space.delete(&id).unwrap().unwrap();
-            }
+            delete_sharded_table_data(&res.table_data).unwrap();
         }
 
         assert_eq!(t1.ids(), [1]);

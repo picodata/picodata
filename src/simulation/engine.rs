@@ -17,10 +17,13 @@ use crate::simulation::sharded_wal::WalOutcome;
 use crate::simulation::sharding::is_governor_poke_enabled;
 use crate::simulation::sharding::spawn_resharder_fiber;
 use crate::simulation::vshard;
+use crate::storage::space_by_id_unchecked;
 use crate::tlog;
 use crate::traft::error::Error;
 use crate::vshard::VshardBucketState;
 use rand::RngExt;
+use std::collections::BTreeSet;
+use tarantool::index::IteratorType;
 
 ////////////////////////////////////////////////////////////////////////////////
 // do_action
@@ -709,6 +712,33 @@ pub fn assert_converged(instance: &PretendInstance) {
         "{}",
         panic_message(&format!("not all local buckets are Active: {buckets:?}")),
     );
+
+    // At convergence we must only have sharded data belonging to only our buckets
+    for table in instance.sharded_tables.borrow().iter() {
+        let space = space_by_id_unchecked(table.id);
+        let mut stray_bucket_ids = BTreeSet::new();
+        for tuple in space
+            .select_v2(IteratorType::All, &())
+            .expect("selecting from a test table cannot fail")
+        {
+            let tuple = tuple.expect("iterating a test table cannot fail");
+            let bucket_id: u64 = tuple
+                .field(table.bucket_id_column_index)
+                .expect("sharded table rows have a bucket id")
+                .expect("sharded table rows have a bucket id");
+            if !buckets.contains_key(&bucket_id) {
+                stray_bucket_ids.insert(bucket_id);
+            }
+        }
+        assert!(
+            stray_bucket_ids.is_empty(),
+            "{}",
+            panic_message(&format!(
+                "table '{}' has data in buckets not held locally: {stray_bucket_ids:?}",
+                table.name
+            )),
+        );
+    }
 
     let bucket_refs: Vec<_> = instance
         .bucket_refs

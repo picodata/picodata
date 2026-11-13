@@ -715,6 +715,12 @@ impl CatalogCacheMutable {
         self.index.get(table_id, id)
     }
 
+    /// All definitions from `_pico_table`, in no particular order.
+    #[inline]
+    pub fn tables(&self) -> impl Iterator<Item = &TableDef> {
+        self.table.by_id.values()
+    }
+
     #[inline]
     pub fn index_by_name(&self, name: &str) -> Option<&IndexDef> {
         self.index.get_by_name(name)

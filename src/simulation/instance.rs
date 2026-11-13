@@ -1,8 +1,11 @@
 use crate::cas;
+use crate::catalog::pico_bucket::BucketIdRange;
 use crate::catalog_cache::CatalogCache;
 use crate::config::AlterSystemParameters;
 use crate::config::AlterSystemParametersRef;
 use crate::instance::InstanceName;
+use crate::resharder::sharded_tables::ShardedTableInfo;
+use crate::resharder::sharded_tables::TableData;
 use crate::resharder::ResharderLoopState;
 use crate::resharder::ReshardingStatus;
 use crate::sharding::check_bucket_state_version;
@@ -179,6 +182,14 @@ pub struct PretendInstance {
     /// The count starts from the `after` position, i.e. it's per iterator.
     pub index_select_error_after: RefCell<BTreeMap<(SpaceId, u64), usize>>,
 
+    /// What [`Platform::lookup_sharded_table_info`] returns. Empty unless a
+    /// test sets it up.
+    ///
+    /// No DDL is simulated, so the tables are real spaces of the test process,
+    /// shared by every instance: a test sets them only on the instances whose
+    /// data they stand for.
+    pub sharded_tables: RefCell<Vec<ShardedTableInfo>>,
+
     ////////////////////////////////////////////////////////////////////////////
     // storage refs
     ////////////////////////////////////////////////////////////////////////////
@@ -243,6 +254,7 @@ impl PretendInstance {
             bucket_refs: RefCell::new(BTreeMap::new()),
             box_schema_version: Cell::new(1),
             index_select_error_after: RefCell::new(BTreeMap::new()),
+            sharded_tables: RefCell::new(Vec::new()),
             sharded_wal,
             sharded_lsn: Cell::new(0),
             sharded_replication_paused: Cell::new(false),
@@ -637,6 +649,16 @@ impl Platform for PretendInstance {
         )
     }
 
+    fn delete_local_buckets(&self, range: BucketIdRange, bucket_state_version: u64) -> Result<()> {
+        write_sharded_entry(
+            self,
+            ShardedEntry::DeleteBuckets {
+                range,
+                bucket_state_version,
+            },
+        )
+    }
+
     fn local_bucket_state_version(&self) -> Result<u64> {
         Ok(self.local_bucket_state_version.get())
     }
@@ -652,6 +674,10 @@ impl Platform for PretendInstance {
 
     fn box_schema_version(&self) -> u64 {
         self.box_schema_version.get()
+    }
+
+    fn lookup_sharded_table_info(&self, _tier: &str) -> Result<Vec<ShardedTableInfo>> {
+        Ok(self.sharded_tables.borrow().clone())
     }
 
     fn index_bucket_id_select_after(
@@ -698,6 +724,15 @@ impl Platform for PretendInstance {
         let index = index_by_ids_unchecked(space_id, index_id);
         // SAFETY: guaranteed by the caller.
         Ok(unsafe { index.tuple_position_unchecked(tuple_data)? })
+    }
+
+    fn delete_sharded_table_data(&self, tables_keys: &[TableData]) -> Result<()> {
+        write_sharded_entry(
+            self,
+            ShardedEntry::DeleteTableData {
+                tables_keys: tables_keys.to_vec(),
+            },
+        )
     }
 
     fn sched_move_enqueue_and_wait(&self, timeout: Duration) -> Result<()> {

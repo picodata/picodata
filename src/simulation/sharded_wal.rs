@@ -1,5 +1,8 @@
+use crate::catalog::pico_bucket::BucketIdRange;
+use crate::resharder::sharded_tables::TableData;
 use crate::simulation::instance::PretendInstance;
 use crate::simulation::vshard::pretend_vshard_on_commit_trigger;
+use crate::storage::space_by_id_unchecked;
 use crate::vshard::VshardBucketRecord;
 use crate::Result;
 use std::cell::Cell;
@@ -8,6 +11,11 @@ use std::fmt::Write as _;
 use std::rc::Rc;
 use tarantool::error::BoxError;
 use tarantool::error::TarantoolErrorCode;
+use tarantool::msgpack::ValueIter;
+use tarantool::space::SpaceId;
+use tarantool::tuple::RawBytes;
+use tarantool::tuple::Tuple;
+use tarantool::tuple::TupleBuffer;
 
 /// One replicaset's sharded-replication WAL, shared by every [`PretendInstance`].
 #[derive(Default)]
@@ -37,21 +45,37 @@ pub enum ShardedEntry {
         buckets: Vec<VshardBucketRecord>,
         bucket_state_version: u64,
     },
+    DeleteBuckets {
+        range: BucketIdRange,
+        bucket_state_version: u64,
+    },
     SetVersion {
         bucket_state_version: u64,
+    },
+    /// Batch of delete DMLs filtered on the primary keys encoded into a
+    /// TupleBuffer inside the TableData.
+    ///
+    /// See also [`delete_sharded_table_data`](crate::resharder::sharded_tables::delete_sharded_table_data)
+    DeleteTableData {
+        tables_keys: Vec<TableData>,
     },
 }
 
 impl ShardedEntry {
-    fn bucket_state_version(&self) -> u64 {
+    fn bucket_state_version(&self) -> Option<u64> {
         match self {
             ShardedEntry::WriteBuckets {
                 bucket_state_version,
                 ..
-            } => *bucket_state_version,
+            } => Some(*bucket_state_version),
+            ShardedEntry::DeleteBuckets {
+                bucket_state_version,
+                ..
+            } => Some(*bucket_state_version),
             ShardedEntry::SetVersion {
                 bucket_state_version,
-            } => *bucket_state_version,
+            } => Some(*bucket_state_version),
+            ShardedEntry::DeleteTableData { .. } => None,
         }
     }
 
@@ -81,13 +105,35 @@ impl ShardedEntry {
                             .expect("writing to a String cannot fail");
                     }
                 }
-                write!(summary, ")").expect("writing to a String cannot fail");
+                summary.push(')');
 
                 summary
             }
+            Self::DeleteBuckets {
+                range,
+                bucket_state_version,
+            } => format!(
+                "DeleteBuckets(v={bucket_state_version}, {}..={})",
+                range.start(),
+                range.end()
+            ),
             Self::SetVersion {
                 bucket_state_version,
             } => format!("SetVersion(v={bucket_state_version})"),
+            Self::DeleteTableData { tables_keys } => {
+                let mut summary = "DeleteTableData(".to_string();
+                for (data, i) in tables_keys.iter().zip(0..) {
+                    let keys_count = array_iter(&data.tuples).len().expect("set by from_array");
+                    if i > 0 {
+                        summary.push_str(", ");
+                    }
+                    write!(summary, "#{}: n_keys={keys_count}", data.table_id)
+                        .expect("writing to a String cannot fail");
+                }
+                summary.push(')');
+
+                summary
+            }
         }
     }
 }
@@ -117,6 +163,9 @@ pub struct WalWrite {
 /// repeats of the same bucket.
 pub struct WalUndo {
     pub buckets: Vec<(u64, Option<VshardBucketRecord>)>,
+    /// The rows of sharded user tables the write deleted, in application
+    /// order.
+    pub table_rows: Vec<(SpaceId, Tuple)>,
     pub bucket_state_version: u64,
 }
 
@@ -247,6 +296,7 @@ pub fn apply_next_sharded_entry(instance: &PretendInstance) -> String {
 /// path.
 pub fn apply_sharded_statement(instance: &PretendInstance, entry: &ShardedEntry) -> WalUndo {
     let mut old_buckets = vec![];
+    let mut old_table_rows = vec![];
 
     let mut local_buckets = instance.local_buckets.borrow_mut();
     match entry {
@@ -256,15 +306,36 @@ pub fn apply_sharded_statement(instance: &PretendInstance, entry: &ShardedEntry)
                 old_buckets.push((record.bucket_id, old));
             }
         }
+        ShardedEntry::DeleteBuckets { range, .. } => {
+            for bucket_id in range.clone() {
+                let old = local_buckets.remove(&bucket_id);
+                old_buckets.push((bucket_id, old));
+            }
+        }
         ShardedEntry::SetVersion { .. } => {}
+        ShardedEntry::DeleteTableData { tables_keys } => {
+            for data in tables_keys {
+                let space = space_by_id_unchecked(data.table_id);
+                for key in array_iter(&data.tuples) {
+                    let old = space
+                        .delete(RawBytes::new(key))
+                        .expect("deleting from a test table cannot fail");
+                    if let Some(old) = old {
+                        old_table_rows.push((data.table_id, old));
+                    }
+                }
+            }
+        }
     }
 
     let old_version = instance.local_bucket_state_version.get();
-    let new_version = entry.bucket_state_version();
-    instance.local_bucket_state_version.set(new_version);
+    if let Some(new_version) = entry.bucket_state_version() {
+        instance.local_bucket_state_version.set(new_version);
+    }
 
     WalUndo {
         buckets: old_buckets,
+        table_rows: old_table_rows,
         bucket_state_version: old_version,
     }
 }
@@ -290,9 +361,20 @@ pub fn undo_sharded_statement(instance: &PretendInstance, undo: WalUndo) {
             None => buckets.remove(&bucket_id),
         };
     }
+    for (table_id, old_row) in undo.table_rows.into_iter().rev() {
+        let space = space_by_id_unchecked(table_id);
+        space
+            .insert(&old_row)
+            .expect("restoring a deleted row of a test table cannot fail");
+    }
     instance
         .local_bucket_state_version
         .set(undo.bucket_state_version);
 
     // TODO: run vshard's on_rollback trigger
+}
+
+/// The keys of [`TableData`], which holds a msgpack array of them.
+fn array_iter(data: &TupleBuffer) -> ValueIter<'_> {
+    ValueIter::from_array(data.as_ref()).expect("TableData holds a msgpack array")
 }
