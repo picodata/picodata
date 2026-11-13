@@ -4,15 +4,24 @@
 use crate::catalog::pico_bucket::BucketIdRange;
 use crate::catalog::pico_bucket::BucketRecord;
 use crate::catalog::pico_bucket::BUCKET_ID_MIN;
+use crate::error_code::ErrorCode;
 use crate::instance::Instance;
+use crate::proc_name;
 use crate::replicaset::Replicaset;
 use crate::resharder::action::ReshardingActionKind;
 use crate::resharder::ReshardingStatus;
+use crate::rpc::sharding::proc_resharding_confirm_active;
+use crate::rpc::sharding::proc_resharding_confirm_no_read_refs;
+use crate::rpc::sharding::ConfirmActiveBucketsRequest;
+use crate::rpc::sharding::ConfirmNoReadRefsRequest;
 use crate::simulation::action::PretendAction;
 use crate::simulation::action_helpers::assert_bucket_partition;
+use crate::simulation::action_helpers::bucket_ref_ro;
 use crate::simulation::action_helpers::catch_up_on_raft_log;
 use crate::simulation::action_helpers::catch_up_on_sharded_wal;
+use crate::simulation::action_helpers::commit_bucket_state_version_bump;
 use crate::simulation::action_helpers::commit_master_switchover;
+use crate::simulation::action_helpers::commit_sender_bucket_state;
 use crate::simulation::action_helpers::commit_sent_bucket_range;
 use crate::simulation::action_helpers::crash_instance;
 use crate::simulation::action_helpers::drop_next_cas_request;
@@ -23,14 +32,17 @@ use crate::simulation::action_helpers::restart_instance;
 use crate::simulation::action_helpers::run_until_cas_request_is_outstanding;
 use crate::simulation::action_helpers::run_until_last_action;
 use crate::simulation::action_helpers::run_until_move_waits_for_storage_refs;
+use crate::simulation::action_helpers::send_rpc;
 use crate::simulation::action_helpers::set_sharded_replication_paused;
 use crate::simulation::action_helpers::timeout_cas_wait;
 use crate::simulation::action_helpers::timeout_move_wait;
+use crate::simulation::action_helpers::RpcResponseSlot;
 use crate::simulation::cluster::PretendCluster;
 use crate::simulation::engine::run_until;
 use crate::simulation::engine::run_until_converged;
 use crate::simulation::engine::step_once;
 use crate::simulation::engine::MAX_SAFE_ITERATIONS;
+use crate::simulation::fiber::FiberState;
 use crate::simulation::platform::Platform;
 use crate::simulation::raft::PretendCasOutcome;
 use crate::simulation::sharding::first_half;
@@ -43,11 +55,13 @@ use crate::traft::RaftId;
 use crate::util::test_rng_seed;
 use crate::vshard::MoveState;
 use crate::vshard::VshardBucketState;
+use crate::Result;
 use rand::rngs::StdRng;
 use rand::seq::IndexedRandom;
 use rand::SeedableRng;
 use smol_str::SmolStr;
 use std::rc::Rc;
+use std::time::Duration;
 
 struct ReshardingTestParameters {
     seed: u64,
@@ -1141,4 +1155,338 @@ pub fn simulation_trace_is_deterministic() {
             );
         }
     }
+}
+
+////////////////////////////////////////////////////////////////////////////////
+// proc_resharding_confirm_active & proc_resharding_confirm_no_read_refs
+////////////////////////////////////////////////////////////////////////////////
+
+/// No timeout in these tests is supposed to expire: the handlers bound their
+/// waits by `fiber::clock`, i.e. real time, not the scheduler's steps, so an
+/// expiring one would make the outcome depend on how fast the test runs.
+const CONFIRM_RPC_TIMEOUT: Duration = Duration::from_secs(3600);
+
+/// Whether one of `instance_name`'s fibers is parked in `state`.
+fn some_fiber_is_parked(
+    cluster: &PretendCluster,
+    instance_name: &str,
+    state: impl Fn(&FiberState) -> bool,
+) -> bool {
+    let instance = cluster.instance(instance_name);
+    let fibers = instance.fibers.borrow();
+    fibers.values().any(|fiber| state(&fiber.state()))
+}
+
+/// Takes the response out of `slot`, panicking if there's none yet.
+fn take_rpc_response<T>(slot: &RpcResponseSlot<T>, what: &str) -> Result<T> {
+    let Some(res) = slot.borrow_mut().take() else {
+        panic!("{what}: no response");
+    };
+    res
+}
+
+/// What the sender's master does to a "sent" range of [`commit_sent_bucket_range`]
+/// before it asks its replicas to confirm that nobody reads it: marks the range
+/// "sent" in its own `_bucket` and bumps its bucket state version, so that
+/// the replicas can tell when their `_bucket` has caught up with that.
+///
+/// Returns the version to put into [`ConfirmNoReadRefsRequest::current_bucket_state_version`].
+fn commit_sender_marked_range_sent(cluster: &PretendCluster) -> u64 {
+    let version = commit_sender_bucket_state(
+        cluster,
+        "storage_1",
+        "storage_2",
+        sent_range(),
+        VshardBucketState::Sent,
+    );
+    commit_bucket_state_version_bump(cluster, "storage_1");
+    version
+}
+
+/// `proc_resharding_confirm_active` sent to a receiver which hasn't activated
+/// its copy of a "sent" range yet answers only once it has.
+fn do_simulation_confirm_active_waits_for_activation(params: ReshardingTestParameters) {
+    tlog!(Info, "random seed: {}", params.seed);
+
+    let bucket_count = 300;
+    let (sender, receiver) = ("storage_1_1", "storage_2_1");
+    let cluster = setup_sender_and_receiver(params.seed, bucket_count, None, None);
+    // The sender's loop is left out: the request below is what it would send.
+    request_resharding_status(&cluster, sender, ReshardingStatus::Idle);
+
+    commit_sent_bucket_range(&cluster, "storage", "storage_1", "storage_2", sent_range());
+    catch_up_on_raft_log(&cluster);
+    assert!(local_buckets_are_in_state(
+        &cluster,
+        receiver,
+        sent_range(),
+        VshardBucketState::Receiving
+    ));
+    let target_bucket_state_version = cluster
+        .most_applied_instance()
+        .topology
+        .get()
+        .replicaset_by_name("storage_2")
+        .expect("must exist")
+        .target_bucket_state_version;
+
+    let response = send_rpc(
+        &cluster,
+        sender,
+        receiver,
+        proc_name!(proc_resharding_confirm_active),
+        ConfirmActiveBucketsRequest {
+            target_bucket_state_version,
+            replicaset_name: "storage_2".into(),
+            range: sent_range(),
+            timeout: CONFIRM_RPC_TIMEOUT,
+        },
+        CONFIRM_RPC_TIMEOUT,
+    );
+    request_resharding_status(&cluster, receiver, ReshardingStatus::Resharding);
+    run_until(
+        &cluster,
+        || response.borrow().is_some(),
+        "proc_resharding_confirm_active never answered",
+    );
+
+    if let Err(e) = take_rpc_response(&response, "proc_resharding_confirm_active") {
+        panic!("proc_resharding_confirm_active failed: {e}");
+    }
+    assert!(local_buckets_are_in_state(
+        &cluster,
+        receiver,
+        sent_range(),
+        VshardBucketState::Active
+    ));
+}
+
+#[::tarantool::test]
+fn simulation_confirm_active_waits_for_activation_fixed() {
+    let params = ReshardingTestParameters::with_seed(1770229753053200);
+    do_simulation_confirm_active_waits_for_activation(params);
+}
+
+#[::tarantool::test]
+fn simulation_confirm_active_waits_for_activation_random() {
+    do_simulation_confirm_active_waits_for_activation(ReshardingTestParameters::with_fresh_seed());
+}
+
+/// `proc_resharding_confirm_no_read_refs` on a replica which holds an "ro"
+/// ref on a bucket of the "sent" range waits for the ref to go away, and
+/// answers that nothing is refed any more once it has.
+fn do_simulation_confirm_no_read_refs_waits_for_ro_ref(params: ReshardingTestParameters) {
+    tlog!(Info, "random seed: {}", params.seed);
+
+    let bucket_count = 300;
+    let (sender, sender_replica) = ("storage_1_1", "storage_1_2");
+    let cluster =
+        setup_sender_and_receiver(params.seed, bucket_count, Some((3, sender_replica)), None);
+    // The loops are left out: the harness plays the sender's master.
+    request_resharding_status(&cluster, sender, ReshardingStatus::Idle);
+    request_resharding_status(&cluster, "storage_2_1", ReshardingStatus::Idle);
+
+    let refed_bucket_id = BUCKET_ID_MIN;
+    bucket_ref_ro(&cluster, sender_replica, refed_bucket_id, true);
+
+    commit_sent_bucket_range(&cluster, "storage", "storage_1", "storage_2", sent_range());
+    let current_bucket_state_version = commit_sender_marked_range_sent(&cluster);
+
+    let response = send_rpc(
+        &cluster,
+        sender,
+        sender_replica,
+        proc_name!(proc_resharding_confirm_no_read_refs),
+        ConfirmNoReadRefsRequest {
+            current_bucket_state_version,
+            range: sent_range(),
+            timeout: CONFIRM_RPC_TIMEOUT,
+        },
+        CONFIRM_RPC_TIMEOUT,
+    );
+    // Gets as far as waiting for the ref to be dropped, and no further.
+    run_until(
+        &cluster,
+        || {
+            some_fiber_is_parked(&cluster, sender_replica, |state| {
+                matches!(state, FiberState::WaitBucketGeneration { .. })
+            })
+        },
+        "proc_resharding_confirm_no_read_refs never waited for the ro ref",
+    );
+    assert!(response.borrow().is_none());
+
+    bucket_ref_ro(&cluster, sender_replica, refed_bucket_id, false);
+    run_until(
+        &cluster,
+        || response.borrow().is_some(),
+        "proc_resharding_confirm_no_read_refs never answered",
+    );
+
+    match take_rpc_response(&response, "proc_resharding_confirm_no_read_refs") {
+        Ok(response) => assert_eq!(response.still_refed, Vec::<u64>::new()),
+        Err(e) => panic!("proc_resharding_confirm_no_read_refs failed: {e}"),
+    }
+}
+
+#[::tarantool::test]
+fn simulation_confirm_no_read_refs_waits_for_ro_ref_fixed() {
+    let params = ReshardingTestParameters::with_seed(1770229753053201);
+    do_simulation_confirm_no_read_refs_waits_for_ro_ref(params);
+}
+
+#[::tarantool::test]
+fn simulation_confirm_no_read_refs_waits_for_ro_ref_random() {
+    do_simulation_confirm_no_read_refs_waits_for_ro_ref(ReshardingTestParameters::with_fresh_seed());
+}
+
+/// `proc_resharding_confirm_no_read_refs` on a replica whose sharded
+/// replication is behind the version in the request — its raft log isn't,
+/// the two streams are independent — waits for its `_bucket` to catch up
+/// before it looks at the refs.
+fn do_simulation_confirm_no_read_refs_waits_for_sharded_replication(
+    params: ReshardingTestParameters,
+) {
+    tlog!(Info, "random seed: {}", params.seed);
+
+    let bucket_count = 300;
+    let (sender, sender_replica) = ("storage_1_1", "storage_1_2");
+    let cluster =
+        setup_sender_and_receiver(params.seed, bucket_count, Some((3, sender_replica)), None);
+    // The loops are left out: the harness plays the sender's master.
+    request_resharding_status(&cluster, sender, ReshardingStatus::Idle);
+    request_resharding_status(&cluster, "storage_2_1", ReshardingStatus::Idle);
+
+    set_sharded_replication_paused(&cluster, sender_replica, true);
+    commit_sent_bucket_range(&cluster, "storage", "storage_1", "storage_2", sent_range());
+    let current_bucket_state_version = commit_sender_marked_range_sent(&cluster);
+
+    let response = send_rpc(
+        &cluster,
+        sender,
+        sender_replica,
+        proc_name!(proc_resharding_confirm_no_read_refs),
+        ConfirmNoReadRefsRequest {
+            current_bucket_state_version,
+            range: sent_range(),
+            timeout: CONFIRM_RPC_TIMEOUT,
+        },
+        CONFIRM_RPC_TIMEOUT,
+    );
+    run_until(
+        &cluster,
+        || {
+            some_fiber_is_parked(&cluster, sender_replica, |state| {
+                matches!(state, FiberState::WaitLocalBucketStateVersion { .. })
+            })
+        },
+        "proc_resharding_confirm_no_read_refs never waited for the sharded replication",
+    );
+    assert!(response.borrow().is_none());
+    assert!(
+        cluster
+            .instance(sender_replica)
+            .local_bucket_state_version
+            .get()
+            < current_bucket_state_version
+    );
+
+    set_sharded_replication_paused(&cluster, sender_replica, false);
+    run_until(
+        &cluster,
+        || response.borrow().is_some(),
+        "proc_resharding_confirm_no_read_refs never answered",
+    );
+
+    match take_rpc_response(&response, "proc_resharding_confirm_no_read_refs") {
+        Ok(response) => assert_eq!(response.still_refed, Vec::<u64>::new()),
+        Err(e) => panic!("proc_resharding_confirm_no_read_refs failed: {e}"),
+    }
+    assert!(local_buckets_are_in_state(
+        &cluster,
+        sender_replica,
+        sent_range(),
+        VshardBucketState::Sent
+    ));
+}
+
+#[::tarantool::test]
+fn simulation_confirm_no_read_refs_waits_for_sharded_replication_fixed() {
+    let params = ReshardingTestParameters::with_seed(1770229753053202);
+    do_simulation_confirm_no_read_refs_waits_for_sharded_replication(params);
+}
+
+#[::tarantool::test]
+fn simulation_confirm_no_read_refs_waits_for_sharded_replication_random() {
+    do_simulation_confirm_no_read_refs_waits_for_sharded_replication(
+        ReshardingTestParameters::with_fresh_seed(),
+    );
+}
+
+/// A `proc_resharding_confirm_no_read_refs` request which arrives after the
+/// replica's `_bucket` has moved past the version it asks about (e.g. it
+/// was held up in transit while a retry of it got answered and the range went
+/// "garbage") is rejected: the state it asks about is gone.
+fn do_simulation_confirm_no_read_refs_rejects_stale_request(params: ReshardingTestParameters) {
+    tlog!(Info, "random seed: {}", params.seed);
+
+    let bucket_count = 300;
+    let (sender, sender_replica) = ("storage_1_1", "storage_1_2");
+    let cluster =
+        setup_sender_and_receiver(params.seed, bucket_count, Some((3, sender_replica)), None);
+    // The loops are left out: the harness plays the sender's master.
+    request_resharding_status(&cluster, sender, ReshardingStatus::Idle);
+    request_resharding_status(&cluster, "storage_2_1", ReshardingStatus::Idle);
+
+    commit_sent_bucket_range(&cluster, "storage", "storage_1", "storage_2", sent_range());
+    let current_bucket_state_version = commit_sender_marked_range_sent(&cluster);
+    let garbage_version = commit_sender_bucket_state(
+        &cluster,
+        "storage_1",
+        "storage_2",
+        sent_range(),
+        VshardBucketState::Garbage,
+    );
+    assert!(garbage_version > current_bucket_state_version);
+    catch_up_on_sharded_wal(&cluster, sender_replica);
+
+    let response = send_rpc(
+        &cluster,
+        sender,
+        sender_replica,
+        proc_name!(proc_resharding_confirm_no_read_refs),
+        ConfirmNoReadRefsRequest {
+            current_bucket_state_version,
+            range: sent_range(),
+            timeout: CONFIRM_RPC_TIMEOUT,
+        },
+        CONFIRM_RPC_TIMEOUT,
+    );
+    run_until(
+        &cluster,
+        || response.borrow().is_some(),
+        "proc_resharding_confirm_no_read_refs never answered",
+    );
+
+    match take_rpc_response(&response, "proc_resharding_confirm_no_read_refs") {
+        Ok(response) => panic!("a stale request was answered: {response:?}"),
+        Err(e) => assert_eq!(
+            e.error_code(),
+            ErrorCode::BucketStateVersionMismatch as u32,
+            "{e}"
+        ),
+    }
+}
+
+#[::tarantool::test]
+fn simulation_confirm_no_read_refs_rejects_stale_request_fixed() {
+    let params = ReshardingTestParameters::with_seed(1770229753053203);
+    do_simulation_confirm_no_read_refs_rejects_stale_request(params);
+}
+
+#[::tarantool::test]
+fn simulation_confirm_no_read_refs_rejects_stale_request_random() {
+    do_simulation_confirm_no_read_refs_rejects_stale_request(
+        ReshardingTestParameters::with_fresh_seed(),
+    );
 }

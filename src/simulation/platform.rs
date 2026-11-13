@@ -4,9 +4,11 @@
 
 use crate::catalog_cache::CatalogCache;
 use crate::config::AlterSystemParametersRef;
+use crate::instance::InstanceName;
 use crate::resharder;
 use crate::resharder::local_bucket;
 use crate::resharder::ReshardingStatus;
+use crate::sharding;
 use crate::storage;
 use crate::storage::index_by_ids_unchecked;
 use crate::tarantool::box_schema_version;
@@ -20,6 +22,7 @@ use crate::vshard::VshardBucketRecord;
 use crate::vshard::VshardBucketState;
 use crate::Result;
 use ::tarantool::fiber::r#async::watch;
+use std::future::Future;
 use std::time::Duration;
 use tarantool::error::BoxError;
 use tarantool::fiber;
@@ -88,6 +91,22 @@ pub trait Platform {
     fn do_cas(&self, applied: RaftIndex, dmls: Vec<Dml>, timeout: Duration) -> Result<()>;
 
     //
+    // global `target_bucket_state_version`
+    //
+
+    /// Blocks until this instance's locally applied
+    /// `current_bucket_state_version` and `target_bucket_state_version` reach
+    /// the expected ones, whichever are `Some` (or times out).
+    ///
+    /// Real implementation redirects to [`sharding::wait_for_bucket_state_version`].
+    fn wait_for_bucket_state_version(
+        &self,
+        current_version_expected: Option<u64>,
+        target_version_expected: Option<u64>,
+        timeout: Duration,
+    ) -> Result<()>;
+
+    //
     // backoff
     //
 
@@ -130,6 +149,12 @@ pub trait Platform {
     ///
     /// Real implementation redirects to [`storage::set_local_bucket_state_version`].
     fn set_local_bucket_state_version(&self, version: u64) -> Result<()>;
+
+    /// Blocks until `local_bucket_state_version` reaches `version`, which on a
+    /// replica happens through tarantool replication (or times out).
+    ///
+    /// Real implementation redirects to [`node::Node::wait_local_bucket_state_version`].
+    fn wait_local_bucket_state_version(&self, version: u64, timeout: Duration) -> Result<()>;
 
     //
     // sharded table data
@@ -229,6 +254,24 @@ pub trait Platform {
     ///
     /// Real implementation redirects to [`vshard::wait_router_discovery_complete`].
     fn wait_router_discovery_complete(&self, tier: &str, timeout: Duration) -> Result<()>;
+
+    //
+    // RPC
+    //
+
+    /// Real implementation redirects to [`ConnectionPool::call`] on [`PluginManager::pool`].
+    ///
+    /// [`ConnectionPool::call`]: crate::traft::network::ConnectionPool
+    /// [`PluginManager::pool`]: crate::plugin::manager::PluginManager
+    fn do_rpc<R>(
+        &self,
+        target: &InstanceName,
+        proc_name: &'static str,
+        request: &R,
+        timeout: Duration,
+    ) -> impl Future<Output = Result<R::Response>> + use<Self, R>
+    where
+        R: crate::rpc::RequestArgs;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -272,6 +315,20 @@ impl Platform for node::Node {
         resharder::do_cas_requests(applied, dmls, timeout)
     }
 
+    fn wait_for_bucket_state_version(
+        &self,
+        current_version_expected: Option<u64>,
+        target_version_expected: Option<u64>,
+        timeout: Duration,
+    ) -> Result<()> {
+        sharding::wait_for_bucket_state_version(
+            self,
+            current_version_expected,
+            target_version_expected,
+            timeout,
+        )
+    }
+
     fn sleep(&self, duration: Duration) -> Result<()> {
         fiber::sleep(duration);
 
@@ -300,6 +357,11 @@ impl Platform for node::Node {
 
     fn set_local_bucket_state_version(&self, version: u64) -> Result<()> {
         Ok(storage::set_local_bucket_state_version(version)?)
+    }
+
+    fn wait_local_bucket_state_version(&self, version: u64, timeout: Duration) -> Result<()> {
+        node::Node::wait_local_bucket_state_version(self, version, timeout)?;
+        Ok(())
     }
 
     fn box_schema_version(&self) -> u64 {
@@ -355,5 +417,20 @@ impl Platform for node::Node {
 
     fn wait_router_discovery_complete(&self, tier: &str, timeout: Duration) -> Result<()> {
         vshard::wait_router_discovery_complete(tier, timeout)
+    }
+
+    fn do_rpc<R>(
+        &self,
+        target: &InstanceName,
+        proc_name: &'static str,
+        request: &R,
+        timeout: Duration,
+    ) -> impl Future<Output = Result<R::Response>> + use<R>
+    where
+        R: crate::rpc::RequestArgs,
+    {
+        self.plugin_manager
+            .pool
+            .call(target, proc_name, request, timeout)
     }
 }

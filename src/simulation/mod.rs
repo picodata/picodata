@@ -32,6 +32,7 @@ pub mod fiber;
 pub mod instance;
 pub mod platform;
 pub mod raft;
+pub mod rpc;
 pub mod sharded_wal;
 pub mod sharding;
 pub mod vshard;

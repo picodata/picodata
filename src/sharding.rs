@@ -1,9 +1,17 @@
 use crate::catalog::pico_bucket::BucketRecord;
+use crate::catalog_cache::CatalogCache;
+use crate::error_code::ErrorCode;
 use crate::error_or_panic;
 use crate::replicaset::Replicaset;
 use crate::resharder::bucket_ranges::BucketRanges;
+use crate::tlog;
+use crate::traft::node;
+use crate::Result;
 use smol_str::SmolStr;
 use std::collections::HashMap;
+use std::time::Duration;
+use tarantool::error::BoxError;
+use tarantool::fiber;
 
 ////////////////////////////////////////////////////////////////////////////////
 // BucketsInfo
@@ -153,5 +161,83 @@ impl TierBucketsInfo {
         };
 
         *curr_count += to_add;
+    }
+}
+
+/// Checks this replicaset's `current_bucket_state_version` and
+/// `target_bucket_state_version` in `catalog_cache` against the expected ones,
+/// whichever of them are `Some` (at least one must be).
+///
+/// Returns `Ok(true)` if every expected version is reached, `Ok(false)` if
+/// some aren't yet, and an error if some actual version is already past the
+/// expected one, i.e. the bucket distribution moved on from under the caller.
+pub fn check_bucket_state_version(
+    catalog_cache: &CatalogCache,
+    current_version_expected: Option<u64>,
+    target_version_expected: Option<u64>,
+) -> Result<bool> {
+    debug_assert!(
+        current_version_expected.is_some() || target_version_expected.is_some(),
+        "at least one of the expected versions must be specified"
+    );
+
+    let topology_ref = catalog_cache.get();
+    let this_replicaset = topology_ref.this_replicaset();
+    let current_version_actual = this_replicaset.current_bucket_state_version;
+    let target_version_actual = this_replicaset.target_bucket_state_version;
+
+    let mut all_reached = true;
+
+    if let Some(expected) = current_version_expected {
+        if current_version_actual > expected {
+            let e = bucket_state_version_mismatch("current", expected, current_version_actual);
+            return Err(e.into());
+        }
+        all_reached &= current_version_actual == expected;
+    }
+
+    if let Some(expected) = target_version_expected {
+        if target_version_actual > expected {
+            let e = bucket_state_version_mismatch("target", expected, target_version_actual);
+            return Err(e.into());
+        }
+        all_reached &= target_version_actual == expected;
+    }
+
+    Ok(all_reached)
+}
+
+fn bucket_state_version_mismatch(which: &str, expected: u64, actual: u64) -> BoxError {
+    BoxError::new(
+        ErrorCode::BucketStateVersionMismatch,
+        format!("bucket distribution changed while processing the request: requested {which} version {expected}, actual {which} version {actual}"),
+    )
+}
+
+/// Waits until [`check_bucket_state_version`] returns `Ok(true)`, see it for
+/// the meaning of the parameters.
+pub fn wait_for_bucket_state_version(
+    node: &node::Node,
+    current_version_expected: Option<u64>,
+    target_version_expected: Option<u64>,
+    timeout: Duration,
+) -> Result<()> {
+    let deadline = fiber::clock().saturating_add(timeout);
+    let mut had_to_wait = false;
+    loop {
+        if check_bucket_state_version(
+            &node.catalog_cache,
+            current_version_expected,
+            target_version_expected,
+        )? {
+            if had_to_wait {
+                tlog!(Debug, "wait_for_bucket_state_version complete current_bucket_state_version = {current_version_expected:?}, target_bucket_state_version = {target_version_expected:?}");
+            }
+            return Ok(());
+        }
+
+        had_to_wait = true;
+        let timeout = deadline.duration_since(fiber::clock());
+        node.wait_index(node.get_index() + 1, timeout)?;
     }
 }

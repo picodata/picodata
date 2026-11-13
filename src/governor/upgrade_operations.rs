@@ -204,6 +204,14 @@ pub const CATALOG_UPGRADE_LIST: &'static [(
             ("sql", PicoView::SQL_CREATE_NAME_INDEX),
         ],
     ),
+    (
+        "26.3.2",
+        &[
+            // Resharder internals
+            ("proc_name", "proc_resharding_confirm_active"),
+            ("proc_name", "proc_resharding_confirm_no_read_refs"),
+        ],
+    ),
 ];
 
 tarantool::define_str_enum! {

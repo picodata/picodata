@@ -433,7 +433,7 @@ impl std::fmt::Debug for PoolWorker {
     }
 }
 
-fn prepare_request<Args, Response>(
+pub fn prepare_request<Args, Response>(
     proc: &'static str,
     args: &Args,
     timeout: Duration,

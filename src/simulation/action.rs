@@ -7,6 +7,7 @@ use crate::simulation::fiber::PretendFiberId;
 #[allow(unused_imports)]
 use crate::simulation::instance::PretendInstance;
 use crate::simulation::raft::PretendCasOutcome;
+use crate::simulation::rpc::RpcDelivery;
 use crate::simulation::sharded_wal::WalOutcome;
 use crate::traft::op::Dml;
 use crate::traft::op::Op;
@@ -86,6 +87,23 @@ pub enum PretendAction {
         outcome: Option<WalOutcome>,
     },
 
+    /// Determines the fate of the first enqueued RPC request in
+    /// [`PretendInstance::rpc_inbox`] of given `instance`.
+    ///
+    /// Either injects a fault and drops the request.
+    ///
+    /// Or delivers it and spawns a handler fiber for it.
+    ///
+    /// The `outcome` records the engine's decision: delivered or dropped.
+    ///
+    /// The handler fiber runs like any other fiber: it parks on the same
+    /// registry, and the engine's actions drive it to its next park.
+    DeliverRpc {
+        instance: InstanceName,
+        proc_name: &'static str,
+        outcome: Option<RpcDelivery>,
+    },
+
     /// Wakes the given fiber. It's wait must be satisfiable.
     SatisfyWait {
         fiber: PretendFiberId,
@@ -121,6 +139,14 @@ pub enum PretendAction {
 
     /// World action: a storage ref is dropped.
     DropStorageRef { instance: InstanceName },
+
+    /// Acquires or releases a "ro" ref on a bucket with given `bucket_id` on
+    /// `instance`.
+    BucketRefRo {
+        instance: InstanceName,
+        bucket_id: u64,
+        on: bool,
+    },
 }
 
 impl std::fmt::Debug for PretendAction {
@@ -160,6 +186,13 @@ impl std::fmt::Debug for PretendAction {
             Self::CommitWalWrite { instance, outcome } => {
                 write!(f, "CommitWalWrite({instance}, {outcome:?})")
             }
+            Self::DeliverRpc {
+                instance,
+                proc_name,
+                outcome,
+            } => {
+                write!(f, "DeliverRpc({instance}, {proc_name}, {outcome:?})")
+            }
             Self::SatisfyWait { fiber, state } => {
                 write!(f, "SatisfyWait({fiber}, {state:?})")
             }
@@ -183,6 +216,13 @@ impl std::fmt::Debug for PretendAction {
             }
             Self::DropStorageRef { instance } => {
                 write!(f, "DropStorageRef({instance})")
+            }
+            Self::BucketRefRo {
+                instance,
+                bucket_id,
+                on,
+            } => {
+                write!(f, "BucketRefRo({instance}, {bucket_id}, {on})")
             }
         }
     }

@@ -8,6 +8,7 @@ use crate::simulation::engine::do_action;
 use crate::simulation::instance::PretendInstance;
 use crate::simulation::raft::CasOutcomeSlot;
 use crate::simulation::raft::PretendCasOutcome;
+use crate::simulation::rpc::RpcResponseArrived;
 use crate::simulation::sharded_wal::WalOutcome;
 use crate::simulation::sharded_wal::WalOutcomeSlot;
 use crate::traft::error::Error;
@@ -245,6 +246,36 @@ impl PretendFiber {
 
         Ok(outcome)
     }
+
+    pub fn wait_for_rpc_response(
+        &self,
+        arrived: &RpcResponseArrived,
+        timeout: Duration,
+    ) -> Result<()> {
+        if arrived.get() {
+            // This can happen when instance sends multiple RPCs at the same time.
+            // - send RPC #1
+            // - send RPC #2
+            // - wait_for_rpc_response(#1) -> yield
+            // - receive RPC #1 response
+            // - receive RPC #2 response
+            // - wait_for_rpc_response(#2) -> no yield
+            return Ok(());
+        }
+
+        let state = FiberState::WaitRpcResponse {
+            arrived: arrived.clone(),
+            timeout,
+        };
+        self.park(state).to_result()?;
+
+        assert!(
+            arrived.get(),
+            "simulation: RPC wait was satisfied without a response"
+        );
+
+        Ok(())
+    }
 }
 
 impl std::fmt::Display for PretendFiberId {
@@ -306,8 +337,26 @@ pub enum FiberState {
         timeout: Duration,
     },
 
+    /// Parked until a corresponding [`PretendAction::DeliverRpc`] is handled in [`do_action`]
+    /// and/or the handler fiber finishes.
+    ///
+    /// The fiber will get the RPC response from the oneshot channel setup in
+    /// [`do_rpc`](crate::simulation::rpc::do_rpc).
+    WaitRpcResponse {
+        arrived: RpcResponseArrived,
+        timeout: Duration,
+    },
+
     /// Parked inside `sched_move_start`, waiting for our turn to move buckets.
     WaitStorageRefsDrained { timeout: Duration },
+
+    /// Parked until the instance's `local_bucket_state_version` reaches
+    /// `needed`, i.e. until the sharded stream brings it there.
+    ///
+    /// See also [`Platform::wait_local_bucket_state_version`] impl for [`PretendInstance`].
+    ///
+    /// [`Platform::wait_local_bucket_state_version`]: crate::simulation::platform::Platform::wait_local_bucket_state_version
+    WaitLocalBucketStateVersion { needed: u64, timeout: Duration },
 
     /// Parked until vshard's bucket generation is bumped.
     WaitBucketGeneration {
@@ -333,7 +382,9 @@ impl FiberState {
             self,
             FiberState::WaitAppliedIndex { .. }
                 | FiberState::WaitCasOutcome { .. }
+                | FiberState::WaitRpcResponse { .. }
                 | FiberState::WaitStorageRefsDrained { .. }
+                | FiberState::WaitLocalBucketStateVersion { .. }
                 | FiberState::WaitBucketGeneration { .. }
         )
     }
@@ -355,6 +406,10 @@ impl FiberState {
             },
             Self::WaitWalWrite { outcome } => Self::WaitWalWrite {
                 outcome: Rc::new(Cell::new(outcome.get())),
+            },
+            Self::WaitRpcResponse { arrived, timeout } => Self::WaitRpcResponse {
+                arrived: Rc::new(Cell::new(arrived.get())),
+                timeout: *timeout,
             },
             other => other.clone(),
         }
@@ -460,7 +515,11 @@ pub fn is_wait_satisfiable(instance: &PretendInstance, state: &FiberState) -> bo
         }
         FiberState::WaitCasOutcome { outcome, .. } => outcome.get().is_some(),
         FiberState::WaitWalWrite { outcome } => outcome.get().is_some(),
+        FiberState::WaitRpcResponse { arrived, .. } => arrived.get(),
         FiberState::WaitStorageRefsDrained { .. } => instance.storage_refs.get() == 0,
+        FiberState::WaitLocalBucketStateVersion { needed, .. } => {
+            instance.local_bucket_state_version.get() >= *needed
+        }
         FiberState::WaitBucketGeneration { seen, .. } => {
             *seen != instance.vshard_bucket_generation.get()
         }

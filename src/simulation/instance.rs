@@ -5,6 +5,7 @@ use crate::config::AlterSystemParametersRef;
 use crate::instance::InstanceName;
 use crate::resharder::ResharderLoopState;
 use crate::resharder::ReshardingStatus;
+use crate::sharding::check_bucket_state_version;
 #[allow(unused_imports)]
 use crate::simulation::cluster::PretendCluster;
 use crate::simulation::fiber::simulation_fiber_is_stopped;
@@ -18,6 +19,8 @@ use crate::simulation::raft::PretendCasOutcome;
 use crate::simulation::raft::PretendCasRequest;
 #[allow(unused_imports)]
 use crate::simulation::raft::PretendRaftLog;
+use crate::simulation::rpc;
+use crate::simulation::rpc::RpcRequest;
 use crate::simulation::sharded_wal::lose_unstable_wal;
 use crate::simulation::sharded_wal::write_sharded_entry;
 use crate::simulation::sharded_wal::ShardedEntry;
@@ -40,6 +43,7 @@ use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::collections::VecDeque;
+use std::future::Future;
 use std::rc::Rc;
 use std::rc::Weak;
 use std::time::Duration;
@@ -111,6 +115,15 @@ pub struct PretendInstance {
     /// A queue of transactions applied to this instance's memory whose WAL
     /// entry hasn't persisted yet.
     pub unstable_wal: RefCell<VecDeque<WalWrite>>,
+
+    ////////////////////////////////////////////////////////////////////////////
+    // RPC
+    ////////////////////////////////////////////////////////////////////////////
+    /// Incoming RPC requests targeting this instance, delivered one at a time
+    /// by the scheduler spawning a handler fiber per message (fiber-per-RPC;
+    /// self-RPC is not special-cased, matching production's `pool.call` to
+    /// self).
+    pub rpc_inbox: RefCell<VecDeque<RpcRequest>>,
 
     ////////////////////////////////////////////////////////////////////////////
     // fibers
@@ -233,6 +246,7 @@ impl PretendInstance {
             sharded_wal,
             sharded_lsn: Cell::new(0),
             sharded_replication_paused: Cell::new(false),
+            rpc_inbox: RefCell::new(VecDeque::new()),
             cas_outbox: RefCell::new(VecDeque::new()),
             unstable_wal: RefCell::new(VecDeque::new()),
             requested_status_tx: RefCell::new(requested_status_tx),
@@ -416,6 +430,11 @@ impl PretendInstance {
         self.storage_refs.set(0);
         self.bucket_refs.borrow_mut().clear();
 
+        let inbox: Vec<_> = self.rpc_inbox.borrow_mut().drain(..).collect();
+        for rpc_request in inbox {
+            rpc_request.request.on_result.handle(Err(Error::timeout()));
+        }
+
         self.cas_outbox.borrow_mut().clear();
     }
 
@@ -444,6 +463,8 @@ impl PretendInstance {
             move_queued: self.move_queued.get(),
             move_started: self.move_started.get(),
             storage_refs: self.storage_refs.get(),
+
+            rpc_inbox_len: self.rpc_inbox.borrow().len(),
 
             resharder_requested_status: self.requested_status_tx.borrow().get(),
 
@@ -528,6 +549,46 @@ impl Platform for PretendInstance {
                 timeout,
             },
         )
+    }
+
+    fn wait_for_bucket_state_version(
+        &self,
+        current_version_expected: Option<u64>,
+        target_version_expected: Option<u64>,
+        timeout: Duration,
+    ) -> Result<()> {
+        // Mirrors production's `sharding::wait_for_bucket_state_version`, with
+        // this instance's own `topology` and the raft wait simulated.
+        loop {
+            if check_bucket_state_version(
+                &self.topology,
+                current_version_expected,
+                target_version_expected,
+            )? {
+                return Ok(());
+            }
+            let needed = self.applied_index.get() + 1;
+            self.wait_index(needed, FiberState::WaitAppliedIndex { needed, timeout })?;
+        }
+    }
+
+    fn wait_local_bucket_state_version(&self, needed: u64, timeout: Duration) -> Result<()> {
+        if self.local_bucket_state_version.get() >= needed {
+            return Ok(());
+        }
+
+        self.current_fiber()?
+            .park(FiberState::WaitLocalBucketStateVersion { needed, timeout })
+            .to_result()?;
+
+        assert!(
+            self.local_bucket_state_version.get() >= needed,
+            "[{}] a local_bucket_state_version wait was satisfied at {}, short of {needed}",
+            self.name,
+            self.local_bucket_state_version.get(),
+        );
+
+        Ok(())
     }
 
     fn sleep(&self, timeout: Duration) -> Result<()> {
@@ -751,6 +812,19 @@ impl Platform for PretendInstance {
         // Nothing to discover: the simulation has no vshard router.
         Ok(())
     }
+
+    fn do_rpc<R>(
+        &self,
+        target: &InstanceName,
+        proc_name: &'static str,
+        request: &R,
+        timeout: Duration,
+    ) -> impl Future<Output = Result<R::Response>> + use<R>
+    where
+        R: crate::rpc::RequestArgs,
+    {
+        rpc::do_rpc(self, target, proc_name, request, timeout)
+    }
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -778,6 +852,8 @@ pub struct InstanceFingerprint {
     pub move_queued: bool,
     pub move_started: bool,
     pub storage_refs: u64,
+
+    pub rpc_inbox_len: usize,
 
     pub resharder_requested_status: (ReshardingStatus, u64),
 

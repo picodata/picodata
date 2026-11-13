@@ -8,13 +8,17 @@ use crate::simulation::fiber::WaitOutcome;
 use crate::simulation::instance::PretendInstance;
 use crate::simulation::raft::resolve_cas_request;
 use crate::simulation::raft::PretendCasOutcome;
+use crate::simulation::rpc::spawn_rpc_handler;
+use crate::simulation::rpc::RpcDelivery;
 use crate::simulation::sharded_wal::apply_next_sharded_entry;
 use crate::simulation::sharded_wal::commit_sharded_entry;
 use crate::simulation::sharded_wal::undo_sharded_statement;
 use crate::simulation::sharded_wal::WalOutcome;
 use crate::simulation::sharding::is_governor_poke_enabled;
 use crate::simulation::sharding::spawn_resharder_fiber;
+use crate::simulation::vshard;
 use crate::tlog;
+use crate::traft::error::Error;
 use crate::vshard::VshardBucketState;
 use rand::RngExt;
 
@@ -163,6 +167,41 @@ pub fn do_action(cluster: &PretendCluster, mut action: PretendAction) {
             *outcome = Some(decided);
         }
 
+        PretendAction::DeliverRpc {
+            instance,
+            proc_name,
+            outcome,
+        } => {
+            assert!(
+                outcome.is_none(),
+                "simulation: an RPC carries its delivery only once delivered"
+            );
+
+            let instance = cluster.instance(instance);
+            let rpc_request = instance
+                .rpc_inbox
+                .borrow_mut()
+                .pop_front()
+                .expect("checked non-empty by `enabled_actions`");
+            assert_eq!(
+                rpc_request.request.proc, *proc_name,
+                "[{}] stale DeliverRpc",
+                instance.name,
+            );
+
+            let decided = cluster.roll_rpc_delivery();
+            match decided {
+                RpcDelivery::Delivered => {
+                    spawn_rpc_handler(&instance, rpc_request);
+                }
+                RpcDelivery::Dropped => {
+                    rpc_request.request.on_result.handle(Err(Error::timeout()));
+                }
+            }
+
+            *outcome = Some(decided);
+        }
+
         PretendAction::RequestReshardingStatus { instance, status } => {
             let instance = cluster.instance(instance);
             instance.set_requested_resharding_status(*status);
@@ -229,6 +268,26 @@ pub fn do_action(cluster: &PretendCluster, mut action: PretendAction) {
             );
             instance.storage_refs.set(refs - 1);
         }
+
+        PretendAction::BucketRefRo {
+            instance,
+            bucket_id,
+            on,
+        } => {
+            let instance = cluster.instance(instance);
+            let res = if *on {
+                vshard::bucket_ref_ro(&instance, *bucket_id)
+            } else {
+                vshard::bucket_unref_ro(&instance, *bucket_id)
+            };
+
+            if let Err(e) = res {
+                panic!(
+                    "simulation: BucketRefRo({}, {bucket_id}, {on}) failed: {e}",
+                    instance.name,
+                );
+            }
+        }
     }
 
     tlog!(Info, "PretendCluster::do_action({action:?})");
@@ -279,6 +338,14 @@ pub fn determine_potential_actions(cluster: &PretendCluster) -> Vec<PretendActio
         if !instance.unstable_wal.borrow().is_empty() {
             actions.push(PretendAction::CommitWalWrite {
                 instance: name.clone(),
+                outcome: None,
+            });
+        }
+
+        if let Some(request) = instance.rpc_inbox.borrow().front() {
+            actions.push(PretendAction::DeliverRpc {
+                instance: name.clone(),
+                proc_name: request.request.proc,
                 outcome: None,
             });
         }
@@ -544,6 +611,12 @@ pub fn assert_converged(instance: &PretendInstance) {
         instance.unstable_wal.borrow().is_empty(),
         "{}",
         panic_message("converged with an unpersisted WAL write"),
+    );
+
+    assert!(
+        instance.rpc_inbox.borrow().is_empty(),
+        "{}",
+        panic_message("converged with an undelivered RPC request"),
     );
 
     assert_eq!(

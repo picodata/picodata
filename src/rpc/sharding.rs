@@ -1,5 +1,8 @@
+use crate::catalog::pico_bucket::BucketIdRange;
 use crate::config::PicodataConfig;
 use crate::governor::plan::get_first_ready_replicaset_in_tier;
+use crate::resharder::receiver::proc_resharding_confirm_active_impl;
+use crate::resharder::receiver::proc_resharding_confirm_no_read_refs_impl;
 use crate::resharder::ReshardingStatus;
 use crate::storage::ToEntryIter;
 use crate::storage::TABLE_ID_BUCKET;
@@ -50,6 +53,10 @@ fn notify_vshard_configured() {
         cond.broadcast();
     });
 }
+
+////////////////////////////////////////////////////////////////////////////////
+// proc_sharding
+////////////////////////////////////////////////////////////////////////////////
 
 crate::define_rpc_request! {
     /// (Re)configures sharding. Sets up the vshard storage and vshard router
@@ -247,6 +254,11 @@ fn space_is_sync(space: Space) -> Result<bool> {
     Ok(*v)
 }
 
+////////////////////////////////////////////////////////////////////////////////
+// proc_sharding_bootstrap
+////////////////////////////////////////////////////////////////////////////////
+
+// TODO remove the inner module, just rename the Request & Response structs
 pub mod bootstrap {
     use super::*;
 
@@ -311,6 +323,10 @@ pub mod bootstrap {
         pub struct Response {}
     }
 }
+
+////////////////////////////////////////////////////////////////////////////////
+// proc_wait_bucket_count
+////////////////////////////////////////////////////////////////////////////////
 
 crate::define_rpc_request! {
     /// Waits until there's no buckets on this replicaset.
@@ -440,5 +456,76 @@ crate::define_str_enum_or_smol_str! {
 impl Default for ReshardingRequestKind {
     fn default() -> ReshardingRequestKind {
         Self::Unknown(SmolStr::default())
+    }
+}
+
+////////////////////////////////////////////////////////////////////////////////
+// proc_resharding_confirm_active
+////////////////////////////////////////////////////////////////////////////////
+
+crate::define_rpc_request! {
+    fn proc_resharding_confirm_active(req: ConfirmActiveBucketsRequest) -> Result<ConfirmActiveBucketsResponse> {
+        let node = node::global()?;
+
+        // TODO: check request came from current replicaset master, but how do
+        // we do that? Could check _pico_replicaset.current_config_version, but
+        // doesn't just update when we change master but also when we add new
+        // replicas. So should we also keep track of _pico_replicaset.term?
+        //
+        // UPDATE: gotta check _pico_replicaset.master_change_counter!
+
+        let topology_ref = node.catalog_cache.get();
+        let this_replicaset = topology_ref.this_replicaset();
+        if this_replicaset.name != req.replicaset_name {
+            tlog!(Error, "request for replicaset {} arrived to replicaset {}", req.replicaset_name, this_replicaset.name);
+            return Err(Error::other(format!("request for replicaset {} arrived to replicaset {}", req.replicaset_name, this_replicaset.name)));
+        }
+        // Must be dropped before yielding
+        drop(topology_ref);
+
+        // TODO: what happens when we get another concurrent request?
+        let resp = proc_resharding_confirm_active_impl(node, &req)?;
+
+        Ok(resp)
+    }
+
+    pub struct ConfirmActiveBucketsRequest {
+        pub target_bucket_state_version: u64,
+        /// Just for sanity checking
+        pub replicaset_name: SmolStr,
+        // TODO add master_change_counter
+        pub range: BucketIdRange,
+        pub timeout: Duration,
+    }
+
+    /// Response to [`ConfirmActiveBucketsRequest`].
+    pub struct ConfirmActiveBucketsResponse {
+    }
+}
+
+////////////////////////////////////////////////////////////////////////////////
+// proc_resharding_confirm_no_read_refs
+////////////////////////////////////////////////////////////////////////////////
+
+crate::define_rpc_request! {
+    fn proc_resharding_confirm_no_read_refs(req: ConfirmNoReadRefsRequest) -> Result<ConfirmNoReadRefsResponse> {
+        let node = node::global()?;
+        let resp = proc_resharding_confirm_no_read_refs_impl(node, &req)?;
+
+        Ok(resp)
+    }
+
+    pub struct ConfirmNoReadRefsRequest {
+        /// The `current_bucket_state_version` of the replicaset as of the
+        /// bump which precedes this request, i.e. the version at which the
+        /// range was marked "sent" in the local `_bucket`.
+        pub current_bucket_state_version: u64,
+        pub range: BucketIdRange,
+        pub timeout: Duration,
+    }
+
+    /// Response to [`ConfirmNoReadRefsRequest`].
+    pub struct ConfirmNoReadRefsResponse {
+        pub still_refed: Vec<u64>,
     }
 }

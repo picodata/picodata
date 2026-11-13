@@ -1,5 +1,7 @@
+use crate::catalog::pico_bucket::BucketIdRange;
 use crate::simulation::platform::Platform;
 use crate::storage::set_local_bucket_state_version;
+use crate::tlog_ratelimited;
 use crate::vshard::VshardBucketRecord;
 use crate::vshard::VshardBucketState;
 use crate::vshard::INDEX_BUCKET_STATUS;
@@ -29,7 +31,30 @@ pub fn a_local_bucket_is_transitioning(platform: &impl Platform) -> Result<bool>
     Ok(false)
 }
 
-/// Reads the whole local `_bucket` space.
+pub fn check_sharded_states_are_set(
+    platform: &impl Platform,
+    range: &BucketIdRange,
+    expected_state: VshardBucketState,
+) -> Result<bool> {
+    for bucket_id in range.clone() {
+        let Some(bucket) = platform.lookup_local_bucket(bucket_id)? else {
+            tlog_ratelimited!(Info, "bucket {bucket_id} is missing from _bucket, but must be {expected_state:?}, need to update _bucket states");
+            return Ok(false);
+        };
+
+        if bucket.state != expected_state {
+            let state = bucket.state;
+            tlog_ratelimited!(Info, "bucket {bucket_id} state in _bucket is {state:?}, but must be {expected_state:?}, need to update _bucket states"); // TEMPORARY
+
+            // This is expected the first time around, but can also happen due
+            // to master switchover
+            return Ok(false);
+        }
+    }
+
+    Ok(true)
+}
+
 pub fn read_all_local_buckets(platform: &impl Platform) -> Result<Vec<VshardBucketRecord>> {
     platform.read_local_buckets(0, u64::MAX)
 }

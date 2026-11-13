@@ -62,6 +62,8 @@ proc_replication_demote
 proc_replication_promote
 proc_replication_sync
 proc_resharding
+proc_resharding_confirm_active
+proc_resharding_confirm_no_read_refs
 proc_rpc_dispatch
 proc_runtime_info_v2
 proc_sharding

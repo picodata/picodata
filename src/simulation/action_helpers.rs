@@ -6,6 +6,7 @@ use crate::replicaset::Replicaset;
 use crate::resharder::action::ReshardingActionKind;
 use crate::resharder::bucket_version::make_version_bump_dml;
 use crate::resharder::ReshardingStatus;
+use crate::rpc::RequestArgs;
 use crate::simulation::action::PretendAction;
 use crate::simulation::cluster::PretendCluster;
 use crate::simulation::engine::do_action;
@@ -13,6 +14,8 @@ use crate::simulation::engine::run_until;
 use crate::simulation::engine::MAX_SAFE_ITERATIONS;
 use crate::simulation::fiber::is_wait_satisfiable;
 use crate::simulation::fiber::FiberState;
+use crate::simulation::fiber::PretendFiber;
+use crate::simulation::platform::Platform;
 use crate::simulation::raft::CasOutcomeSlot;
 use crate::simulation::raft::PretendCasOutcome;
 use crate::simulation::raft::PretendCasRequest;
@@ -24,9 +27,13 @@ use crate::storage::SystemTable;
 use crate::traft::op::Dml;
 use crate::vshard::VshardBucketRecord;
 use crate::vshard::VshardBucketState;
+use crate::Result;
+use ::tarantool::fiber;
 use ::tarantool::space::UpdateOps;
 use std::cell::Cell;
+use std::cell::RefCell;
 use std::rc::Rc;
+use std::time::Duration;
 
 pub fn crash_instance(cluster: &PretendCluster, instance_name: &str) {
     do_action(
@@ -485,6 +492,19 @@ pub fn settle_pending_writes(cluster: &PretendCluster, instance_name: &str) {
     );
 }
 
+/// World action: places (`on`) or releases a vshard ro ref on `bucket_id`
+/// of `instance_name` — see [`PretendAction::BucketRefRo`].
+pub fn bucket_ref_ro(cluster: &PretendCluster, instance_name: &str, bucket_id: u64, on: bool) {
+    do_action(
+        cluster,
+        PretendAction::BucketRefRo {
+            instance: instance_name.into(),
+            bucket_id,
+            on,
+        },
+    );
+}
+
 /// Asserts that every bucket id in `1..=bucket_count` is owned, locally,
 /// by exactly one *replicaset*, no bucket counted twice or zero times.
 ///
@@ -533,4 +553,105 @@ pub fn drop_storage_ref(cluster: &PretendCluster, instance_name: &str) {
         },
     );
     cluster.run_to_next_park();
+}
+
+/// World action: an RPC client on `from_name` which isn't the resharder
+/// sends `request` to `to_name`, like a peer's master would. The client runs
+/// in a fiber of its own, which the scheduler drives like any other, so the
+/// response lands in the returned slot only once the scheduler has delivered
+/// the request and the handler has answered it (or the wait timed out).
+pub fn send_rpc<R>(
+    cluster: &PretendCluster,
+    from_name: &str,
+    to_name: &str,
+    proc_name: &'static str,
+    request: R,
+    timeout: Duration,
+) -> RpcResponseSlot<R::Response>
+where
+    R: RequestArgs + 'static,
+{
+    let instance = cluster.instance(from_name);
+    let fiber = Rc::new(PretendFiber::new(&instance, "pretend_rpc_client"));
+    instance.register_fiber(fiber.clone());
+
+    let response: RpcResponseSlot<R::Response> = Rc::new(RefCell::new(None));
+    let response_copy = response.clone();
+    let target = InstanceName::from(to_name);
+    let fiber_copy = fiber.clone();
+    let join_handle = fiber::Builder::new()
+        .name(fiber.id.to_string())
+        .func_async(async move {
+            let res = instance.do_rpc(&target, proc_name, &request, timeout).await;
+            *response_copy.borrow_mut() = Some(res);
+            fiber.set_finished();
+        })
+        .start()
+        .expect("starting a fiber shouldn't fail");
+    fiber_copy.set_join_handle(join_handle);
+
+    response
+}
+
+/// Where [`send_rpc`] puts the response, once there is one.
+pub type RpcResponseSlot<T> = Rc<RefCell<Option<Result<T>>>>;
+
+/// World action: `from_name`'s master writes `state` into its `_bucket` for
+/// the whole `range` (which it's transferring to `to_name`), stamped with its
+/// replicaset's `target_bucket_state_version`, which is returned. Like
+/// [`commit_sent_bucket_range`] the write is committed right away, and the
+/// replicas get it through the sharded replication stream. Catches up on the
+/// raft log first, so the version is the one every instance agrees on.
+pub fn commit_sender_bucket_state(
+    cluster: &PretendCluster,
+    from_name: &str,
+    to_name: &str,
+    range: BucketIdRange,
+    state: VshardBucketState,
+) -> u64 {
+    catch_up_on_raft_log(cluster);
+    let instance = cluster.most_applied_instance();
+    let topology_ref = instance.topology.get();
+    let from = topology_ref
+        .replicaset_by_name(from_name)
+        .expect("must exist")
+        .clone();
+    let to = topology_ref
+        .replicaset_by_name(to_name)
+        .expect("must exist")
+        .clone();
+    drop(topology_ref);
+
+    let master = cluster.instance(&from.current_master_name);
+    let entry = ShardedEntry::WriteBuckets {
+        buckets: range
+            .map(|bucket_id| VshardBucketRecord::new(bucket_id, state, Some(to.uuid.clone())))
+            .collect(),
+        bucket_state_version: from.target_bucket_state_version,
+    };
+    apply_sharded_statement(&master, &entry);
+    commit_sharded_entry(&master, entry);
+
+    from.target_bucket_state_version
+}
+
+/// World action: bumps `replicaset_name`'s bucket state version the way a
+/// master does it (see [`make_version_bump_dml`]): catches up on the raft log,
+/// commits the bump and applies it everywhere.
+pub fn commit_bucket_state_version_bump(cluster: &PretendCluster, replicaset_name: &str) {
+    catch_up_on_raft_log(cluster);
+    let replicaset = cluster
+        .most_applied_instance()
+        .topology
+        .get()
+        .replicaset_by_name(replicaset_name)
+        .expect("must exist")
+        .clone();
+    let (_, dml) = make_version_bump_dml(&replicaset).expect("valid update op");
+    commit_governor_dmls(
+        cluster,
+        &format!("the bucket state version bump of {replicaset_name}"),
+        vec![dml],
+    );
+    catch_up_on_raft_log(cluster);
 }

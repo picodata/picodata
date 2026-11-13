@@ -113,6 +113,16 @@ tarantool::define_enum_with_introspection! {
         /// an `auth` token.
         JwtInvalid = 10033,
 
+        /// Resharding is currently in progress on currect instance's
+        /// replicaset.
+        ReshardingInProgress = 10034,
+
+        /// Bucket distribution mismatch on sender and receiver.
+        ///
+        /// This can happen if bucket rabalancing was triggered while a
+        /// conflicting request was in flight.
+        BucketStateVersionMismatch = 10035,
+
         /// Not an actual error code, just designates the start of the range.
         UserDefinedErrorCodesStart = 20000,
         // Plugin writers should use error codes in this range

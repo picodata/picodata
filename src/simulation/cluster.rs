@@ -12,6 +12,7 @@ use crate::simulation::fiber::PretendFiber;
 use crate::simulation::instance::InstanceFingerprint;
 use crate::simulation::instance::PretendInstance;
 use crate::simulation::raft::PretendRaftLog;
+use crate::simulation::rpc::RpcDelivery;
 use crate::simulation::sharded_wal::ShardedWal;
 use crate::simulation::sharded_wal::WalOutcome;
 use crate::simulation::sharding::spawn_resharder_fiber;
@@ -77,6 +78,9 @@ pub struct PretendCluster {
     /// The probability that [`PretendAction::CommitWalWrite`] fails a WAL write.
     pub disk_write_fault_probability: Cell<f64>,
 
+    /// The probability that [`PretendAction::DeliverRpc`] drops the request.
+    pub rpc_fault_probability: Cell<f64>,
+
     /// The probability that [`PretendAction::RequestStorageRef`] is performed.
     pub storage_ref_probability: Cell<f64>,
 
@@ -109,6 +113,7 @@ impl PretendCluster {
             timeout_each_wait_once: Cell::new(false),
             timed_out_waits: RefCell::new(HashSet::new()),
             disk_write_fault_probability: Cell::new(0.0),
+            rpc_fault_probability: Cell::new(0.0),
             storage_ref_probability: Cell::new(0.0),
             last_fingerprint: Cell::new(None),
             steps_without_progress: Cell::new(0),
@@ -198,6 +203,14 @@ impl PretendCluster {
         }
     }
 
+    pub fn roll_rpc_delivery(&self) -> RpcDelivery {
+        if self.roll(self.rpc_fault_probability.get()) {
+            RpcDelivery::Dropped
+        } else {
+            RpcDelivery::Delivered
+        }
+    }
+
     pub fn set_timeout_probability(&self, probability: f64) {
         assert!((0.0..=1.0).contains(&probability));
         self.timeout_probability.set(probability);
@@ -217,6 +230,11 @@ impl PretendCluster {
     pub fn set_cas_fault_probability(&self, probability: f64) {
         assert!((0.0..=1.0).contains(&probability));
         self.cas_fault_probability.set(probability);
+    }
+
+    pub fn set_rpc_fault_probability(&self, probability: f64) {
+        assert!((0.0..=1.0).contains(&probability));
+        self.rpc_fault_probability.set(probability);
     }
 
     pub fn set_expect_no_progress(&self, on: bool) {
