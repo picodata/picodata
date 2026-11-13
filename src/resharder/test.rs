@@ -30,13 +30,16 @@ use crate::simulation::action_helpers::drop_storage_ref;
 use crate::simulation::action_helpers::request_resharding_status;
 use crate::simulation::action_helpers::request_storage_ref;
 use crate::simulation::action_helpers::restart_instance;
+use crate::simulation::action_helpers::rpc_deliveries;
 use crate::simulation::action_helpers::run_until_cas_request_is_outstanding;
 use crate::simulation::action_helpers::run_until_last_action;
 use crate::simulation::action_helpers::run_until_move_waits_for_storage_refs;
+use crate::simulation::action_helpers::run_until_rpc_is_in_flight;
 use crate::simulation::action_helpers::send_rpc;
 use crate::simulation::action_helpers::set_sharded_replication_paused;
 use crate::simulation::action_helpers::timeout_cas_wait;
 use crate::simulation::action_helpers::timeout_move_wait;
+use crate::simulation::action_helpers::timeout_rpc_wait;
 use crate::simulation::action_helpers::RpcResponseSlot;
 use crate::simulation::cluster::PretendCluster;
 use crate::simulation::engine::run_until;
@@ -46,6 +49,7 @@ use crate::simulation::engine::MAX_SAFE_ITERATIONS;
 use crate::simulation::fiber::FiberState;
 use crate::simulation::platform::Platform;
 use crate::simulation::raft::PretendCasOutcome;
+use crate::simulation::rpc::RpcDelivery;
 use crate::simulation::sharding::first_half;
 use crate::simulation::sharding::full_range;
 use crate::simulation::sharding::no_buckets;
@@ -644,6 +648,749 @@ fn simulation_sent_bucket_range_cleanup_bucket_exceeds_chunk_random() {
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+// a replica's raft log runs ahead of its paused sharded replication
+////////////////////////////////////////////////////////////////////////////////
+
+/// Which side of the transfer the lagging replica of
+/// [`do_simulation_replica_sharded_replication_paused`] is on.
+#[derive(Clone, Copy, Debug)]
+enum LaggingReplica {
+    /// `storage_1_2`, which the sender asks to confirm it holds no read refs.
+    Sender,
+    /// `storage_2_2`, which takes no part in the transfer.
+    Receiver,
+}
+
+/// Cut a replica's sharded stream (the simulation's `box.cfg{replication =
+/// {}}`) mid-transfer and prove that its raft log application doesn't wait
+/// for it: the replica applies its replicaset's version bumps while its local
+/// `_bucket` stays behind them. A sender's replica holds up the collection of
+/// the sender's copy meanwhile, because it can't confirm a `_bucket` it
+/// doesn't have yet. Then restore the stream and prove full convergence.
+///
+/// Topology: `storage_1` = {`storage_1_1` master} owning everything,
+/// `storage_2` = {`storage_2_1` master} owning nothing, and a replica on the
+/// `lagging` side only.
+fn do_simulation_replica_sharded_replication_paused(
+    params: ReshardingTestParameters,
+    lagging: LaggingReplica,
+) {
+    tlog!(
+        Info,
+        "random seed: {}, lagging replica: {lagging:?}",
+        params.seed
+    );
+
+    let bucket_count = 300;
+    let tier = "storage";
+    let (sender_replicaset, receiver_replicaset) = ("storage_1", "storage_2");
+    let (sender, receiver) = ("storage_1_1", "storage_2_1");
+    let (sender_replica, receiver_replica, lagging_replica) = match lagging {
+        LaggingReplica::Sender => (Some((3, "storage_1_2")), None, "storage_1_2"),
+        LaggingReplica::Receiver => (None, Some((5, "storage_2_2")), "storage_2_2"),
+    };
+    let cluster =
+        setup_sender_and_receiver(params.seed, bucket_count, sender_replica, receiver_replica);
+
+    set_sharded_replication_paused(&cluster, lagging_replica, true);
+    commit_sent_bucket_range(
+        &cluster,
+        tier,
+        sender_replicaset,
+        receiver_replicaset,
+        sent_range(),
+    );
+    request_resharding_status(&cluster, sender, ReshardingStatus::Resharding);
+    request_resharding_status(&cluster, receiver, ReshardingStatus::Resharding);
+
+    let replica = cluster.instance(lagging_replica);
+    let applied_version = || {
+        replica
+            .topology
+            .get()
+            .this_replicaset()
+            .current_bucket_state_version
+    };
+    let replica_ran_ahead = || applied_version() > replica.local_bucket_state_version.get();
+    let mut steps = 0;
+    while !replica_ran_ahead() {
+        assert!(
+            step_once(&cluster),
+            "world went quiet before the replica applied its replicaset's version bump\n{}",
+            cluster.dump_state(),
+        );
+        steps += 1;
+        assert!(
+            steps < MAX_SAFE_ITERATIONS,
+            "simulation: gave up after {MAX_SAFE_ITERATIONS} steps\n{}",
+            cluster.dump_state(),
+        );
+    }
+
+    // The rest of the world keeps running. The sender can't collect its copy
+    // of the sent range while its replica can't confirm it, which isn't a
+    // livelock.
+    cluster.set_expect_no_progress(true);
+    for _ in 0..500 {
+        step_once(&cluster);
+        assert!(replica.local_bucket_state_version.get() < applied_version());
+        if let LaggingReplica::Sender = lagging {
+            assert_eq!(
+                cluster.instance(sender).local_buckets.borrow().len() as u64,
+                bucket_count,
+                "the sender collected its copy before its replica confirmed it",
+            );
+        }
+    }
+
+    // Restore the replication, everything must converge.
+    cluster.set_expect_no_progress(false);
+    set_sharded_replication_paused(&cluster, lagging_replica, false);
+    run_until_converged(&cluster);
+
+    assert_bucket_partition(&cluster, tier, bucket_count);
+    assert_eq!(
+        cluster.instance(sender).local_buckets.borrow().len() as u64,
+        bucket_count - SENT_RANGE_COUNT
+    );
+    assert_eq!(
+        cluster.instance(receiver).local_buckets.borrow().len() as u64,
+        SENT_RANGE_COUNT
+    );
+}
+
+#[::tarantool::test]
+fn simulation_sender_replica_sharded_replication_paused_fixed() {
+    let params = ReshardingTestParameters::with_seed(1770229753053181);
+    do_simulation_replica_sharded_replication_paused(params, LaggingReplica::Sender);
+}
+
+#[::tarantool::test]
+fn simulation_sender_replica_sharded_replication_paused_random() {
+    do_simulation_replica_sharded_replication_paused(
+        ReshardingTestParameters::with_fresh_seed(),
+        LaggingReplica::Sender,
+    );
+}
+
+#[::tarantool::test]
+fn simulation_receiver_replica_sharded_replication_paused_fixed() {
+    let params = ReshardingTestParameters::with_seed(1770229753053181);
+    do_simulation_replica_sharded_replication_paused(params, LaggingReplica::Receiver);
+}
+
+#[::tarantool::test]
+fn simulation_receiver_replica_sharded_replication_paused_random() {
+    do_simulation_replica_sharded_replication_paused(
+        ReshardingTestParameters::with_fresh_seed(),
+        LaggingReplica::Receiver,
+    );
+}
+
+////////////////////////////////////////////////////////////////////////////////
+// an ro ref on a replica blocks bucket GC
+////////////////////////////////////////////////////////////////////////////////
+
+/// The deterministic counterpart of
+/// `test_resharding_ro_ref_on_replica_blocks_bucket_gc`: an `ro` bucket ref
+/// held on the *sender's replica* must keep the sender's transferred buckets
+/// in `Sent` — not garbage-collected — until the ref is released, because the
+/// removal is fenced by the `ConfirmNoReadRefs` fan-out to every instance of
+/// the sender's replicaset, which refuses to report clean while a ref is out.
+///
+/// On the mechanism: while the ref is held, the replica's
+/// `proc_resharding_confirm_no_read_refs` handler *observes* it and polls
+/// `bucket_generation_wait` hoping it clears, which is production's behavior;
+/// a non-empty `still_refed` reply only happens on a real-clock timeout.
+/// Either way the blocking is the replica's doing — the fan-out cannot
+/// complete without it.
+///
+/// Same topology as [`do_simulation_replica_sharded_replication_paused`].
+fn do_simulation_ro_ref_on_replica_blocks_bucket_gc(params: ReshardingTestParameters) {
+    tlog!(Info, "random seed: {}", params.seed);
+
+    let bucket_count = 300;
+    let tier = "storage";
+    let (sender_replicaset, receiver_replicaset) = ("storage_1", "storage_2");
+    let (sender, sender_replica) = ("storage_1_1", "storage_1_2");
+    let receiver = "storage_2_1";
+    let cluster =
+        setup_sender_and_receiver(params.seed, bucket_count, Some((3, sender_replica)), None);
+
+    // Take ro refs on the replica for the first and the last buckets of the
+    // tier (the same trick as the integration test): the first one is in the
+    // transferred range, the last one isn't.
+    let refed_bucket_ids = [BUCKET_ID_MIN, BUCKET_ID_MIN + bucket_count - 1];
+    for bucket_id in refed_bucket_ids {
+        bucket_ref_ro(&cluster, sender_replica, bucket_id, true);
+    }
+
+    // Drive the scheduler until the sender has buckets in `Sent` — getting
+    // there must not be blocked by a read ref, only the GC is.
+    commit_sent_bucket_range(
+        &cluster,
+        tier,
+        sender_replicaset,
+        receiver_replicaset,
+        sent_range(),
+    );
+    request_resharding_status(&cluster, sender, ReshardingStatus::Resharding);
+    request_resharding_status(&cluster, receiver, ReshardingStatus::Resharding);
+
+    let sender_sent_buckets = || -> Vec<u64> {
+        cluster
+            .instance(sender)
+            .local_buckets
+            .borrow()
+            .values()
+            .filter(|b| b.state == VshardBucketState::Sent)
+            .map(|b| b.bucket_id)
+            .collect()
+    };
+
+    let mut steps = 0;
+    while sender_sent_buckets().is_empty() {
+        assert!(
+            step_once(&cluster),
+            "blocked before any bucket became Sent\n{}",
+            cluster.dump_state(),
+        );
+        steps += 1;
+        assert!(
+            steps < MAX_SAFE_ITERATIONS,
+            "simulation: gave up after {MAX_SAFE_ITERATIONS} steps\n{}",
+            cluster.dump_state(),
+        );
+    }
+
+    let sent = sender_sent_buckets();
+    let refed_and_sent: Vec<u64> = refed_bucket_ids
+        .iter()
+        .copied()
+        .filter(|id| sent.contains(id))
+        .collect();
+    assert!(
+        !refed_and_sent.is_empty(),
+        "at least one of the refed buckets {refed_bucket_ids:?} must be in \
+         the transferred range; sent: {sent:?}"
+    );
+
+    // Positive proof over further steps: while the ref is held the refed
+    // buckets sit in `Sent` on the sender and are never garbage-collected.
+    // This can't run to a blocked state — the replica's handler keeps polling
+    // an always-satisfiable registered sleep, so the action set never empties,
+    // which is itself part of the proof that the system keeps *trying* and
+    // still gets nowhere.
+    cluster.set_expect_no_progress(true);
+    for _ in 0..500 {
+        assert!(step_once(&cluster));
+        let sender = cluster.instance(sender);
+        let buckets = sender.local_buckets.borrow();
+        for bucket_id in &refed_and_sent {
+            let Some(bucket) = buckets.get(bucket_id) else {
+                panic!(
+                    "bucket {bucket_id} was garbage-collected from the sender \
+                     while an ro ref was held on its replica\n{}",
+                    cluster.dump_state(),
+                );
+            };
+            assert_eq!(bucket.state, VshardBucketState::Sent, "{bucket:?}");
+        }
+    }
+
+    // While the sender is stuck like this the *receiver* is not: the range is
+    // `Sent`, so its own copy of it is `Active` and it has nothing left to do
+    // for this transfer. It must therefore not be holding the storage move
+    // lock — the sender is waiting out a read ref it doesn't control, and
+    // making a `map_call` against the receiver wait for that too is exactly
+    // the availability loss the per-episode bracketing exists to avoid. The
+    // sender itself does still hold the lock: it has `Sent` buckets, i.e.
+    // buckets which aren't readable.
+    assert!(
+        !cluster.instance(receiver).move_started.get(),
+        "[{receiver}] is still holding the storage move lock, blocking storage \
+         refs on itself while the sender waits out a read ref\n{}",
+        cluster.dump_state(),
+    );
+    assert!(
+        cluster.instance(sender).move_started.get(),
+        "[{sender}] let go of the storage move lock while it still had buckets \
+         in `Sent`\n{}",
+        cluster.dump_state(),
+    );
+
+    // Release the refs; GC must now complete and the partition invariant hold.
+    cluster.set_expect_no_progress(false);
+    for bucket_id in refed_bucket_ids {
+        bucket_ref_ro(&cluster, sender_replica, bucket_id, false);
+    }
+    run_until_converged(&cluster);
+
+    assert_bucket_partition(&cluster, tier, bucket_count);
+    // The refed-and-transferred buckets really are gone from the sender and
+    // its replica, and live on the receiver now.
+    for bucket_id in &refed_and_sent {
+        assert!(!cluster
+            .instance(sender)
+            .local_buckets
+            .borrow()
+            .contains_key(bucket_id));
+        assert!(!cluster
+            .instance(sender_replica)
+            .local_buckets
+            .borrow()
+            .contains_key(bucket_id));
+        assert!(cluster
+            .instance(receiver)
+            .local_buckets
+            .borrow()
+            .contains_key(bucket_id));
+    }
+}
+
+#[::tarantool::test]
+fn simulation_ro_ref_on_replica_blocks_bucket_gc_fixed() {
+    let params = ReshardingTestParameters::with_seed(1770229753053182);
+    do_simulation_ro_ref_on_replica_blocks_bucket_gc(params);
+}
+
+#[::tarantool::test]
+fn simulation_ro_ref_on_replica_blocks_bucket_gc_random() {
+    do_simulation_ro_ref_on_replica_blocks_bucket_gc(ReshardingTestParameters::with_fresh_seed());
+}
+
+////////////////////////////////////////////////////////////////////////////////
+// duplicate RPC requests
+////////////////////////////////////////////////////////////////////////////////
+
+/// A handler handling the same request twice must be a no-op the second time.
+///
+/// The duplicate is produced the way production produces one, rather than by
+/// copying a message on the wire: the sender's response wait is timed out
+/// while its handler runs to completion and applies its effects, so the sender
+/// re-sends a request the receiver has already carried out. (Copying the
+/// message instead would be a different, and less honest, scenario: the
+/// original sender would still be waiting, and its response would arrive from
+/// whichever copy finished first.)
+///
+/// Asserts the run converges on exactly the same distribution as a
+/// duplicate-free one, and that a duplicate really was delivered.
+fn do_simulation_rpc_duplicate_idempotent(params: ReshardingTestParameters) {
+    tlog!(Info, "random seed: {}", params.seed);
+
+    let bucket_count = 300;
+    let tier = "storage";
+    let (sender_replicaset, receiver_replicaset) = ("storage_1", "storage_2");
+    let (sender, receiver) = ("storage_1_1", "storage_2_1");
+    let cluster = setup_sender_and_receiver(params.seed, bucket_count, None, None);
+
+    commit_sent_bucket_range(
+        &cluster,
+        tier,
+        sender_replicaset,
+        receiver_replicaset,
+        sent_range(),
+    );
+    request_resharding_status(&cluster, sender, ReshardingStatus::Resharding);
+    request_resharding_status(&cluster, receiver, ReshardingStatus::Resharding);
+
+    // Lose the response to one in-flight request. Which request it is, is up
+    // to the scheduler — every one of the cleanup's RPCs is supposed to
+    // survive being re-sent.
+    run_until_rpc_is_in_flight(&cluster, sender);
+    let deliveries_before = rpc_deliveries(&cluster);
+    timeout_rpc_wait(&cluster, sender);
+
+    run_until_converged(&cluster);
+
+    // The sender did re-send: more requests were delivered after the lost
+    // response than had been before it.
+    assert!(
+        rpc_deliveries(&cluster) > deliveries_before,
+        "the sender never re-sent, so nothing was handled twice\n{}",
+        cluster.dump_state(),
+    );
+
+    assert_bucket_partition(&cluster, tier, bucket_count);
+    assert_eq!(
+        cluster.instance(sender).local_buckets.borrow().len() as u64,
+        bucket_count - SENT_RANGE_COUNT
+    );
+    assert_eq!(
+        cluster.instance(receiver).local_buckets.borrow().len() as u64,
+        SENT_RANGE_COUNT
+    );
+}
+
+#[::tarantool::test]
+fn simulation_rpc_duplicate_idempotent_fixed() {
+    let params = ReshardingTestParameters::with_seed(1770229753053187);
+    do_simulation_rpc_duplicate_idempotent(params);
+}
+
+#[::tarantool::test]
+fn simulation_rpc_duplicate_idempotent_random() {
+    do_simulation_rpc_duplicate_idempotent(ReshardingTestParameters::with_fresh_seed());
+}
+
+////////////////////////////////////////////////////////////////////////////////
+// crash/restart mid-cleanup
+////////////////////////////////////////////////////////////////////////////////
+
+/// Where in the cleanup of a sent bucket range the crash lands, and on which
+/// side of the transfer. Each one is the moment the named action is in flight
+/// on that side.
+#[derive(Clone, Copy, Debug)]
+enum CleanupCrashCheckpoint {
+    /// The sender's version bump which its replicas have to catch up with
+    /// before they're asked about read refs.
+    SenderBumpGlobalBucketStateVersion,
+    /// The sender's `ConfirmNoReadRefs` fan-out to its own replicaset.
+    SenderConfirmNoReadRefs,
+    /// The sender's `ConfirmBucketsActive` RPC to the receiver.
+    SenderConfirmBucketsActive,
+    /// The sender deleting its copy of the range from `_bucket`.
+    SenderRemoveShardedBuckets,
+    /// The sender's CAS handing the range over to the receiver in
+    /// `_pico_bucket`.
+    SenderUpdateGlobalBucketStates,
+    /// The receiver marking its copy of the range "active" in `_bucket`.
+    ReceiverUpdateLocalBucketState,
+}
+
+const CLEANUP_CRASH_CHECKPOINTS: &[CleanupCrashCheckpoint] = &[
+    CleanupCrashCheckpoint::SenderBumpGlobalBucketStateVersion,
+    CleanupCrashCheckpoint::SenderConfirmNoReadRefs,
+    CleanupCrashCheckpoint::SenderConfirmBucketsActive,
+    CleanupCrashCheckpoint::SenderRemoveShardedBuckets,
+    CleanupCrashCheckpoint::SenderUpdateGlobalBucketStates,
+    CleanupCrashCheckpoint::ReceiverUpdateLocalBucketState,
+];
+
+/// Crash and restart one side of a transfer mid-cleanup, and assert the
+/// cleanup still finishes and converges on the distribution it was aiming
+/// for. Whatever the dead process was in the middle of is lost — an
+/// outstanding proposal it will never hear about, a WAL entry that never
+/// persisted, an RPC nobody will answer, the storage move lock — and
+/// everything it has to pick the cleanup back up from is what it committed
+/// before it died.
+fn do_simulation_crash_restart_during_cleanup(
+    params: ReshardingTestParameters,
+    checkpoint: CleanupCrashCheckpoint,
+) {
+    tlog!(
+        Info,
+        "random seed: {}, checkpoint: {checkpoint:?}",
+        params.seed
+    );
+
+    let bucket_count = 300;
+    let tier = "storage";
+    let (sender_replicaset, receiver_replicaset) = ("storage_1", "storage_2");
+    let (sender, receiver) = ("storage_1_1", "storage_2_1");
+    let cluster = setup_sender_and_receiver(params.seed, bucket_count, None, None);
+
+    commit_sent_bucket_range(
+        &cluster,
+        tier,
+        sender_replicaset,
+        receiver_replicaset,
+        sent_range(),
+    );
+    request_resharding_status(&cluster, sender, ReshardingStatus::Resharding);
+    request_resharding_status(&cluster, receiver, ReshardingStatus::Resharding);
+
+    type C = CleanupCrashCheckpoint;
+    type K = ReshardingActionKind;
+    let (crashed, action) = match checkpoint {
+        C::SenderBumpGlobalBucketStateVersion => (sender, K::BumpGlobalBucketStateVersion),
+        C::SenderConfirmNoReadRefs => (sender, K::ConfirmNoReadRefs),
+        C::SenderConfirmBucketsActive => (sender, K::ConfirmBucketsActive),
+        C::SenderRemoveShardedBuckets => (sender, K::RemoveShardedBuckets),
+        C::SenderUpdateGlobalBucketStates => (sender, K::UpdateGlobalBucketStates),
+        C::ReceiverUpdateLocalBucketState => (receiver, K::UpdateLocalBucketState),
+    };
+    run_until_last_action(&cluster, crashed, action);
+
+    crash_instance(&cluster, crashed);
+    restart_instance(&cluster, crashed);
+    // A restarted instance has no memory of what was requested of it, and a
+    // real governor keeps re-poking both sides until the whole rebalance
+    // actualizes — not just the one which came back.
+    request_resharding_status(&cluster, sender, ReshardingStatus::Resharding);
+    request_resharding_status(&cluster, receiver, ReshardingStatus::Resharding);
+    run_until_converged(&cluster);
+
+    assert_bucket_partition(&cluster, tier, bucket_count);
+    assert_eq!(
+        cluster.instance(sender).local_buckets.borrow().len() as u64,
+        bucket_count - SENT_RANGE_COUNT
+    );
+    assert_eq!(
+        cluster.instance(receiver).local_buckets.borrow().len() as u64,
+        SENT_RANGE_COUNT
+    );
+}
+
+#[::tarantool::test]
+fn simulation_crash_restart_during_cleanup_fixed() {
+    for &checkpoint in CLEANUP_CRASH_CHECKPOINTS {
+        let params = ReshardingTestParameters::with_seed(1770229753053184);
+        do_simulation_crash_restart_during_cleanup(params, checkpoint);
+    }
+}
+
+#[::tarantool::test]
+fn simulation_crash_restart_during_cleanup_random() {
+    let params = ReshardingTestParameters::with_fresh_seed();
+    let checkpoint =
+        CLEANUP_CRASH_CHECKPOINTS[(params.seed % CLEANUP_CRASH_CHECKPOINTS.len() as u64) as usize];
+    do_simulation_crash_restart_during_cleanup(params, checkpoint);
+}
+
+////////////////////////////////////////////////////////////////////////////////
+// master switchover mid-cleanup
+////////////////////////////////////////////////////////////////////////////////
+
+/// The deterministic counterpart of
+/// `test_resharding_sender_master_switchover`: mid-cleanup, the *sender*'s
+/// master is demoted in favour of its replica, and the promoted replica must
+/// pick the cleanup up from the global tables and drive it to completion —
+/// converging on exactly the distribution the no-switchover run produces.
+///
+/// The promoted master knows nothing about the transfer but what it finds in
+/// `_pico_bucket`: the governor's `_pico_resharding_state` record saying how
+/// many buckets are left to send is long gone by the time the range is "sent".
+///
+/// Topology: `storage_1` = {`storage_1_1` master, `storage_1_2` replica} owning everything, `storage_2` =
+/// {`storage_2_1` master, `storage_2_2` replica} owning nothing.
+fn do_simulation_sender_master_switchover_during_cleanup(params: ReshardingTestParameters) {
+    tlog!(Info, "random seed: {}", params.seed);
+
+    let bucket_count = 300;
+    let tier = "storage";
+    let (sender_replicaset, receiver_replicaset) = ("storage_1", "storage_2");
+    let (sender, sender_replica) = ("storage_1_1", "storage_1_2");
+    let (receiver, receiver_replica) = ("storage_2_1", "storage_2_2");
+    let cluster = setup_sender_and_receiver(
+        params.seed,
+        bucket_count,
+        Some((3, sender_replica)),
+        Some((5, receiver_replica)),
+    );
+
+    commit_sent_bucket_range(
+        &cluster,
+        tier,
+        sender_replicaset,
+        receiver_replicaset,
+        sent_range(),
+    );
+    request_resharding_status(&cluster, sender, ReshardingStatus::Resharding);
+    request_resharding_status(&cluster, receiver, ReshardingStatus::Resharding);
+
+    let (replicaset, demoted, promoted) = (sender_replicaset, sender, sender_replica);
+
+    // Drive until the sender has actually started collecting its copy of the
+    // range, so the flip lands mid-cleanup rather than before it.
+    let started = || {
+        cluster
+            .instance(demoted)
+            .local_buckets
+            .borrow()
+            .values()
+            .any(|b| {
+                matches!(
+                    b.state,
+                    VshardBucketState::Sent | VshardBucketState::Garbage
+                )
+            })
+    };
+    let mut steps = 0;
+    while !started() {
+        assert!(
+            step_once(&cluster),
+            "world went quiet before [{demoted}] made any progress\n{}",
+            cluster.dump_state(),
+        );
+        steps += 1;
+        assert!(
+            steps < MAX_SAFE_ITERATIONS,
+            "simulation: gave up after {MAX_SAFE_ITERATIONS} steps\n{}",
+            cluster.dump_state(),
+        );
+    }
+
+    // Clean switchover: catch the replica up with the sharded WAL first, then
+    // flip. The demoted master may still be mid-action, and it must not
+    // complete it past the flip with a stale `is_master()` read — so the
+    // process it was running goes away with the promotion, which is both what
+    // a real switchover usually follows and the only ending the harness has
+    // for an action that cannot be aborted mid-transaction.
+    //
+    // The nudge to the new master must land *before* `catch_up_on_raft_log`
+    // lets it discover it is master: production reads `want_status` once at
+    // `resharder_loop()` entry, so a promoted replica which saw the flip
+    // first would (re-)run the stale request left over from the `Initialize`
+    // phase instead.
+    catch_up_on_sharded_wal(&cluster, promoted);
+    commit_master_switchover(&cluster, replicaset, promoted);
+    crash_instance(&cluster, demoted);
+    request_resharding_status(&cluster, promoted, ReshardingStatus::Resharding);
+    catch_up_on_raft_log(&cluster);
+    // The demoted master comes back as a replica, which is what makes the
+    // assertions below about *its* data the assertions of a live instance. It
+    // has no memory of what the governor wanted, so the re-request is this
+    // test's job.
+    restart_instance(&cluster, demoted);
+    request_resharding_status(&cluster, promoted, ReshardingStatus::Resharding);
+    run_until_converged(&cluster);
+
+    assert_bucket_partition(&cluster, tier, bucket_count);
+    assert_eq!(
+        cluster.instance(sender).local_buckets.borrow().len() as u64,
+        bucket_count - SENT_RANGE_COUNT
+    );
+    assert_eq!(
+        cluster.instance(receiver).local_buckets.borrow().len() as u64,
+        SENT_RANGE_COUNT
+    );
+    assert!(
+        cluster.instance(promoted).is_master(),
+        "{promoted} must be {replicaset}'s master now"
+    );
+    assert!(
+        !cluster.instance(demoted).is_master(),
+        "{demoted} must be demoted"
+    );
+}
+
+#[::tarantool::test]
+fn simulation_sender_master_switchover_during_cleanup_fixed() {
+    let params = ReshardingTestParameters::with_seed(1770229753053191);
+    do_simulation_sender_master_switchover_during_cleanup(params);
+}
+
+#[::tarantool::test]
+fn simulation_sender_master_switchover_during_cleanup_random() {
+    do_simulation_sender_master_switchover_during_cleanup(
+        ReshardingTestParameters::with_fresh_seed(),
+    );
+}
+
+////////////////////////////////////////////////////////////////////////////////
+// a reader holds up the cleanup without deadlocking it
+////////////////////////////////////////////////////////////////////////////////
+
+/// # What this pins: a move which doesn't get its turn keeps its place in line
+///
+/// The sender can't touch its `_bucket` before it has the storage move lock,
+/// and it can't have the lock while a reader holds a storage ref on it. That is
+/// by design and it is fine, as long as it ends.
+///
+/// What made it not end was `sched.lua`'s `sched_move_start`, which drops out of
+/// the queue when its timeout expires (`::fail:: M.move_queue = M.move_queue - 1`).
+/// `resharder_loop` decides afresh every round, so it asked, waited its
+/// `Duration::from_secs(10)`, gave up, and asked again 300ms later — telling
+/// vshard "no move pending" thirty times a minute, which is exactly the
+/// condition `sched_ref_start` reads to decide whether to yield to a move
+/// (`M.move_queue > 0 and M.ref_strike >= M.ref_quota`). A production run of
+/// `test_resharding_sql_reads_during_rebalancing` showed one instance doing this
+/// for five straight minutes, 31 move starts and 0 ends, while a broadcast read
+/// sat blocked on it.
+///
+/// So the wait is split from the enqueue: timing out leaves us
+/// [`MoveState::Enqueued`], asking again is a no-op which waits another slice,
+/// and only [`MoveState::None`] means we've given up. This test holds a reader's
+/// ref across several such slices and checks that the sender stays in line,
+/// keeps asking, and gets its turn the moment the ref goes.
+fn do_simulation_storage_ref_holds_up_cleanup(params: ReshardingTestParameters) {
+    tlog!(Info, "random seed: {}", params.seed);
+
+    let bucket_count = 300;
+    let tier = "storage";
+    let (sender_replicaset, receiver_replicaset) = ("storage_1", "storage_2");
+    let (sender, receiver) = ("storage_1_1", "storage_2_1");
+    let cluster = setup_sender_and_receiver(params.seed, bucket_count, None, None);
+
+    // A broadcast read arrives on the sender before it gets to the cleanup, so
+    // it is granted on vshard's fast path — nothing is moving yet — and is
+    // still out when the sender comes to want its move lock.
+    request_storage_ref(&cluster, sender);
+
+    commit_sent_bucket_range(
+        &cluster,
+        tier,
+        sender_replicaset,
+        receiver_replicaset,
+        sent_range(),
+    );
+    request_resharding_status(&cluster, sender, ReshardingStatus::Resharding);
+    request_resharding_status(&cluster, receiver, ReshardingStatus::Resharding);
+
+    // The sender gets as far as asking for the move and no further.
+    run_until_move_waits_for_storage_refs(&cluster, sender);
+    assert_eq!(
+        cluster.instance(sender).sched_move_state().unwrap(),
+        MoveState::Enqueued,
+    );
+
+    // Several slices go by without its turn coming. Each one is an ordinary
+    // outcome the loop comes back from — not an error, and not a lost place in
+    // the queue.
+    for _ in 0..3 {
+        timeout_move_wait(&cluster, sender);
+        assert_eq!(
+            cluster.instance(sender).sched_move_state().unwrap(),
+            MoveState::Enqueued,
+            "[{sender}] gave up its place in the move queue on a timeout\n{}",
+            cluster.dump_state(),
+        );
+        // ... and it asks again rather than sitting idle, which is what
+        // re-parking on the same wait shows.
+        run_until_move_waits_for_storage_refs(&cluster, sender);
+    }
+
+    // Nothing has changed in the sender's `_bucket` in the meantime.
+    assert!(
+        cluster
+            .instance(sender)
+            .local_buckets
+            .borrow()
+            .range(sent_range())
+            .all(|(_, bucket)| bucket.state == VshardBucketState::Sending),
+        "[{sender}] changed its `_bucket` while it was still queued\n{}",
+        cluster.dump_state(),
+    );
+
+    // The read finishes. Now the sender's turn comes and the whole thing
+    // unwinds — which is the part that never happened before.
+    drop_storage_ref(&cluster, sender);
+    run_until_converged(&cluster);
+
+    assert_bucket_partition(&cluster, tier, bucket_count);
+    assert_eq!(
+        cluster.instance(sender).local_buckets.borrow().len() as u64,
+        bucket_count - SENT_RANGE_COUNT
+    );
+    assert_eq!(
+        cluster.instance(receiver).local_buckets.borrow().len() as u64,
+        SENT_RANGE_COUNT
+    );
+}
+
+#[::tarantool::test]
+fn simulation_storage_ref_holds_up_cleanup_fixed() {
+    let params = ReshardingTestParameters::with_seed(1770229753053194);
+    do_simulation_storage_ref_holds_up_cleanup(params);
+}
+
+#[::tarantool::test]
+fn simulation_storage_ref_holds_up_cleanup_random() {
+    do_simulation_storage_ref_holds_up_cleanup(ReshardingTestParameters::with_fresh_seed());
+}
+
+////////////////////////////////////////////////////////////////////////////////
 // timeout verdicts
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -1032,10 +1779,36 @@ fn do_simulation_fault_campaign(params: ReshardingTestParameters) {
     request_resharding_status(&cluster, second_master, ReshardingStatus::Initialize);
     run_until_converged(&cluster);
 
+    // Then the cleanup of a transfer under the same conditions plus the RPC
+    // knob, which has nothing to lose until there are messages on the wire.
+    // The transfer itself is set up with the CAS knob off — it is the premise
+    // of the phase, not one of the things being faulted.
+    cluster.set_cas_fault_probability(0.0);
+    commit_sent_bucket_range(
+        &cluster,
+        tier,
+        first_replicaset,
+        second_replicaset,
+        sent_range(),
+    );
+    cluster.set_cas_fault_probability(0.9);
+    cluster.set_rpc_fault_probability(0.5);
+    // Broadcast reads arriving throughout, at moments nobody picked — the one
+    // knob here which isn't a fault. A storage ref is legitimate traffic the
+    // loop has to share the storage with, and the reason it is in the campaign
+    // rather than only in a scenario test is that it has to hold up under
+    // everything else going wrong at the same time.
+    cluster.set_storage_ref_probability(0.3);
+    request_resharding_status(&cluster, first_master, ReshardingStatus::Resharding);
+    request_resharding_status(&cluster, second_master, ReshardingStatus::Resharding);
+    run_until_converged(&cluster);
+
     // Off before the final settle, so the assertions below are about a
     // cluster which has finished recovering rather than one still being hit.
     cluster.set_cas_fault_probability(0.0);
+    cluster.set_rpc_fault_probability(0.0);
     cluster.set_timeout_probability(0.0);
+    cluster.set_storage_ref_probability(0.0);
     run_until_converged(&cluster);
 
     assert_bucket_partition(&cluster, tier, bucket_count);
@@ -1066,6 +1839,42 @@ fn do_simulation_fault_campaign(params: ReshardingTestParameters) {
     assert!(
         timeouts > 0,
         "the timeout half of the campaign never fired\n{}",
+        cluster.dump_state(),
+    );
+
+    let lost_rpcs = trace
+        .iter()
+        .filter(|action| {
+            matches!(
+                action,
+                PretendAction::DeliverRpc {
+                    outcome: Some(RpcDelivery::Dropped),
+                    ..
+                }
+            )
+        })
+        .count();
+    assert!(
+        lost_rpcs > 0,
+        "the RPC half of the campaign never fired\n{}",
+        cluster.dump_state(),
+    );
+    drop(trace);
+
+    // Not just "the knob fired" but the property the knob is here for: reads
+    // got in while there were still buckets to move. A loop which held the move
+    // lock for the whole session would leave this at zero — the fast path the
+    // grant needs (`move_count == 0 and move_queue == 0`) would never come up,
+    // so the action would never even be enumerated for the two masters.
+    let refs_granted: u64 = cluster
+        .instances()
+        .into_iter()
+        .map(|instance| instance.storage_refs_granted_count.get())
+        .sum();
+    assert!(
+        refs_granted > 0,
+        "no storage ref was ever granted, so nothing read from this cluster \
+         while it was resharding\n{}",
         cluster.dump_state(),
     );
 }

@@ -19,6 +19,7 @@ use crate::simulation::platform::Platform;
 use crate::simulation::raft::CasOutcomeSlot;
 use crate::simulation::raft::PretendCasOutcome;
 use crate::simulation::raft::PretendCasRequest;
+use crate::simulation::rpc::RpcDelivery;
 use crate::simulation::sharded_wal::apply_sharded_statement;
 use crate::simulation::sharded_wal::commit_sharded_entry;
 use crate::simulation::sharded_wal::ShardedEntry;
@@ -318,6 +319,24 @@ pub fn timeout_cas_wait(cluster: &PretendCluster, instance_name: &str) {
     cluster.run_to_next_park();
 }
 
+pub fn timeout_rpc_wait(cluster: &PretendCluster, instance_name: &str) {
+    let instance = cluster.instance(instance_name);
+    let fiber = instance.resharder_fiber();
+    let state = fiber.state();
+    assert!(
+        matches!(state, FiberState::WaitRpcResponse { .. }),
+        "[{instance_name}] isn't waiting on an RPC response, it's {state:?}"
+    );
+    do_action(
+        cluster,
+        PretendAction::TimeoutWait {
+            fiber: fiber.id.clone(),
+            state: state.snapshot(),
+        },
+    );
+    cluster.run_to_next_park();
+}
+
 pub fn timeout_move_wait(cluster: &PretendCluster, instance_name: &str) {
     let instance = cluster.instance(instance_name);
     let fiber = instance.resharder_fiber();
@@ -365,6 +384,22 @@ pub fn run_until_last_action(
                 .is_some_and(|(last_action, _)| last_action == target)
         },
         &format!("simulation converged before instance {instance_name} reach action {target:?}"),
+    );
+}
+
+/// Drives the scheduler until `instance`'s runner is parked on an RPC
+/// response.
+pub fn run_until_rpc_is_in_flight(cluster: &PretendCluster, instance_name: &str) {
+    let instance = cluster.instance(instance_name);
+    run_until(
+        cluster,
+        || {
+            matches!(
+                instance.resharder_fiber().state(),
+                FiberState::WaitRpcResponse { .. }
+            )
+        },
+        &format!("simulation converged before instance {instance_name} sent an RPC"),
     );
 }
 
@@ -503,6 +538,24 @@ pub fn bucket_ref_ro(cluster: &PretendCluster, instance_name: &str, bucket_id: u
             on,
         },
     );
+}
+
+/// How many RPC requests have been delivered so far, from the trace.
+pub fn rpc_deliveries(cluster: &PretendCluster) -> usize {
+    cluster
+        .trace
+        .borrow()
+        .iter()
+        .filter(|action| {
+            matches!(
+                action,
+                PretendAction::DeliverRpc {
+                    outcome: Some(RpcDelivery::Delivered),
+                    ..
+                }
+            )
+        })
+        .count()
 }
 
 /// Asserts that every bucket id in `1..=bucket_count` is owned, locally,

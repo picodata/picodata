@@ -237,6 +237,11 @@ impl PretendCluster {
         self.rpc_fault_probability.set(probability);
     }
 
+    pub fn set_storage_ref_probability(&self, probability: f64) {
+        assert!((0.0..=1.0).contains(&probability));
+        self.storage_ref_probability.set(probability);
+    }
+
     pub fn set_expect_no_progress(&self, on: bool) {
         if on {
             let old = self.expect_no_progress.replace(true);
