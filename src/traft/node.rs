@@ -196,7 +196,6 @@ pub struct Node {
     pub(crate) main_loop: MainLoop,
     pub(crate) governor_loop: governor::Loop,
     pub(crate) sentinel_loop: sentinel::Loop,
-    #[allow(unused)]
     pub(crate) resharder_loop: ResharderLoop,
     pub(crate) pool: Rc<ConnectionPool>,
     pub(crate) status: watch::Receiver<Status>,

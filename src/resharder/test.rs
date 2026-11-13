@@ -28,6 +28,7 @@ use crate::simulation::engine::MAX_SAFE_ITERATIONS;
 use crate::simulation::raft::PretendCasOutcome;
 use crate::simulation::sharding::first_half;
 use crate::simulation::sharding::full_range;
+use crate::simulation::sharding::no_buckets;
 use crate::simulation::sharding::second_half;
 use crate::tier::Tier;
 use crate::tlog;
@@ -172,6 +173,7 @@ fn do_simulation_timeout_verdicts_retry(params: ReshardingTestParameters) {
     tlog!(Info, "random seed: {}", params.seed);
 
     let (red_tier, red_replicaset, red_master, red_count) = ("red", "red_1", "red_1_1", 3000);
+    let (red_replicaset_2, red_master_2) = ("red_2", "red_2_1");
     let (blue_tier, blue_replicaset, blue_master, blue_count) =
         ("blue", "blue_1", "blue_1_1", 1500);
     let cluster = setup_by_spec(
@@ -180,7 +182,10 @@ fn do_simulation_timeout_verdicts_retry(params: ReshardingTestParameters) {
             (
                 red_tier,
                 red_count,
-                &[(red_replicaset, (2, red_master), &[], full_range(red_count))],
+                &[
+                    (red_replicaset, (2, red_master), &[], full_range(red_count)),
+                    (red_replicaset_2, (4, red_master_2), &[], no_buckets()),
+                ],
             ),
             (
                 blue_tier,
@@ -199,6 +204,7 @@ fn do_simulation_timeout_verdicts_retry(params: ReshardingTestParameters) {
     cluster.set_timeout_each_wait_once(true);
 
     request_resharding_status(&cluster, red_master, ReshardingStatus::Initialize);
+    request_resharding_status(&cluster, red_master_2, ReshardingStatus::Initialize);
     request_resharding_status(&cluster, blue_master, ReshardingStatus::Initialize);
     run_until_converged(&cluster);
 
@@ -422,6 +428,7 @@ fn do_simulation_crash_restart(params: ReshardingTestParameters, checkpoint: Res
         matches!(
             checkpoint,
             ReshardingActionKind::UpdateLocalBucketState
+                | ReshardingActionKind::FinalizeLocalBucketStateVersion
                 | ReshardingActionKind::FinalizeGlobalBucketStateVersion
         ),
         "invalid simulation setup: {checkpoint}"
@@ -472,6 +479,15 @@ fn simulation_crash_restart_update_local_bucket_state_fixed() {
 }
 
 #[::tarantool::test]
+fn simulation_crash_restart_finalize_local_bucket_state_version_fixed() {
+    let params = ReshardingTestParameters::with_seed(1770229753053186);
+    do_simulation_crash_restart(
+        params,
+        ReshardingActionKind::FinalizeLocalBucketStateVersion,
+    );
+}
+
+#[::tarantool::test]
 fn simulation_crash_restart_finalize_global_bucket_state_version_fixed() {
     let params = ReshardingTestParameters::with_seed(1770229753053185);
     do_simulation_crash_restart(
@@ -486,6 +502,7 @@ fn simulation_crash_restart_random() {
     let mut rng = StdRng::seed_from_u64(params.seed);
     let checkpoints = [
         ReshardingActionKind::UpdateLocalBucketState,
+        ReshardingActionKind::FinalizeLocalBucketStateVersion,
         ReshardingActionKind::FinalizeGlobalBucketStateVersion,
     ];
     do_simulation_crash_restart(params, *checkpoints.choose(&mut rng).unwrap());

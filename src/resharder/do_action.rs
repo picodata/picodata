@@ -54,31 +54,43 @@ pub async fn do_action(
             to_state,
             range,
             changes,
+            local_bucket_state_version,
         }) => {
             actual_status.send_modify(|(status, _)| *status = ReshardingStatus::Resharding);
             let (start, end) = range.into_inner();
-            tlog!(Debug, "resharder_status = '{action_kind}' (_bucket update {start}..{end} {from_state:?} -> '{to_state}')");
+            tlog!(Debug, "resharder_status = '{action_kind}' (_bucket update {start}..{end} {from_state:?} -> '{to_state}', local_bucket_state_version = {local_bucket_state_version})");
 
             debug::log_bucket_changes(&changes, &platform.catalog_cache().get())?; // TODO(resharding): remove from final implementation
 
-            platform.write_local_buckets(changes)?;
+            platform.write_local_buckets(changes, local_bucket_state_version)?;
 
             debug::inspect_space_bucket(platform)?; // TODO(resharding): remove from final implementation
         }
 
+        Action::FinalizeLocalBucketStateVersion(FinalizeLocalBucketStateVersion { version }) => {
+            actual_status.send_modify(|(status, _)| *status = ReshardingStatus::CleaningUp);
+            tlog!(
+                Debug,
+                "resharder_status = '{action_kind}' (local_bucket_state_version = {version})"
+            );
+
+            platform.set_local_bucket_state_version(version)?;
+        }
+
         Action::FinalizeGlobalBucketStateVersion(FinalizeGlobalBucketStateVersion {
+            tier_name,
+            version,
             version_bump,
         }) => {
             actual_status.send_modify(|(status, _)| *status = ReshardingStatus::CleaningUp);
             tlog!(
                 Debug,
-                "resharder_status = '{action_kind}' (_pico_replicaset set current_bucket_state_version = target_bucket_state_version)"
+                "resharder_status = '{action_kind}' (_pico_replicaset set current_bucket_state_version = target_bucket_state_version = {version})"
             );
 
             // Wait for vshard discovery to complete before bumping version
             // This ensures route_map is up-to-date on this instance
-            let tier_name = platform.catalog_cache().my_tier_name();
-            platform.wait_router_discovery_complete(tier_name, cas_timeout)?;
+            platform.wait_router_discovery_complete(&tier_name, cas_timeout)?;
 
             platform.do_cas(applied, version_bump.into_iter().collect(), cas_timeout)?;
         }

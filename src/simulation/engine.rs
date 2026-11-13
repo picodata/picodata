@@ -597,6 +597,15 @@ pub fn assert_converged(instance: &PretendInstance) {
             this_replicaset.name
         )),
     );
+    assert_eq!(
+        this_replicaset.current_bucket_state_version,
+        instance.local_bucket_state_version.get(),
+        "{}",
+        panic_message(&format!(
+            "replicaset '{}' local_bucket_state_version out of sync with global",
+            this_replicaset.name
+        )),
+    );
 
     let mut expected_bucket_count = 0u64;
     for range in topology_ref

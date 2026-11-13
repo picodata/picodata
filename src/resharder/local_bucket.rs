@@ -1,4 +1,5 @@
 use crate::simulation::platform::Platform;
+use crate::storage::set_local_bucket_state_version;
 use crate::vshard::VshardBucketRecord;
 use crate::vshard::SPACE_BUCKET;
 use crate::Result;
@@ -30,15 +31,13 @@ pub fn lookup_local_bucket(bucket_id: u64) -> Result<Option<VshardBucketRecord>>
     Ok(Some(res))
 }
 
-pub fn write_local_buckets(buckets: Vec<VshardBucketRecord>) -> Result<()> {
+pub fn write_local_buckets(buckets: Vec<VshardBucketRecord>, version: u64) -> Result<()> {
     transaction(|| -> Result<_> {
         for bucket in buckets {
             SPACE_BUCKET.replace(&bucket)?;
         }
 
-        // TODO(sharding): update _schema.local_bucket_state_version so
-        // that replicas can synchronize global _pico_bucket updates
-        // with sharded table updates
+        set_local_bucket_state_version(version)?;
 
         Ok(())
     })?;

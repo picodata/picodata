@@ -17,6 +17,7 @@ use crate::catalog::pico_bucket::BucketIdRange;
 use crate::traft::op::Dml;
 use crate::vshard::VshardBucketRecord;
 use crate::vshard::VshardBucketState;
+use smol_str::SmolStr;
 use std::time::Duration;
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -38,10 +39,17 @@ crate::define_ReshardingAction! {
         pub to_state: VshardBucketState,
         pub range: BucketIdRange,
         pub changes: Vec<VshardBucketRecord>,
+        pub local_bucket_state_version: u64,
+    }
+
+    pub struct FinalizeLocalBucketStateVersion {
+        pub version: u64,
     }
 
     pub struct FinalizeGlobalBucketStateVersion {
+        pub tier_name: SmolStr,
         pub version_bump: Vec<Dml>,
+        pub version: u64,
     }
 }
 

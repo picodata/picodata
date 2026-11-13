@@ -80,6 +80,7 @@ pub fn plan_resharding_action(
         debug_assert_action_kind!(
             action,
             ReshardingAction::UpdateLocalBucketState { .. }
+                | ReshardingAction::FinalizeLocalBucketStateVersion { .. }
                 | ReshardingAction::FinalizeGlobalBucketStateVersion { .. }
         );
         return Ok(action);

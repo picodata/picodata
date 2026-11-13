@@ -7,6 +7,7 @@ use crate::config::AlterSystemParametersRef;
 use crate::resharder;
 use crate::resharder::local_bucket;
 use crate::resharder::ReshardingStatus;
+use crate::storage;
 use crate::storage::index_by_ids_unchecked;
 use crate::tarantool::box_schema_version;
 use crate::traft::node;
@@ -100,7 +101,7 @@ pub trait Platform {
     fn sleep(&self, duration: Duration) -> Result<()>;
 
     //
-    // local `_bucket`
+    // local `_bucket` & `local_bucket_state_version`
     //
 
     /// Read all local `_bucket` records with id in `start..=end`.
@@ -114,9 +115,20 @@ pub trait Platform {
     fn lookup_local_bucket(&self, bucket_id: u64) -> Result<Option<VshardBucketRecord>>;
 
     /// Write records into the local `_bucket` space in a transaction.
+    /// Update `local_bucket_state_version` in the same transaction.
     ///
     /// Real implementation redirects to [`local_bucket::write_local_buckets`].
-    fn write_local_buckets(&self, v: Vec<VshardBucketRecord>) -> Result<()>;
+    fn write_local_buckets(&self, buckets: Vec<VshardBucketRecord>, version: u64) -> Result<()>;
+
+    /// Get current value of `local_bucket_state_version`.
+    ///
+    /// Real implementation redirects to [`storage::local_bucket_state_version`].
+    fn local_bucket_state_version(&self) -> Result<u64>;
+
+    /// Persist value of `local_bucket_state_version`.
+    ///
+    /// Real implementation redirects to [`storage::set_local_bucket_state_version`].
+    fn set_local_bucket_state_version(&self, version: u64) -> Result<()>;
 
     //
     // sharded table data
@@ -277,8 +289,16 @@ impl Platform for node::Node {
         local_bucket::lookup_local_bucket(bucket_id)
     }
 
-    fn write_local_buckets(&self, v: Vec<VshardBucketRecord>) -> Result<()> {
-        local_bucket::write_local_buckets(v)
+    fn write_local_buckets(&self, buckets: Vec<VshardBucketRecord>, version: u64) -> Result<()> {
+        local_bucket::write_local_buckets(buckets, version)
+    }
+
+    fn local_bucket_state_version(&self) -> Result<u64> {
+        Ok(storage::local_bucket_state_version()?)
+    }
+
+    fn set_local_bucket_state_version(&self, version: u64) -> Result<()> {
+        Ok(storage::set_local_bucket_state_version(version)?)
     }
 
     fn box_schema_version(&self) -> u64 {

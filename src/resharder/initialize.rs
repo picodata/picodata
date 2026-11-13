@@ -8,6 +8,7 @@ use crate::resharder::bucket_version::make_actualization_dmls;
 use crate::resharder::find_sharded_bucket_updates::find_sharded_bucket_updates;
 use crate::simulation::platform::Platform;
 use crate::tlog;
+use crate::tlog_ratelimited;
 use crate::vshard::VshardBucketState as VBS;
 use crate::Result;
 
@@ -34,8 +35,7 @@ pub fn initialize_sharded_states(
         }
 
         if let BucketState::Unknown(unknown) = &range.state {
-            // FIXME: rate limit the log message
-            tlog!(
+            tlog_ratelimited!(
                 Warning,
                 "unknown bucket state '{unknown}' for bucket range {range:?}, going to skip"
             );
@@ -49,18 +49,6 @@ pub fn initialize_sharded_states(
         }
 
         ranges.push(range.bucket_ids());
-    }
-
-    if ranges.is_empty() {
-        // No action needed on this replicaset
-        tlog!(
-            Debug,
-            "bucket distribution initialized, actualizing distribution version"
-        );
-
-        let version_bump = make_actualization_dmls(this_replicaset)?;
-
-        return Ok(FinalizeGlobalBucketStateVersion { version_bump }.into());
     }
 
     //
@@ -78,6 +66,7 @@ pub fn initialize_sharded_states(
                 to_state,
                 range,
                 changes,
+                local_bucket_state_version: this_replicaset.current_bucket_state_version,
             }
             .into());
         }
@@ -91,6 +80,7 @@ pub fn initialize_sharded_states(
                 to_state,
                 range,
                 changes,
+                local_bucket_state_version: this_replicaset.current_bucket_state_version,
             }
             .into());
         }
@@ -100,12 +90,31 @@ pub fn initialize_sharded_states(
     // All _bucket states are up to date with _pico_bucket
     //
 
+    let local_bucket_state_version = platform.local_bucket_state_version()?;
+    if local_bucket_state_version != this_replicaset.target_bucket_state_version {
+        // No action needed on this replicaset
+        tlog!(
+            Debug,
+            "bucket distribution initialized, actualizing local bucket state version"
+        );
+
+        return Ok(FinalizeLocalBucketStateVersion {
+            version: this_replicaset.target_bucket_state_version,
+        }
+        .into());
+    }
+
     tlog!(
         Debug,
-        "bucket distribution initialized, actualizing distribution version"
+        "bucket distribution initialized, actualizing bucket state version"
     );
 
-    let version_bump = make_actualization_dmls(this_replicaset)?;
+    let (version, version_bump) = make_actualization_dmls(this_replicaset)?;
 
-    Ok(FinalizeGlobalBucketStateVersion { version_bump }.into())
+    Ok(FinalizeGlobalBucketStateVersion {
+        tier_name: this_replicaset.tier.clone(),
+        version,
+        version_bump,
+    }
+    .into())
 }

@@ -21,7 +21,7 @@ use tarantool::time::Instant;
 
 pub mod action;
 pub mod bucket_ranges;
-mod bucket_version;
+pub mod bucket_version;
 mod debug;
 mod do_action;
 mod find_sharded_bucket_updates;

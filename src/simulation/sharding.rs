@@ -113,6 +113,12 @@ pub fn is_governor_poke_enabled(instance: &PretendInstance) -> bool {
     this_replicaset.current_bucket_state_version != this_replicaset.target_bucket_state_version
 }
 
+// We specifically want an empty range for test purposes
+#[allow(clippy::reversed_empty_ranges)]
+pub fn no_buckets() -> BucketIdRange {
+    BUCKET_ID_MIN..=(BUCKET_ID_MIN - 1)
+}
+
 pub fn full_range(bucket_count: u64) -> BucketIdRange {
     BUCKET_ID_MIN..=(BUCKET_ID_MIN + bucket_count - 1)
 }

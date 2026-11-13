@@ -33,18 +33,39 @@ impl ShardedWal {
 /// its replicaset's [`ShardedWal`].
 #[derive(Clone, Debug)]
 pub enum ShardedEntry {
-    WriteBuckets { buckets: Vec<VshardBucketRecord> },
+    WriteBuckets {
+        buckets: Vec<VshardBucketRecord>,
+        bucket_state_version: u64,
+    },
+    SetVersion {
+        bucket_state_version: u64,
+    },
 }
 
 impl ShardedEntry {
+    fn bucket_state_version(&self) -> u64 {
+        match self {
+            ShardedEntry::WriteBuckets {
+                bucket_state_version,
+                ..
+            } => *bucket_state_version,
+            ShardedEntry::SetVersion {
+                bucket_state_version,
+            } => *bucket_state_version,
+        }
+    }
+
     /// Description to store into [`PretendAction::AdvanceSharded`] for
     /// debugging purposes.
     ///
     /// [`PretendAction::AdvanceSharded`]: crate::simulation::action::PretendAction::AdvanceSharded
     fn summary(&self) -> String {
         match self {
-            Self::WriteBuckets { buckets } => {
-                let mut summary = String::from("WriteBuckets(");
+            Self::WriteBuckets {
+                buckets,
+                bucket_state_version,
+            } => {
+                let mut summary = format!("WriteBuckets(v={bucket_state_version}");
                 if let Some(first) = buckets.first() {
                     let last = buckets.last().expect("non-empty, `first` matched");
                     write!(summary, "{}..={} ", first.bucket_id, last.bucket_id)
@@ -64,6 +85,9 @@ impl ShardedEntry {
 
                 summary
             }
+            Self::SetVersion {
+                bucket_state_version,
+            } => format!("SetVersion(v={bucket_state_version})"),
         }
     }
 }
@@ -93,6 +117,7 @@ pub struct WalWrite {
 /// repeats of the same bucket.
 pub struct WalUndo {
     pub buckets: Vec<(u64, Option<VshardBucketRecord>)>,
+    pub bucket_state_version: u64,
 }
 
 pub type WalOutcomeSlot = Rc<Cell<Option<WalOutcome>>>;
@@ -128,7 +153,22 @@ pub enum WalOutcome {
 ///    where replication reads it from ([`commit_sharded_entry`]).
 ///
 /// A failed WAL write rolls step 1 back and reports `ER_WAL_IO`.
+///
+/// A non-master gets `ER_READONLY`, as tarantool would give it: the loop
+/// checks that it's the master before planning a write, but the check can go
+/// stale while the loop yields between planning and writing.
 pub fn write_sharded_entry(instance: &PretendInstance, entry: ShardedEntry) -> Result<()> {
+    if !instance.is_master() {
+        return Err(BoxError::new(
+            TarantoolErrorCode::Readonly,
+            format!(
+                "simulation: [{}] can't modify data on a read-only instance",
+                instance.name
+            ),
+        )
+        .into());
+    }
+
     let fiber = instance.current_fiber()?;
 
     let undo = apply_sharded_statement(instance, &entry);
@@ -210,16 +250,22 @@ pub fn apply_sharded_statement(instance: &PretendInstance, entry: &ShardedEntry)
 
     let mut local_buckets = instance.local_buckets.borrow_mut();
     match entry {
-        ShardedEntry::WriteBuckets { buckets } => {
+        ShardedEntry::WriteBuckets { buckets, .. } => {
             for record in buckets {
                 let old = local_buckets.insert(record.bucket_id, record.clone());
                 old_buckets.push((record.bucket_id, old));
             }
         }
+        ShardedEntry::SetVersion { .. } => {}
     }
+
+    let old_version = instance.local_bucket_state_version.get();
+    let new_version = entry.bucket_state_version();
+    instance.local_bucket_state_version.set(new_version);
 
     WalUndo {
         buckets: old_buckets,
+        bucket_state_version: old_version,
     }
 }
 
@@ -244,5 +290,9 @@ pub fn undo_sharded_statement(instance: &PretendInstance, undo: WalUndo) {
             None => buckets.remove(&bucket_id),
         };
     }
+    instance
+        .local_bucket_state_version
+        .set(undo.bucket_state_version);
+
     // TODO: run vshard's on_rollback trigger
 }

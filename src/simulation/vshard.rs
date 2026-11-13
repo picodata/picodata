@@ -6,11 +6,13 @@ use crate::vshard::VshardBucketState;
 /// Ported from `vshard/storage/init.lua` `bucket_on_commit_or_rollback_f`
 pub fn pretend_vshard_on_commit_trigger(instance: &PretendInstance, entry: &ShardedEntry) {
     match entry {
-        ShardedEntry::WriteBuckets { buckets } => {
+        ShardedEntry::WriteBuckets { buckets, .. } => {
             for bucket in buckets {
                 bucket_commit_update(instance, bucket);
             }
         }
+
+        ShardedEntry::SetVersion { .. } => {}
     }
 
     instance.vshard_bucket_generation.update(|v| v + 1);

@@ -141,6 +141,12 @@ pub struct PretendInstance {
     ////////////////////////////////////////////////////////////////////////////
     pub local_buckets: RefCell<BTreeMap<u64, VshardBucketRecord>>,
 
+    /// This instance's `_schema.local_bucket_state_version`: sharded data like
+    /// [`Self::local_buckets`], written in the same transaction as the bucket
+    /// records it describes, which is what lets a replica tell whether its own
+    /// `_bucket` has caught up with a global bucket-state change.
+    pub local_bucket_state_version: Cell<u64>,
+
     /// vshard's per-bucket ref counts and locks. No SQL traffic is simulated,
     /// so `rw`/`ro` never become nonzero on their own — a test sets a ref
     /// by writing to this map directly. `ro_lock`/`rw_lock` aren't simulated
@@ -213,6 +219,7 @@ impl PretendInstance {
             cluster,
             parameters: AlterSystemParameters::for_tests(),
             local_buckets: RefCell::new(BTreeMap::new()),
+            local_bucket_state_version: Cell::new(0),
             applied_index: Cell::new(0),
             storage_refs: Cell::new(0),
             move_started: Cell::new(false),
@@ -429,6 +436,7 @@ impl PretendInstance {
             sharded_replication_paused: self.sharded_replication_paused.get(),
             unstable_wal_len: self.unstable_wal.borrow().len(),
 
+            local_bucket_state_version: self.local_bucket_state_version.get(),
             local_bucket_count: self.local_buckets.borrow().len(),
 
             bucket_refs: self.bucket_refs.borrow().values().copied().collect(),
@@ -557,16 +565,31 @@ impl Platform for PretendInstance {
         Ok(self.local_buckets.borrow().get(&bucket_id).cloned())
     }
 
-    fn write_local_buckets(&self, buckets: Vec<VshardBucketRecord>) -> Result<()> {
-        // A replica getting here means the loop's own
-        // `i_am_replicaset_master` check was somehow bypassed. See
-        // `write_sharded_entry` for which races this does and doesn't catch.
-        assert!(
-            self.is_master(),
-            "[{}] sharded write from a non-master",
-            self.name
-        );
-        write_sharded_entry(self, ShardedEntry::WriteBuckets { buckets })
+    fn write_local_buckets(
+        &self,
+        buckets: Vec<VshardBucketRecord>,
+        bucket_state_version: u64,
+    ) -> Result<()> {
+        write_sharded_entry(
+            self,
+            ShardedEntry::WriteBuckets {
+                buckets,
+                bucket_state_version,
+            },
+        )
+    }
+
+    fn local_bucket_state_version(&self) -> Result<u64> {
+        Ok(self.local_bucket_state_version.get())
+    }
+
+    fn set_local_bucket_state_version(&self, bucket_state_version: u64) -> Result<()> {
+        write_sharded_entry(
+            self,
+            ShardedEntry::SetVersion {
+                bucket_state_version,
+            },
+        )
     }
 
     fn box_schema_version(&self) -> u64 {
@@ -750,6 +773,7 @@ pub struct InstanceFingerprint {
     pub sharded_replication_paused: bool,
     pub unstable_wal_len: usize,
 
+    pub local_bucket_state_version: u64,
     pub local_bucket_count: usize,
 
     pub bucket_refs: Vec<BucketRef>,
