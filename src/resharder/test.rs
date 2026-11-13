@@ -9,6 +9,7 @@ use crate::instance::Instance;
 use crate::proc_name;
 use crate::replicaset::Replicaset;
 use crate::resharder::action::ReshardingActionKind;
+use crate::resharder::walk_sharded_data::test::PretendShardedTable;
 use crate::resharder::ReshardingStatus;
 use crate::rpc::sharding::proc_resharding_confirm_active;
 use crate::rpc::sharding::proc_resharding_confirm_no_read_refs;
@@ -504,6 +505,142 @@ fn simulation_storage_ref_holds_up_activation_fixed() {
 #[::tarantool::test]
 fn simulation_storage_ref_holds_up_activation_random() {
     do_simulation_storage_ref_holds_up_activation(ReshardingTestParameters::with_fresh_seed());
+}
+
+////////////////////////////////////////////////////////////////////////////////
+// cleanup of a sent bucket range
+////////////////////////////////////////////////////////////////////////////////
+
+/// The cleanup phase of a bucket range transfer, with a replica on each side:
+/// `storage_1` = {`storage_1_1` master, `storage_1_2` replica} has handed over
+/// the data of [`sent_range`] to `storage_2` = {`storage_2_1` master,
+/// `storage_2_2` replica} and the range is "sent" (see
+/// [`commit_sent_bucket_range`]). The receiver must activate its copy of the
+/// range, the sender must collect its own and the range must end up belonging
+/// to the receiver — with every replica's `_bucket` matching its master's, which
+/// [`run_until_converged`] checks.
+fn do_simulation_sent_bucket_range_cleanup(params: ReshardingTestParameters) {
+    tlog!(Info, "random seed: {}", params.seed);
+
+    let bucket_count = 300;
+    let tier = "storage";
+    let (sender_replicaset, receiver_replicaset) = ("storage_1", "storage_2");
+    let (sender, receiver) = ("storage_1_1", "storage_2_1");
+    let cluster = setup_sender_and_receiver(
+        params.seed,
+        bucket_count,
+        Some((3, "storage_1_2")),
+        Some((5, "storage_2_2")),
+    );
+
+    // The initial distribution isn't a transfer.
+    for instance in cluster.instances() {
+        assert_eq!(instance.move_lock_acquired_count.get(), 0);
+    }
+
+    commit_sent_bucket_range(
+        &cluster,
+        tier,
+        sender_replicaset,
+        receiver_replicaset,
+        sent_range(),
+    );
+    request_resharding_status(&cluster, sender, ReshardingStatus::Resharding);
+    request_resharding_status(&cluster, receiver, ReshardingStatus::Resharding);
+    run_until_converged(&cluster);
+
+    assert_bucket_partition(&cluster, tier, bucket_count);
+    assert_eq!(
+        cluster.instance(sender).local_buckets.borrow().len() as u64,
+        bucket_count - SENT_RANGE_COUNT
+    );
+    assert_eq!(
+        cluster.instance(receiver).local_buckets.borrow().len() as u64,
+        SENT_RANGE_COUNT
+    );
+
+    // Each side changes its `_bucket` under the storage move lock, and gives
+    // the lock back once its part is done.
+    for name in [sender, receiver] {
+        assert!(
+            cluster.instance(name).move_lock_acquired_count.get() > 0,
+            "[{name}] changed its `_bucket` without taking the storage move lock\n{}",
+            cluster.dump_state(),
+        );
+    }
+}
+
+#[::tarantool::test]
+fn simulation_sent_bucket_range_cleanup_fixed() {
+    let params = ReshardingTestParameters::with_seed(1770229753053180);
+    do_simulation_sent_bucket_range_cleanup(params);
+}
+
+#[::tarantool::test]
+fn simulation_sent_bucket_range_cleanup_random() {
+    do_simulation_sent_bucket_range_cleanup(ReshardingTestParameters::with_fresh_seed());
+}
+
+/// The cleanup phase of a bucket range transfer where the first bucket of
+/// [`sent_range`] holds more data than fits in one chunk (see
+/// `resharder_chunk_size_max`): the sender must remove its copy of the
+/// range's data chunk by chunk, the first of which ends in the middle of that
+/// bucket, and leave the data outside the range alone.
+fn do_simulation_sent_bucket_range_cleanup_bucket_exceeds_chunk(params: ReshardingTestParameters) {
+    tlog!(Info, "random seed: {}", params.seed);
+
+    let bucket_count = 300;
+    let tier = "storage";
+    let (sender_replicaset, receiver_replicaset) = ("storage_1", "storage_2");
+    let (sender, receiver) = ("storage_1_1", "storage_2_1");
+    let cluster = setup_sender_and_receiver(params.seed, bucket_count, None, None);
+
+    let table = PretendShardedTable::new("sent_bucket_range_cleanup");
+    // Two rows in the first bucket of the range...
+    let first_bucket = *sent_range().start();
+    table.insert(1, first_bucket, 0);
+    table.insert(2, first_bucket, 0);
+    // ...and one outside of it, which stays with the sender.
+    table.insert(3, *sent_range().end() + 1, 0);
+    // The table is the sender's data, the receiver's copy of the range is none
+    // of this test's business.
+    cluster
+        .instance(sender)
+        .sharded_tables
+        .replace(vec![table.info.clone()]);
+    // A primary key is a few bytes long, so each chunk is a single key.
+    cluster
+        .instance(sender)
+        .parameters
+        .borrow_mut()
+        .resharder_chunk_size_max = 1;
+
+    commit_sent_bucket_range(
+        &cluster,
+        tier,
+        sender_replicaset,
+        receiver_replicaset,
+        sent_range(),
+    );
+    request_resharding_status(&cluster, sender, ReshardingStatus::Resharding);
+    request_resharding_status(&cluster, receiver, ReshardingStatus::Resharding);
+    run_until_converged(&cluster);
+
+    assert_bucket_partition(&cluster, tier, bucket_count);
+    assert_eq!(table.ids(), [3]);
+}
+
+#[::tarantool::test]
+fn simulation_sent_bucket_range_cleanup_bucket_exceeds_chunk_fixed() {
+    let params = ReshardingTestParameters::with_seed(1770229753053180);
+    do_simulation_sent_bucket_range_cleanup_bucket_exceeds_chunk(params);
+}
+
+#[::tarantool::test]
+fn simulation_sent_bucket_range_cleanup_bucket_exceeds_chunk_random() {
+    do_simulation_sent_bucket_range_cleanup_bucket_exceeds_chunk(
+        ReshardingTestParameters::with_fresh_seed(),
+    );
 }
 
 ////////////////////////////////////////////////////////////////////////////////

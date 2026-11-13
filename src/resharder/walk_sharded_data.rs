@@ -467,7 +467,7 @@ fn chunking_failed(e: BoxError, mode: WalkShardedDataMode) -> Error {
 // tests
 ////////////////////////////////////////////////////////////////////////////////
 
-mod test {
+pub(super) mod test {
     use super::*;
     use crate::resharder::sharded_tables::delete_sharded_table_data;
     use crate::resharder::test::setup_by_spec;
@@ -493,9 +493,9 @@ mod test {
     /// A temporary table with the same layout as a sharded user table:
     /// `(id, bucket_id, payload)`, primary key on `id` and a non-unique
     /// `bucket_id` index.
-    struct PretendShardedTable {
-        space: Space,
-        info: ShardedTableInfo,
+    pub struct PretendShardedTable {
+        pub space: Space,
+        pub info: ShardedTableInfo,
     }
 
     #[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
@@ -512,7 +512,7 @@ mod test {
     }
 
     impl PretendShardedTable {
-        fn new(name: &str) -> Self {
+        pub fn new(name: &str) -> Self {
             let name = format!("_walk_sharded_data_test_{name}");
             if let Some(space) = Space::find(&name) {
                 space.drop().unwrap();
@@ -553,7 +553,7 @@ mod test {
             Self { space, info }
         }
 
-        fn insert(&self, id: u64, bucket_id: u64, payload_len: usize) -> Tuple {
+        pub fn insert(&self, id: u64, bucket_id: u64, payload_len: usize) -> Tuple {
             self.space
                 .insert(&TestTableRow {
                     id,
@@ -563,7 +563,7 @@ mod test {
                 .unwrap()
         }
 
-        fn ids(&self) -> Vec<u64> {
+        pub fn ids(&self) -> Vec<u64> {
             let mut result = vec![];
             let iter = self.space.select_v2(IteratorType::All, &()).unwrap();
             for tuple in iter {
@@ -737,10 +737,18 @@ mod test {
         chunk_size_max: u64,
         bucket_count_max: u64,
     ) -> Result<WalkShardedDataResult> {
+        let topology_ref = env.instance.topology.get();
+        let parameters = env.instance.parameters.borrow();
+        let rpc_timeout = parameters.governor_common_rpc_timeout();
         let context = ReshardingPlanContext {
+            this_replicaset: topology_ref.this_replicaset(),
+            bucket_ranges: &topology_ref.buckets_info(TIER)?.ranges,
             sharded_tables: &env.tables,
             resharder_chunk_size_max: chunk_size_max,
             resharder_bucket_count_max: bucket_count_max,
+            local_bucket_state_version: env.instance.local_bucket_state_version()?,
+            rpc_timeout,
+            topology_ref: &topology_ref,
         };
 
         let mut res = walk_sharded_data_in_range(

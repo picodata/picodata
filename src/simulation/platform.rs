@@ -151,7 +151,7 @@ pub trait Platform {
 
     /// Get current value of `local_bucket_state_version`.
     ///
-    /// Real implementation redirects to [`storage::local_bucket_state_version`].
+    /// Real implementation redirects to [`node::Node::local_bucket_state_version`].
     fn local_bucket_state_version(&self) -> Result<u64>;
 
     /// Persist value of `local_bucket_state_version`.
@@ -377,7 +377,7 @@ impl Platform for node::Node {
     }
 
     fn local_bucket_state_version(&self) -> Result<u64> {
-        Ok(storage::local_bucket_state_version()?)
+        Ok(node::Node::local_bucket_state_version(self))
     }
 
     fn set_local_bucket_state_version(&self, version: u64) -> Result<()> {

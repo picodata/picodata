@@ -14,6 +14,10 @@
 //! [`resharder_loop`]: crate::resharder::resharder_loop
 //! [`define_ReshardingAction`]: crate::define_ReshardingAction
 use crate::catalog::pico_bucket::BucketIdRange;
+use crate::catalog::pico_bucket::BucketState;
+use crate::instance::InstanceName;
+use crate::resharder::sharded_tables::TableData;
+use crate::resharder::walk_sharded_data::WalkShardedDataOffset;
 use crate::traft::op::Dml;
 use crate::vshard::VshardBucketRecord;
 use crate::vshard::VshardBucketState;
@@ -42,6 +46,45 @@ crate::define_ReshardingAction! {
         pub to_state: VshardBucketState,
         pub range: BucketIdRange,
         pub changes: Vec<VshardBucketRecord>,
+        pub local_bucket_state_version: u64,
+    }
+
+    pub struct BumpGlobalBucketStateVersion {
+        pub version_bump: Vec<Dml>,
+        pub version: u64,
+    }
+
+    pub struct UpdateGlobalBucketStates {
+        pub range: BucketIdRange,
+        pub target_replicaset: SmolStr,
+        pub new_state: BucketState,
+        pub state_updates: Vec<Dml>,
+        pub sender_local_bucket_state_version: u64,
+        pub sender_bucket_state_version: u64,
+        pub receiver_bucket_state_version: u64,
+        pub next_offset: Option<WalkShardedDataOffset>,
+    }
+
+    pub struct ConfirmBucketsActive {
+        pub target_master: InstanceName,
+        pub target_replicaset: SmolStr,
+        pub rpc: crate::rpc::sharding::ConfirmActiveBucketsRequest,
+    }
+
+    pub struct ConfirmNoReadRefs {
+        pub target_replicaset: SmolStr,
+        /// List of replicas in the this replicaset.
+        pub targets: Vec<InstanceName>,
+        pub rpc: crate::rpc::sharding::ConfirmNoReadRefsRequest,
+    }
+
+    pub struct RemoveShardedTableData {
+        pub tuples_count: u64,
+        pub tables_keys: Vec<TableData>,
+    }
+
+    pub struct RemoveShardedBuckets {
+        pub range: BucketIdRange,
         pub local_bucket_state_version: u64,
     }
 

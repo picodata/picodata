@@ -1,6 +1,7 @@
 use crate::cas;
 use crate::catalog_cache::CatalogCache;
 use crate::resharder::action::ReshardingActionKind;
+use crate::resharder::sender::ReshardingSenderProgress;
 use crate::schema::ADMIN_ID;
 use crate::simulation::platform::Platform;
 use crate::tlog;
@@ -13,6 +14,8 @@ use crate::traft::RaftIndex;
 use crate::util::NoYieldsRefCell;
 use crate::Result;
 use ::tarantool::fiber::r#async::watch;
+use smol_str::SmolStr;
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 use tarantool::error::BoxError;
@@ -32,6 +35,7 @@ mod initialize;
 pub mod local_bucket;
 mod plan;
 pub mod receiver;
+mod sender;
 pub mod sharded_tables;
 pub mod test;
 mod walk_sharded_data;
@@ -70,6 +74,9 @@ pub const RESHARDER_LONG_SLEEP: Duration = Duration::from_secs(10);
 
 /// When doing an exponential backoff this is the base value.
 const RESHARDER_BACKOFF_BASE_DURATION: Duration = Duration::from_secs(1);
+
+/// When doing an exponential backoff this is the maximum value.
+const RESHARDER_BACKOFF_MAX_DURATION: Duration = Duration::from_secs(60);
 
 impl ResharderLoop {
     pub fn start(catalog_cache: Rc<CatalogCache>) -> Self {
@@ -256,6 +263,23 @@ impl ReshardingStatus {
 
 #[derive(Default, Debug)]
 pub struct ResharderLoopState {
+    /// In general resharder loop performs 2 kinds of responsibilities:
+    /// sender-side and receiver-side. We do not expect that during one
+    /// resharding saga a given replicaset will be both sending and receiving
+    /// buckets, but that is still possible in theory. If that happens we don't
+    /// want one responsibility to starve the other. So resharder loop will not
+    /// do 2 receiver-side actions in a row unless there's no sender-side
+    /// actions pending. This flag is what helps us with that.
+    pub last_action_was_receiver_side: bool,
+
+    /// Which replicaset we sent buckets to last iteration. We keep track of it
+    /// so that other replicasets don't starve.
+    pub last_handled_replicaset: Option<SmolStr>,
+
+    /// A mapping from replicaset names to the trackers describing the progress
+    /// of buckets we need to send them
+    pub progress_sender: HashMap<SmolStr, ReshardingSenderProgress>,
+
     pub confirmed_no_receiving_in_progress_at_version: u64,
 
     /// A pair: kind of last action performed and the value of fiber::csw when

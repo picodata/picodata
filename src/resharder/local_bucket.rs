@@ -55,6 +55,20 @@ pub fn check_sharded_states_are_set(
     Ok(true)
 }
 
+pub fn check_sharded_buckets_were_removed(
+    platform: &impl Platform,
+    range: &BucketIdRange,
+) -> Result<bool> {
+    for bucket_id in range.clone() {
+        if platform.lookup_local_bucket(bucket_id)?.is_some() {
+            return Ok(false);
+        }
+    }
+
+    Ok(true)
+}
+
+/// Reads the whole local `_bucket` space.
 pub fn read_all_local_buckets(platform: &impl Platform) -> Result<Vec<VshardBucketRecord>> {
     platform.read_local_buckets(0, u64::MAX)
 }
