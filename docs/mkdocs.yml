@@ -72,6 +72,7 @@ nav:
           - admin/dc_migration.md
           - admin/cluster_update.md
           - admin/weblogic.md
+          - admin/cluster_topologies.md
           - admin/local_monitoring.md
           - admin/backup_and_restore.md
           - admin/benchmarking.md
