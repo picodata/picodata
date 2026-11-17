@@ -376,6 +376,7 @@ make-py-cache:
       - BUILD_PROFILE: dev
         TARGET: debug
 
+# Downloads only the versions missing from .rolling_binaries/.
 .install-rolling-binaries: &install-rolling-binaries |
   ci-log-section start "install-rolling-binaries" Installing Picodata binaries needed for rolling upgrade tests ...
   make collect-required-rolling-versions
@@ -525,10 +526,6 @@ test-rs-linux:
         matrix:
           - BUILD_PROFILE: $[[ matrix.BUILD_PROFILE ]]
             TARGET: $[[ matrix.TARGET ]]
-    # Rolling binaries come only from this artifact, the
-    # rolling_binaries_cache would be overwritten by it anyway.
-    - job: install-rolling-binaries
-      artifacts: true
   before_script:
     - export PATH="${ROLLING_BINARIES_DIR}:$PATH"
   artifacts:
@@ -588,38 +585,11 @@ install-rolling-binaries:
     - <<: *py_cache
       policy: pull
     - <<: *rolling_binaries_cache
-      policy: $CACHE_POLICY
-  rules:
-    - if: $CI_COMMIT_BRANCH == $MAIN_BRANCH
-      changes:
-        paths:
-          - test/int/test_rolling.py
-      variables:
-        CACHE_POLICY: push
-    - if: $CI_COMMIT_BRANCH == $MAIN_BRANCH
-      variables:
-        CACHE_POLICY: pull
-    - if: $CI_COMMIT_BRANCH != $MAIN_BRANCH
-      changes:
-        compare_to: *main-branch
-        paths:
-          - test/int/test_rolling.py
-      variables:
-        CACHE_POLICY: push
-    - <<: *if-build-base-changes-on-dev-branch
-      variables:
-        BASE_IMAGE_TAG: ${CI_COMMIT_SHA}
-        CACHE_POLICY: pull
-    - <<: *if-no-docs
-      variables:
-        CACHE_POLICY: pull
+      policy: push
   script:
     - tools/ensure_checkout.sh
     - *uv-sync
     - *install-rolling-binaries
-  artifacts:
-    paths:
-      - .rolling_binaries/
 
 test-py-not-sql-linux:
   stage: test
@@ -630,8 +600,11 @@ test-py-not-sql-linux:
       policy: pull
     - <<: *py_cache
       policy: pull
+    - <<: *rolling_binaries_cache
+      policy: pull
   script:
     - *uv-sync
+    - *install-rolling-binaries
     - |
       ci-log-section start "test" Test
       if [ "$BUILD_PROFILE" = "dev" ]; then
