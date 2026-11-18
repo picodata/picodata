@@ -2,9 +2,12 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::time::Duration;
 
+use tarantool::error::TarantoolErrorCode;
+use tarantool::fiber;
 use tarantool::space::{Field, Space};
-use tarantool::transaction::{self, TxnId};
+use tarantool::transaction::{self, TxnEvent, TxnId, TxnStmt};
 use tarantool::trigger::{ReplaceEvent, TriggerGuard};
 use tarantool::tuple::Tuple;
 
@@ -350,4 +353,385 @@ fn nested_dml_too_deep_returns_an_error() {
     for s in spaces {
         s.drop().unwrap();
     }
+}
+
+/// (space id, old, new) of each statement of the event.
+fn stmt_rows(e: &TxnEvent) -> Vec<(u32, Option<Row>, Option<Row>)> {
+    e.stmts()
+        .map(|s| (s.space_id(), row(s.old_tuple()), row(s.new_tuple())))
+        .collect()
+}
+
+#[tarantool::test]
+fn on_commit_runs_once_after_the_commit() {
+    let space = new_space("trg_commit");
+    let ran = Rc::new(RefCell::new(vec![]));
+    let dropped = Rc::new(Cell::new(0));
+
+    transaction::begin().unwrap();
+    space.insert(&(1, "a")).unwrap();
+    let id = transaction::id().unwrap();
+    transaction::on_commit({
+        let ran = ran.clone();
+        let counter = DropCounter(dropped.clone());
+        move |e: &TxnEvent| {
+            capture_value(&counter);
+            ran.borrow_mut().push(e.txn_id());
+        }
+    })
+    .unwrap();
+    assert!(ran.borrow().is_empty());
+    transaction::commit().unwrap();
+
+    assert_eq!(*ran.borrow(), [id]);
+    assert_eq!(dropped.get(), 1);
+    space.drop().unwrap();
+}
+
+#[tarantool::test]
+fn on_commit_runs_oldest_first_and_on_rollback_newest_first() {
+    // The transaction triggers of the other end do not run, but are dropped.
+    let space = new_space("trg_txn_trigger_order");
+    let order = Rc::new(RefCell::new(vec![]));
+    let dropped = Rc::new(Cell::new(0));
+    let add_all = || {
+        for n in 1..=3 {
+            let o = order.clone();
+            let counter = DropCounter(dropped.clone());
+            transaction::on_commit(move |_: &TxnEvent| {
+                capture_value(&counter);
+                o.borrow_mut().push(("commit", n));
+            })
+            .unwrap();
+            let o = order.clone();
+            let counter = DropCounter(dropped.clone());
+            transaction::on_rollback(move |_: &TxnEvent| {
+                capture_value(&counter);
+                o.borrow_mut().push(("rollback", n));
+            })
+            .unwrap();
+        }
+    };
+
+    transaction::begin().unwrap();
+    space.insert(&(1, "a")).unwrap();
+    add_all();
+    transaction::commit().unwrap();
+    assert_eq!(
+        *order.borrow(),
+        [("commit", 1), ("commit", 2), ("commit", 3)]
+    );
+    assert_eq!(dropped.get(), 6);
+
+    order.borrow_mut().clear();
+    transaction::begin().unwrap();
+    space.insert(&(2, "b")).unwrap();
+    add_all();
+    transaction::rollback().unwrap();
+    assert_eq!(
+        *order.borrow(),
+        [("rollback", 3), ("rollback", 2), ("rollback", 1)]
+    );
+    assert_eq!(dropped.get(), 12);
+    space.drop().unwrap();
+}
+
+#[tarantool::test]
+fn txn_trigger_outside_a_transaction_is_refused() {
+    let dropped = Rc::new(Cell::new(0));
+    let counter = DropCounter(dropped.clone());
+
+    let res = transaction::on_commit(move |_: &TxnEvent| {
+        capture_value(&counter);
+    });
+
+    assert_eq!(
+        res.unwrap_err().error_code(),
+        TarantoolErrorCode::NoTransaction as u32
+    );
+    assert_eq!(dropped.get(), 1);
+}
+
+#[tarantool::test]
+fn txn_trigger_inside_a_txn_trigger_is_refused() {
+    let space = new_space("trg_txn_trigger_in_txn_trigger");
+    let results = Rc::new(RefCell::new(vec![]));
+
+    transaction::begin().unwrap();
+    space.insert(&(1, "a")).unwrap();
+    transaction::on_commit({
+        let results = results.clone();
+        move |_: &TxnEvent| {
+            let r = transaction::on_commit(|_: &TxnEvent| {});
+            results.borrow_mut().push(r.unwrap_err().error_code());
+            let r = transaction::on_rollback(|_: &TxnEvent| {});
+            results.borrow_mut().push(r.unwrap_err().error_code());
+        }
+    })
+    .unwrap();
+    transaction::commit().unwrap();
+
+    let illegal = TarantoolErrorCode::IllegalParams as u32;
+    assert_eq!(*results.borrow(), [illegal, illegal]);
+    space.drop().unwrap();
+}
+
+#[tarantool::test]
+fn active_id_is_the_id_of_an_active_transaction() {
+    let err = transaction::active_id().unwrap_err();
+    assert_eq!(err.error_code(), TarantoolErrorCode::NoTransaction as u32);
+
+    let in_commit = Rc::new(RefCell::new(None));
+    transaction::begin().unwrap();
+    assert_eq!(transaction::active_id().ok(), transaction::id());
+    transaction::on_commit({
+        let in_commit = in_commit.clone();
+        move |_: &TxnEvent| {
+            let r = transaction::active_id();
+            *in_commit.borrow_mut() = Some(r.unwrap_err().error_code());
+        }
+    })
+    .unwrap();
+    transaction::commit().unwrap();
+
+    let illegal = TarantoolErrorCode::IllegalParams as u32;
+    assert_eq!(*in_commit.borrow(), Some(illegal));
+}
+
+#[tarantool::test]
+fn on_commit_from_a_space_trigger_runs_for_each_statement() {
+    let space = new_space("trg_commit_from_replace");
+    let ran = Rc::new(RefCell::new(vec![]));
+    let guard = space
+        .on_replace({
+            let ran = ran.clone();
+            move |e: &ReplaceEvent| {
+                let ran = ran.clone();
+                let new = row(e.new_tuple());
+                transaction::on_commit(move |_: &TxnEvent| ran.borrow_mut().push(new)).unwrap();
+            }
+        })
+        .unwrap();
+
+    transaction::begin().unwrap();
+    space.insert(&(1, "a")).unwrap();
+    space.insert(&(2, "b")).unwrap();
+    assert!(ran.borrow().is_empty());
+    transaction::commit().unwrap();
+
+    assert_eq!(*ran.borrow(), [some_row(1, "a"), some_row(2, "b")]);
+    drop(guard);
+    space.drop().unwrap();
+}
+
+#[tarantool::test]
+fn stmts_on_commit_are_in_execution_order() {
+    let parent = new_space("trg_stmts_parent");
+    let child = new_space("trg_stmts_child");
+    let guard = parent
+        .on_replace({
+            let child = child.clone();
+            move |_: &ReplaceEvent| {
+                child.insert(&(9, "nested")).unwrap();
+            }
+        })
+        .unwrap();
+    let seen = Rc::new(RefCell::new(vec![]));
+
+    transaction::begin().unwrap();
+    child.insert(&(1, "x")).unwrap();
+    parent.insert(&(1, "a")).unwrap();
+    // Changes nothing: not in the statements.
+    parent.delete(&(5,)).unwrap();
+    child.replace(&(1, "y")).unwrap();
+    transaction::on_commit({
+        let seen = seen.clone();
+        move |e: &TxnEvent| *seen.borrow_mut() = stmt_rows(e)
+    })
+    .unwrap();
+    transaction::commit().unwrap();
+
+    let (p, c) = (parent.id(), child.id());
+    assert_eq!(
+        *seen.borrow(),
+        [
+            (c, None, some_row(1, "x")),
+            (p, None, some_row(1, "a")),
+            (c, None, some_row(9, "nested")),
+            (c, some_row(1, "x"), some_row(1, "y")),
+        ]
+    );
+    drop(guard);
+    parent.drop().unwrap();
+    child.drop().unwrap();
+}
+
+#[tarantool::test]
+fn stmts_on_rollback_are_newest_first() {
+    let space = new_space("trg_stmts_rb");
+    let seen = Rc::new(RefCell::new(vec![]));
+
+    transaction::begin().unwrap();
+    space.insert(&(1, "a")).unwrap();
+    space.insert(&(2, "b")).unwrap();
+    transaction::on_rollback({
+        let seen = seen.clone();
+        move |e: &TxnEvent| *seen.borrow_mut() = stmt_rows(e)
+    })
+    .unwrap();
+    transaction::rollback().unwrap();
+
+    let id = space.id();
+    assert_eq!(
+        *seen.borrow(),
+        [(id, None, some_row(2, "b")), (id, None, some_row(1, "a"))]
+    );
+    space.drop().unwrap();
+}
+
+#[tarantool::test]
+fn stmts_skip_the_statements_that_were_undone() {
+    let space = new_space("trg_stmts_undone");
+    lua_exec(
+        "box.space.trg_stmts_undone:on_replace(function(_, new)
+            if new ~= nil and new[2] == 'bad' then error('rejected') end
+        end)",
+    );
+    let seen = Rc::new(RefCell::new(vec![]));
+
+    transaction::begin().unwrap();
+    space.insert(&(1, "a")).unwrap();
+    lua_exec("SVP = box.savepoint()");
+    space.insert(&(2, "to savepoint")).unwrap();
+    lua_exec("box.rollback_to_savepoint(SVP)");
+    // A trigger fails the statement, and it is undone.
+    assert!(space.insert(&(3, "bad")).is_err());
+    space.insert(&(4, "d")).unwrap();
+    transaction::on_commit({
+        let seen = seen.clone();
+        move |e: &TxnEvent| *seen.borrow_mut() = stmt_rows(e)
+    })
+    .unwrap();
+    transaction::commit().unwrap();
+
+    let id = space.id();
+    assert_eq!(
+        *seen.borrow(),
+        [(id, None, some_row(1, "a")), (id, None, some_row(4, "d"))]
+    );
+    space.drop().unwrap();
+}
+
+#[tarantool::test]
+fn stmts_of_an_empty_transaction_are_empty() {
+    let ran = Rc::new(Cell::new(None));
+
+    transaction::begin().unwrap();
+    transaction::on_commit({
+        let ran = ran.clone();
+        move |e: &TxnEvent| ran.set(Some(e.stmts().count()))
+    })
+    .unwrap();
+    transaction::commit().unwrap();
+
+    assert_eq!(ran.get(), Some(0));
+}
+
+#[tarantool::test]
+fn abort_by_yield_runs_on_rollback_and_drops_on_commit() {
+    let space = new_space("trg_abort_by_yield");
+    let seen = Rc::new(RefCell::new(vec![]));
+    let dropped = Rc::new(Cell::new(0));
+
+    transaction::begin().unwrap();
+    space.insert(&(1, "a")).unwrap();
+    transaction::on_rollback({
+        let seen = seen.clone();
+        move |e: &TxnEvent| *seen.borrow_mut() = stmt_rows(e)
+    })
+    .unwrap();
+    transaction::on_commit({
+        let counter = DropCounter(dropped.clone());
+        move |_: &TxnEvent| {
+            capture_value(&counter);
+        }
+    })
+    .unwrap();
+    fiber::sleep(Duration::ZERO);
+
+    // The transaction triggers ended inside the yield.
+    assert_eq!(*seen.borrow(), [(space.id(), None, some_row(1, "a"))]);
+    assert_eq!(dropped.get(), 1);
+    assert!(transaction::commit().is_err());
+    transaction::rollback().unwrap();
+    space.drop().unwrap();
+}
+
+#[tarantool::test]
+fn stmts_can_be_kept_after_the_trigger() {
+    let space = new_space("trg_keep_stmts");
+    let kept: Rc<RefCell<Vec<TxnStmt>>> = Default::default();
+
+    transaction::begin().unwrap();
+    space.insert(&(1, "a")).unwrap();
+    transaction::on_commit({
+        let kept = kept.clone();
+        move |e: &TxnEvent| kept.borrow_mut().extend(e.stmts())
+    })
+    .unwrap();
+    transaction::commit().unwrap();
+    // The statement and its tuple in the space are gone. New tuples of the
+    // same size use the memory again if the kept tuple was freed.
+    space.truncate().unwrap();
+    for i in 0..1000 {
+        space.insert(&(i, "z")).unwrap();
+    }
+
+    let kept = kept.borrow();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(row(kept[0].new_tuple()), some_row(1, "a"));
+    space.drop().unwrap();
+}
+
+#[tarantool::test]
+fn txn_trigger_can_add_and_remove_space_triggers() {
+    let space = new_space("trg_add_in_txn_trigger");
+    let slot: Rc<RefCell<Option<TriggerGuard>>> = Default::default();
+    let calls = Rc::new(Cell::new(0));
+
+    transaction::begin().unwrap();
+    space.insert(&(1, "a")).unwrap();
+    transaction::on_commit({
+        let slot = slot.clone();
+        let calls = calls.clone();
+        let space = space.clone();
+        move |_: &TxnEvent| {
+            let calls = calls.clone();
+            let guard = space
+                .on_replace(move |_: &ReplaceEvent| calls.set(calls.get() + 1))
+                .unwrap();
+            *slot.borrow_mut() = Some(guard);
+        }
+    })
+    .unwrap();
+    transaction::commit().unwrap();
+    space.insert(&(2, "b")).unwrap();
+    assert_eq!(calls.get(), 1);
+
+    transaction::begin().unwrap();
+    space.insert(&(3, "c")).unwrap();
+    transaction::on_commit({
+        let slot = slot.clone();
+        move |_: &TxnEvent| {
+            let guard = slot.borrow_mut().take();
+            drop(guard);
+        }
+    })
+    .unwrap();
+    transaction::commit().unwrap();
+    space.insert(&(4, "d")).unwrap();
+
+    assert_eq!(calls.get(), 2);
+    assert!(slot.borrow().is_none());
+    space.drop().unwrap();
 }

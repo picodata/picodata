@@ -828,6 +828,10 @@ extern "C" {
     /// transaction.
     #[cfg(feature = "picodata")]
     pub fn box_txn_flags() -> u32;
+    #[cfg(feature = "picodata")]
+    pub(crate) fn box_txn_on_commit(txn: NonNull<Txn>) -> NonNull<Rlist>;
+    #[cfg(feature = "picodata")]
+    pub(crate) fn box_txn_on_rollback(txn: NonNull<Txn>) -> NonNull<Rlist>;
     /// `None` with the diag set if there is no transaction, or if it is
     /// aborted, committing or ended.
     #[cfg(feature = "picodata")]
@@ -890,6 +894,10 @@ extern "C" {
     pub(crate) fn box_txn_stmt_old_tuple(stmt: NonNull<TxnStmt>) -> *mut BoxTuple;
     pub(crate) fn box_txn_stmt_new_tuple(stmt: NonNull<TxnStmt>) -> *mut BoxTuple;
     pub(crate) fn box_txn_stmt_space_id(stmt: NonNull<TxnStmt>) -> u32;
+    /// The statement after `stmt`, or `None`. Before Tarantool runs the
+    /// rollback triggers, it reverses the statement list, so a rollback
+    /// trigger walks the statements from the newest to the oldest.
+    pub(crate) fn box_txn_stmt_next(stmt: NonNull<TxnStmt>) -> Option<NonNull<TxnStmt>>;
 }
 
 // Indexes, spaces and tuples.

@@ -254,3 +254,68 @@ pub fn id() -> Option<TxnId> {
         )),
     }
 }
+
+/// The id of the current transaction. Returns an error if there is no
+/// transaction, or if it is aborted, is committing or has ended. In an
+/// `on_commit` or `on_rollback` trigger, this returns an error.
+#[cfg(feature = "picodata")]
+pub fn active_id() -> Result<TxnId, crate::error::BoxError> {
+    if unsafe { ffi::box_check_txn() }.is_none() {
+        return Err(crate::error::BoxError::last());
+    }
+    Ok(id().expect("the transaction is active"))
+}
+
+#[cfg(feature = "picodata")]
+pub use crate::trigger::transaction::{TxnEvent, TxnStmt};
+
+/// Runs `f` one time after the current transaction commits.
+///
+/// Returns an error if there is no transaction, or if it is aborted,
+/// is committing or has ended.
+///
+/// If the transaction does not commit, `f` is dropped and does not run.
+/// Transaction triggers run oldest first. On a synchronous space, `f` runs when the
+/// quorum confirms the transaction.
+///
+/// A transaction trigger belongs to the transaction, not to the statement that added
+/// it. If that statement is undone and the transaction commits, `f`
+/// still runs.
+///
+/// `f`, and the drop of what it captures:
+/// - must not yield;
+/// - must not do DML: the transaction has already ended;
+/// - can run in a fiber other than the one that committed. The session
+///   and the user are the same, but fiber-local data is not available;
+/// - can add and remove space triggers;
+/// - cannot add transaction triggers: in `f`, [`on_commit`] and [`on_rollback`] return
+///   an error.
+///
+/// If a yield aborts the transaction, `f` is dropped before the yield
+/// returns.
+///
+/// A panic in `f` stops the process.
+#[cfg(feature = "picodata")]
+pub fn on_commit<F>(f: F) -> Result<(), crate::error::BoxError>
+where
+    F: FnOnce(&TxnEvent) + 'static,
+{
+    crate::trigger::transaction::add_txn_trigger(ffi::box_txn_on_commit, f)
+}
+
+/// Runs `f` one time after the current transaction rolls back.
+///
+/// If the transaction commits, `f` is dropped and does not run.
+/// Transaction triggers run newest first.
+///
+/// If a yield aborts the transaction, `f` runs before the yield returns.
+/// In `f`, the changes of the transaction are still in the space.
+///
+/// The other rules are the same as for [`on_commit`].
+#[cfg(feature = "picodata")]
+pub fn on_rollback<F>(f: F) -> Result<(), crate::error::BoxError>
+where
+    F: FnOnce(&TxnEvent) + 'static,
+{
+    crate::trigger::transaction::add_txn_trigger(ffi::box_txn_on_rollback, f)
+}
