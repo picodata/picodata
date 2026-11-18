@@ -1023,6 +1023,32 @@ impl RouterConfigurationMock {
             .unwrap(),
         );
 
+        // Two columns of a type stored in several forms, sharded by `a`:
+        // `a = b` equates two columns whose values may differ in
+        // representation (`1.0` and `1.00`, `1` and `1.0`, one moment in two
+        // time zones).
+        for (name, ty) in [
+            ("dec_pair", UnrestrictedType::Decimal),
+            ("dbl_pair", UnrestrictedType::Double),
+            ("dt_pair", UnrestrictedType::Datetime),
+        ] {
+            let columns = vec![
+                Column::new(
+                    "bucket_id",
+                    DerivedType::new(UnrestrictedType::Integer),
+                    ColumnRole::Sharding,
+                    true,
+                ),
+                Column::new("a", DerivedType::new(ty), ColumnRole::User, false),
+                Column::new("b", DerivedType::new(ty), ColumnRole::User, false),
+            ];
+            tables.insert(
+                name.to_smolstr(),
+                Table::new_sharded(random(), name, columns, &["a"], &["a"], SpaceEngine::Memtx)
+                    .unwrap(),
+            );
+        }
+
         let columns = vec![
             Column::new(
                 "a",

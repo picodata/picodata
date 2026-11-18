@@ -300,7 +300,7 @@ impl Plan {
                 // TODO: drop the bare `true` from restrictions? It restricts
                 // nothing and is kept only to match `RestrictionBuilder`, which
                 // records it too; skip it there as well if removed.
-                derived.push(RestrictInfo::implied(true_id, SmallVec::new()));
+                derived.push(RestrictInfo::columnless(true_id));
                 (true_id, true)
             }
             None => (self.and_of(clauses)?, true),
@@ -359,12 +359,11 @@ impl Plan {
         ) {
             return Ok(clause);
         }
-        let (old, new) = (self.restrict_info(oldest)?, self.restrict_info(clause)?);
-        let reads_more = old.slots().iter().any(|s| !new.slots().contains(s))
-            || old
-                .subqueries()
-                .iter()
-                .any(|sq| !new.subqueries().contains(sq));
+        // Only what they read is compared: no walk down the source chains.
+        let (old_slots, old_subqueries) = self.clause_reads(oldest)?;
+        let (new_slots, new_subqueries) = self.clause_reads(clause)?;
+        let reads_more = old_slots.iter().any(|s| !new_slots.contains(s))
+            || old_subqueries.iter().any(|sq| !new_subqueries.contains(sq));
         if !reads_more {
             return Ok(oldest);
         }

@@ -273,12 +273,9 @@ impl Plan {
             }
             let (condition, infos) = if parts.is_empty() {
                 let condition = self.add_const(Value::Boolean(true));
-                (condition, vec![RestrictInfo::implied(condition, SmallVec::new())])
+                (condition, vec![RestrictInfo::columnless(condition)])
             } else {
-                let infos = parts
-                    .iter()
-                    .map(|&part| self.restrict_info(part))
-                    .collect::<Result<_, _>>()?;
+                let infos = self.restrict_infos(parts.iter().copied())?;
                 (self.and_of(parts)?, infos)
             };
             self.remember_in_lists(condition)?;
@@ -341,6 +338,9 @@ impl Plan {
                 }
             }
         }
+        // The distribution of `input`: the bucket walk routes its Motion's
+        // query by its Segment keys only; unknown, by any.
+        let input_distr = self.rel_distr_ref(input).ok();
         let mut clauses = Vec::new();
         for owner in owners {
             let Some(restriction) = restrictions.for_rel(owner) else {
@@ -374,6 +374,19 @@ impl Plan {
                         }
                         _ => continue 'clause,
                     }
+                }
+                // On a key, the walk would route the input by the form of
+                // the clause's value, see `RestrictInfo::reads_unstable_value`.
+                if info.reads_unstable_value()
+                    && match input_distr {
+                        Some(Distribution::Segment { keys }) => columns
+                            .iter()
+                            .any(|(_, pos)| keys.iter().any(|key| key.positions.contains(pos))),
+                        Some(_) => false,
+                        None => true,
+                    }
+                {
+                    continue;
                 }
                 clauses.push(OperandClause {
                     owner,

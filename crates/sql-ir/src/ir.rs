@@ -1991,6 +1991,26 @@ impl Plan {
         }
     }
 
+    /// The node under the casts over `child_id` that keep the type of their
+    /// child, stopping at the first cast that changes it: such a cast may
+    /// change the value too (`a::double::int` rounds a big integer), so
+    /// what is above it is no copy of what is below.
+    ///
+    /// # Errors
+    /// - A node under `child_id` is not an expression.
+    pub fn get_child_under_same_type_cast(&self, child_id: NodeId) -> Result<NodeId, SbroadError> {
+        let mut id = child_id;
+        while let Expression::Cast(Cast { child, to }) = self.get_expression_node(id)? {
+            let to = DerivedType::new((*to).into());
+            let child_node = self.get_expression_node(*child)?;
+            if !child_node.calculate_type(self).is_ok_and(|ty| ty == to) {
+                break;
+            }
+            id = *child;
+        }
+        Ok(id)
+    }
+
     pub fn get_child_under_cast(&self, child_id: NodeId) -> Result<NodeId, SbroadError> {
         let mut id = child_id;
         let mut node = self.get_expression_node(child_id)?;

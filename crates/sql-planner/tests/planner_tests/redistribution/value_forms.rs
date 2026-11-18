@@ -284,3 +284,446 @@ fn enrichment_derives_no_pin_of_a_decimal_key() {
     "
     );
 }
+
+/// The buckets of the input of the Motion that sends the scan aliased
+/// `alias`, found by the plan's structure, bound to `params`. Every other
+/// Motion sends one row
+/// of decimals `1.0`: a subquery in the input has a value to route by, and a
+/// nested Motion adds one bucket only, so a filter that narrows the input
+/// shows.
+#[cfg(feature = "enrich_restrictions")]
+fn motion_input_buckets_of_scan(plan: &Plan, alias: &str, params: Vec<Value>) -> Buckets {
+    use sql::ir::relation::ColumnRole;
+    use sql_executor::executor::vtable::{VTableColumn, VirtualTable};
+
+    use sql::ir::node::relational::Relational;
+    use sql::ir::node::{ScanRelation, ScanSubQuery};
+    use sql::ir::tree::traversal::{NodeIter, PostOrder};
+
+    let mut bound = plan.clone();
+    bound.bind_statement(params, Options::default()).unwrap();
+    let rel_tree =
+        |top| PostOrder::new(&bound.nodes, |node| bound.nodes.rel_iter(node), top).relational();
+    let reads_alias = |top| {
+        rel_tree(top).any(|(_, rel)| match rel {
+            Relational::ScanRelation(ScanRelation { alias: a, .. })
+            | Relational::ScanSubQuery(ScanSubQuery { alias: a, .. }) => {
+                a.as_deref() == Some(alias)
+            }
+            _ => false,
+        })
+    };
+    let motions: Vec<_> = rel_tree(bound.get_top().unwrap())
+        .filter(|(_, rel)| matches!(rel, Relational::Motion(_)))
+        .map(|(motion, _)| motion)
+        .collect();
+    let roots: Vec<_> = motions
+        .iter()
+        .filter(|&&motion| reads_alias(bound.get_motion_child(motion).unwrap()))
+        .map(|&motion| bound.get_motion_subtree_root(motion).unwrap())
+        .collect();
+    let [root] = roots[..] else {
+        panic!("expected one Motion over {alias}, got {roots:?}");
+    };
+    let runtime = RouterRuntimeMock::new();
+    let mut executing = ExecutingQuery::from_plan(&runtime, bound).unwrap();
+    for motion in motions {
+        let plan = executing.get_exec_plan().get_ir_plan();
+        let output = plan.get_relational_output(motion).unwrap();
+        let width = plan.get_row_list(output).unwrap().len();
+        let mut vtable = VirtualTable::new();
+        for _ in 0..width {
+            vtable.add_column(VTableColumn {
+                r#type: DerivedType::new(UnrestrictedType::Decimal),
+                role: ColumnRole::User,
+                is_nullable: true,
+            });
+        }
+        vtable.add_tuple(vec![decimal("1.0"); width]);
+        executing
+            .get_mut_exec_plan()
+            .set_motion_vtable(&motion, vtable, &runtime)
+            .unwrap();
+    }
+    executing.bucket_discovery(root).unwrap()
+}
+
+/// A filter on a DECIMAL, DOUBLE or DATETIME key stays above the join:
+/// moved down to the scan of `y`, below its motion, it would let the bucket
+/// walk route `y` by the form of its constant (`1.00`, `1e0`, one moment in
+/// one time zone) and miss the rows stored in another form. So does an `OR`
+/// that reads it, and so does the filter of a subquery's key, which push-down
+/// would move into the subquery body. Neither is it copied below the motion:
+/// the motion input of `y` reads every bucket.
+#[cfg(feature = "enrich_restrictions")]
+#[test]
+fn filter_on_a_key_stored_in_several_forms_is_not_pushed_down() {
+    // A table, the type of its columns, and per value its `x.b` and `y.a`
+    // forms in SQL and the `y.a` form in EXPLAIN.
+    for (table, ty, [(x_one, one, one_shown), (_, two, two_shown)]) in [
+        (
+            "dec_pair",
+            "decimal",
+            [
+                ("1.0", "1.00", "1.00::decimal"),
+                ("2.0", "2.00", "2.00::decimal"),
+            ],
+        ),
+        (
+            "dbl_pair",
+            "double",
+            [("1.0e0", "1e0", "1::double"), ("2.0e0", "2e0", "2::double")],
+        ),
+        (
+            "dt_pair",
+            "datetime",
+            [
+                (
+                    "'2000-01-01T03:00:00+03:00'::datetime",
+                    "'2000-01-01T00:00:00Z'::datetime",
+                    "'2000-01-01 0:00:00.0 +00:00:00'::datetime",
+                ),
+                (
+                    "",
+                    "'2000-01-02T00:00:00Z'::datetime",
+                    "'2000-01-02 0:00:00.0 +00:00:00'::datetime",
+                ),
+            ],
+        ),
+    ] {
+        let one_filter = format!("y.a::{ty} = {one_shown}");
+        for (query, filter) in [
+            (
+                format!(
+                    "SELECT x.a, y.a FROM {table} x JOIN {table} y ON x.b = y.a \
+                     WHERE x.b = {x_one} AND y.a = {one}"
+                ),
+                one_filter.clone(),
+            ),
+            (
+                format!(
+                    "SELECT x.a, y.a FROM {table} x JOIN {table} y ON x.b = y.a \
+                     WHERE x.b = {x_one} AND (y.a = {one} OR y.a = {two})"
+                ),
+                format!("{one_filter} or y.a::{ty} = {two_shown}"),
+            ),
+            (
+                format!(
+                    "SELECT y.a FROM {table} x JOIN (SELECT a, b FROM {table}) y \
+                     ON x.b = y.a WHERE y.a = {one}"
+                ),
+                one_filter.clone(),
+            ),
+        ] {
+            let explain = explain(&query);
+            let filter_at = explain.find(&filter).expect(&explain);
+            let motion_at = explain.find("motion").expect(&explain);
+            assert!(filter_at < motion_at, "{query}\n{explain}");
+            assert_eq!(
+                Buckets::All,
+                motion_input_buckets_of_scan(&optimized(&query, &[]), "y", vec![]),
+                "{query}\n{explain}"
+            );
+        }
+    }
+}
+
+/// A range on such a key is no routing condition: it goes down below the
+/// motion of `y`, and the motion input still reads every bucket.
+#[cfg(feature = "enrich_restrictions")]
+#[test]
+fn range_on_a_key_stored_in_several_forms_is_pushed_down() {
+    for (table, ty, bound, shown) in [
+        ("dec_pair", "decimal", "100.0", "100.0::decimal"),
+        ("dbl_pair", "double", "1e2", "100::double"),
+        (
+            "dt_pair",
+            "datetime",
+            "'2000-01-01T00:00:00Z'::datetime",
+            "'2000-01-01 0:00:00.0 +00:00:00'::datetime",
+        ),
+    ] {
+        let query = format!(
+            "SELECT x.a, y.a FROM {table} x JOIN {table} y ON x.b = y.b WHERE y.a > {bound}"
+        );
+        let explain = explain(&query);
+        let filter_at = explain
+            .find(&format!("y.a::{ty} > {shown}"))
+            .expect(&explain);
+        let motion_at = explain.find("motion").expect(&explain);
+        assert!(motion_at < filter_at, "{query}\n{explain}");
+        assert_eq!(
+            Buckets::All,
+            motion_input_buckets_of_scan(&optimized(&query, &[]), "y", vec![]),
+            "{query}\n{explain}"
+        );
+    }
+}
+
+/// An `OR` of ranges on such a key routes no bucket either: it goes down
+/// below the motion of `y` as a whole.
+#[cfg(feature = "enrich_restrictions")]
+#[test]
+fn or_of_ranges_on_a_key_stored_in_several_forms_is_pushed_down() {
+    let query = "SELECT x.a, y.a FROM dec_pair x JOIN dec_pair y ON x.b = y.b \
+                 WHERE y.a < 1.0 OR y.a > 2.0";
+    let explain = explain(query);
+    let filter_at = explain
+        .find("y.a::decimal < 1.0::decimal or y.a::decimal > 2.0::decimal")
+        .expect(&explain);
+    let motion_at = explain.find("motion").expect(&explain);
+    assert!(motion_at < filter_at, "{query}\n{explain}");
+    assert_eq!(
+        Buckets::All,
+        motion_input_buckets_of_scan(&optimized(query, &[]), "y", vec![]),
+        "{query}\n{explain}"
+    );
+}
+
+/// An INT key filtered by a DECIMAL or DOUBLE value stays above the join as
+/// well: below the motion of `t2` the bucket walk would route it by the
+/// hash of `1.0`, not of the integer `1` the rows are stored by. So does a
+/// parameter of such a type.
+#[cfg(feature = "enrich_restrictions")]
+#[test]
+fn filter_on_an_int_key_by_a_value_stored_in_several_forms_is_not_pushed_down() {
+    let join = r#"SELECT t1."id" FROM "test_space" AS t1
+        JOIN "test_space" AS t2 ON t1."sysFrom" = t2."sysFrom""#;
+    for (value, shown, params) in [
+        ("1.0", "1.0::decimal", vec![]),
+        ("1e0", "1::double", vec![]),
+        (
+            "$1",
+            "$1::decimal",
+            vec![DerivedType::new(UnrestrictedType::Decimal)],
+        ),
+    ] {
+        let query = format!(r#"{join} WHERE t2."id" = {value}"#);
+        let plan = optimized(&format!("EXPLAIN (LOGICAL) {query}"), &params);
+        let explain = sql::explain::explain_logical(&plan).unwrap();
+        let filter_at = explain
+            .find(&format!("t2.id::int = {shown}"))
+            .expect(&explain);
+        let motion_at = explain.find("motion").expect(&explain);
+        assert!(filter_at < motion_at, "{query}\n{explain}");
+        if params.is_empty() {
+            assert_eq!(
+                Buckets::All,
+                motion_input_buckets_of_scan(&optimized(&query, &[]), "t2", vec![]),
+                "{query}\n{explain}"
+            );
+        }
+    }
+}
+
+/// An equality on a decimal column out of the key of the Motion input goes
+/// down below the Motion: the bucket walk routes the input by its key only,
+/// and the Motion sends each row by the hash of its own value. Push-down
+/// leaves it out of the subquery `y`, as a Motion there would reshard by it.
+#[cfg(feature = "enrich_restrictions")]
+#[test]
+fn equality_on_a_column_out_of_the_motion_input_key_goes_below_the_motion() {
+    for query in [
+        "SELECT x.a, y.b FROM dec_pair x JOIN dec_pair y ON x.b = y.b WHERE y.b = 1.0",
+        "SELECT x.a, y.b FROM dec_pair x JOIN dec_pair y ON x.b = y.b \
+         WHERE y.b = 1.0 OR y.b = 2.00",
+        "SELECT x.a FROM dec_pair x JOIN (SELECT a, b FROM dec_pair) y ON x.a = y.b \
+         WHERE y.b = 1.0",
+    ] {
+        let explain = explain(query);
+        let filter_at = explain.find("y.b::decimal = 1.0::decimal").expect(&explain);
+        let motion_at = explain.find("motion").expect(&explain);
+        assert!(motion_at < filter_at, "{query}\n{explain}");
+        assert_eq!(
+            Buckets::All,
+            motion_input_buckets_of_scan(&optimized(query, &[]), "y", vec![]),
+            "{query}\n{explain}"
+        );
+    }
+}
+
+/// A Motion input keyed by a decimal through a Segment Motion, an outer join
+/// or the result type of a subquery: a filter equal to a value of
+/// such a type stays above the join, where the walk does not route the input
+/// by its form, and the input of the Motion that sends it reads every bucket.
+#[cfg(feature = "enrich_restrictions")]
+#[test]
+fn equality_on_a_motion_input_key_of_a_type_stored_in_several_forms_stays() {
+    for (query, alias, filter) in [
+        (
+            "SELECT x.a, u.a FROM dec_pair AS x \
+             JOIN (SELECT sum(b) AS a FROM t5 UNION ALL SELECT a FROM dec_pair) AS u \
+             ON x.b = u.a WHERE u.a = 1.00",
+            "u",
+            "selection (u.a::decimal = 1.00::decimal)",
+        ),
+        (
+            "SELECT z.a FROM dec_pair z JOIN (SELECT x.a AS xa, y.b AS yb, x.b AS xb \
+             FROM dec_pair x LEFT JOIN dec_pair y ON x.a = y.b) q \
+             ON z.a = q.xb WHERE q.yb = 1.0",
+            "q",
+            "selection (q.yb::decimal = 1.0::decimal)",
+        ),
+        (
+            "SELECT z.a FROM t5 z JOIN (SELECT x.a AS xa, y.b AS yb, x.b AS xb \
+             FROM t5 x LEFT JOIN t5 y ON x.a = y.b) q ON z.a = q.xb \
+             WHERE q.yb IN (SELECT b FROM dec_pair)",
+            "q",
+            "selection (q.yb::int in ROW($0))",
+        ),
+    ] {
+        let explain = explain(query);
+        let filter_at = explain.find(filter).expect(&explain);
+        let motion_at = explain.find("motion").expect(&explain);
+        assert!(filter_at < motion_at, "{query}\n{explain}");
+        assert_eq!(
+            Buckets::All,
+            motion_input_buckets_of_scan(&optimized(query, &[]), alias, vec![]),
+            "{query}\n{explain}"
+        );
+    }
+}
+
+/// A comparison of an equality with a parameter is no range: binding `false`
+/// folds `(y.a = 1.0) <> $1` to `y.a = 1.0`, an equality on the key of `y`.
+/// It stays above the join, and the Motion input of `y` reads every bucket
+/// once bound.
+#[cfg(feature = "enrich_restrictions")]
+#[test]
+fn equality_compared_with_a_parameter_is_not_pushed_down() {
+    let query = "SELECT x.a, y.b FROM dec_pair x JOIN dec_pair y ON x.b = y.b \
+                 WHERE (y.a = 1.0) <> $1";
+    let plan = optimized(query, &[DerivedType::new(UnrestrictedType::Boolean)]);
+    for value in [false, true] {
+        assert_eq!(
+            Buckets::All,
+            motion_input_buckets_of_scan(&plan, "y", vec![Value::from(value)]),
+            "{value}"
+        );
+    }
+}
+
+/// A cast that changes the type may change the value: `a::double::int`
+/// rounds a big integer, and the row stored by the hash of
+/// `9007199254740993` has `k = 9007199254740992`. The distribution takes
+/// `k` for a copy of the key `a`, as on master, so a filter on it stays
+/// above the join and narrows no Motion input, so does a cast in the right
+/// branch of a `UNION ALL` only.
+#[cfg(feature = "enrich_restrictions")]
+#[test]
+fn filter_on_a_key_through_a_type_changing_cast_narrows_no_motion_input() {
+    for query in [
+        "SELECT x.a FROM t5 AS x JOIN (SELECT a::double::int AS k, b FROM t5) AS y \
+         ON x.b = y.b WHERE y.k = 9007199254740992",
+        "SELECT x.a FROM t5 AS x JOIN (SELECT a AS k, b FROM t5 \
+         UNION ALL SELECT a::double::int AS k, b FROM t5) AS y \
+         ON x.b = y.b WHERE y.k = 9007199254740992",
+        "SELECT x.a, y.k FROM t5 AS x JOIN (SELECT a::decimal AS k, b FROM t5) AS y \
+         ON x.b = y.b WHERE y.k = 1.0",
+        // `t3.a` is a TEXT key: the row '01' gives k = 1 but lives in the
+        // bucket of '01', not of 1.
+        "SELECT x.a FROM t5 AS x JOIN (SELECT a::int AS k, b FROM t3) AS y \
+         ON x.b = y.b WHERE y.k = 1",
+    ] {
+        assert_eq!(
+            Buckets::All,
+            motion_input_buckets_of_scan(&optimized(query, &[]), "y", vec![]),
+            "{query}\n{}",
+            explain(query)
+        );
+    }
+}
+
+/// A cast that changes the type inside the condition hides the key from the
+/// type of the condition: `y.a::int = 1` on the TEXT key `a` is merged with
+/// `y.b = 2` into `(y.b, y.a::int) = (2, 1)`, and the walk takes the cast for
+/// the key and routes by the hash of the integer `1`, missing the row `'01'`.
+#[cfg(feature = "enrich_restrictions")]
+#[test]
+fn equality_on_a_key_under_a_type_changing_cast_narrows_no_motion_input() {
+    for query in [
+        "SELECT x.a FROM t5 x JOIN t3 y ON x.b = y.b WHERE y.a::int = 1 AND y.b = 2",
+        "SELECT x.a FROM t5 x JOIN t5 y ON x.b = y.b WHERE y.a::text = '1' AND y.b = 2",
+    ] {
+        assert_eq!(
+            Buckets::All,
+            motion_input_buckets_of_scan(&optimized(query, &[]), "y", vec![]),
+            "{query}\n{}",
+            explain(query)
+        );
+    }
+}
+
+/// Enrichment derives no pin of a column computed by a type-changing cast
+/// either: one subquery deeper, `q.k = 9007199254740992` would land inside
+/// `y`, below its Motion.
+#[cfg(feature = "enrich_restrictions")]
+#[test]
+fn enrichment_derives_no_pin_of_a_column_through_a_type_changing_cast() {
+    for (query, params) in [
+        (
+            "SELECT x.a FROM t5 x JOIN (SELECT k, b FROM \
+             (SELECT a::double::int AS k, b FROM t5) q) y ON x.b = y.b \
+             WHERE y.k = 9007199254740992",
+            vec![],
+        ),
+        (
+            "SELECT x.a FROM t5 x JOIN (SELECT k, b FROM \
+             (SELECT a::double::int AS k, b FROM t5) q) y ON x.b = y.b WHERE y.k = $1",
+            vec![Value::Integer(9007199254740992)],
+        ),
+        (
+            "SELECT x.a FROM t5 x JOIN (SELECT k, b FROM \
+             (SELECT a::int AS k, b FROM dec_pair) q) y ON x.b = y.b WHERE y.k = 1",
+            vec![],
+        ),
+    ] {
+        let types: Vec<_> = params
+            .iter()
+            .map(|_| DerivedType::new(UnrestrictedType::Integer))
+            .collect();
+        // The source filter stays above the join: without it every bucket
+        // is read too, but the rows are not filtered.
+        let explain = sql::explain::explain_logical(&optimized(
+            &format!("EXPLAIN (LOGICAL) {query}"),
+            &types,
+        ))
+        .unwrap();
+        let filter = explain.find("selection (y.k::int = ");
+        assert!(
+            filter.is_some_and(|filter| explain.find("join on").is_some_and(|join| filter < join)),
+            "{query}\n{explain}"
+        );
+        assert_eq!(
+            Buckets::All,
+            motion_input_buckets_of_scan(&optimized(query, &types), "y", params),
+            "{query}\n{explain}"
+        );
+    }
+}
+
+/// A long chain of casts in a condition is planned as without the feature:
+/// telling whether it casts a column to another type does not hit the limit
+/// on the casts above a node.
+#[cfg(feature = "enrich_restrictions")]
+#[test]
+fn long_chain_of_casts_in_a_condition_is_planned() {
+    let chain = "::int".repeat(13);
+    let query = format!(
+        "SELECT x.a FROM t5 x JOIN t5 y ON x.b = y.b WHERE (y.a{chain}) IS NULL AND y.b = 2"
+    );
+    let mut plan = sql_to_ir_without_bind(&query, &[]);
+    plan.optimize().unwrap();
+}
+
+/// NULL equals nothing, so its form routes no row: `IN (1, 2, NULL)` goes
+/// below the motion and narrows its input as `IN (1, 2)` does.
+#[cfg(feature = "enrich_restrictions")]
+#[test]
+fn null_in_a_list_does_not_keep_the_filter_above_the_motion() {
+    let narrowed = |query| motion_input_buckets_of_scan(&optimized(query, &[]), "y", vec![]);
+    let without_null = narrowed("SELECT x.a FROM t5 x JOIN t5 y ON x.b = y.b WHERE y.a IN (1, 2)");
+    assert_ne!(Buckets::All, without_null);
+    let query = "SELECT x.a FROM t5 x JOIN t5 y ON x.b = y.b WHERE y.a IN (1, 2, NULL)";
+    assert_eq!(without_null, narrowed(query), "{query}\n{}", explain(query));
+}

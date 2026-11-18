@@ -205,6 +205,7 @@ test-rs-sql:
 		--features enrich_restrictions \
 		-p sql-ir -p sql-frontend -p sql-planner -p sql-executor \
 		-E 'package(sql-ir) & test(/transformation::push_down_restrictions::tests/)' \
+		-E 'package(sql-ir) & test(/transformation::restriction::tests/)' \
 		-E 'package(sql-frontend) & test(/block_query_union_all_false_branch_has_no_motions/)' \
 		-E 'package(sql-planner) & test(/redistribution::scalar_aggregate_(on_single_shard_join|over_false)_under_union_all/)' \
 		-E 'package(sql-planner) & test(/transformation::(enrich|push_down)_restrictions/)' \

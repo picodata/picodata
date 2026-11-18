@@ -9,18 +9,26 @@
 //! OUTER (`LEFT`) join conditions are skipped: an outer `ON` does not filter the
 //! preserved side, so its clauses are not restrictions.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 
+use ahash::{AHashMap, AHashSet};
 use smallvec::SmallVec;
 
 use crate::errors::SbroadError;
+use crate::ir::columns::RelColumn;
 use crate::ir::node::expression::Expression;
 use crate::ir::node::relational::Relational;
-use crate::ir::node::{Join, NodeId, Reference, Selection, SubQueryReference};
-use crate::ir::operator::JoinKind;
+use crate::ir::node::{
+    BoolExpr, Cast, Constant, Except, Intersect, Join, NodeId, Parameter, Projection, Reference,
+    SelectWithoutScan, Selection, SubQueryReference, Union, UnionAll,
+};
+use crate::ir::operator::{Bool, JoinKind};
 use crate::ir::transformation::equality_facts::Slot;
 use crate::ir::transformation::PlanningState;
 use crate::ir::tree::traversal::{NodeIter, PostOrder};
+use crate::ir::types::DerivedType;
+use crate::ir::value::Value;
 use crate::ir::Plan;
 
 /// One restriction clause: the source conjunct node, the column sources
@@ -33,17 +41,29 @@ pub struct RestrictInfo {
     /// `SubQueryReference`). They are owned by node and must be pushed
     /// down together with the clause.
     subqueries: SmallVec<[NodeId; 1]>,
+    /// The clause reads, anywhere in it (an `OR` arm too), a column, a value
+    /// (a constant, a parameter, a cast) or a subquery result of a type stored
+    /// in several forms, see [`DerivedType::hashes_by_value`], a column it
+    /// casts to another type (`text_key::int = 1`), or a column a cast below
+    /// computes with a change of type (`a::double::int`): the distribution and
+    /// the bucket walk take either for a copy of the key under the cast, which
+    /// the rows are stored by.
+    /// Never set for a simple range (`a > 100`), which routes no bucket, nor
+    /// without the `enrich_restrictions` feature, whose passes alone read it.
+    reads_unstable_value: bool,
 }
 
 impl RestrictInfo {
-    /// A clause derived from the equality facts It is built from class
-    /// members only, so it never references a subquery.
+    /// A clause that reads no column and no subquery: `true`, `false` or a
+    /// check of parameters. A clause that reads a column goes through
+    /// [`Plan::restrict_infos`], which tells whether it reads an unstable value.
     #[must_use]
-    pub fn implied(clause: NodeId, slots: SmallVec<[Slot; 2]>) -> Self {
+    pub fn columnless(clause: NodeId) -> Self {
         Self {
             clause,
-            slots,
+            slots: SmallVec::new(),
             subqueries: SmallVec::new(),
+            reads_unstable_value: false,
         }
     }
 
@@ -63,6 +83,18 @@ impl RestrictInfo {
     #[must_use]
     pub fn subqueries(&self) -> &[NodeId] {
         &self.subqueries
+    }
+
+    /// Whether the clause may move only where none of its columns is a
+    /// sharding key: on a DECIMAL, DOUBLE or DATETIME key, or on any key by
+    /// such a value (`int_key = 1.0`), it lets the bucket walk route the node
+    /// by the form of its constant, and miss the rows stored in another form
+    /// (`1.0` and `1.00`, or the integer `1`). Before the Motions are in, a
+    /// column may yet become a key of a Segment Motion's output, so such a
+    /// clause does not move at all.
+    #[must_use]
+    pub fn reads_unstable_value(&self) -> bool {
+        self.reads_unstable_value
     }
 
     /// Update cached column and subquery sources to match
@@ -143,13 +175,25 @@ impl Restrictions {
 }
 
 /// Walks the raw boolean tree and builds [`Restrictions`].
-struct RestrictionBuilder<'p> {
+pub(super) struct RestrictionBuilder<'p> {
     plan: &'p Plan,
+    /// [`Self::cast_changes_type_below`] of each column asked: many clauses
+    /// read one column, each down the same chain of subqueries.
+    casts_below: RefCell<AHashMap<RelColumn, bool>>,
+}
+
+impl<'p> RestrictionBuilder<'p> {
+    pub(super) fn new(plan: &'p Plan) -> Self {
+        Self {
+            plan,
+            casts_below: RefCell::default(),
+        }
+    }
 }
 
 impl<'p> RestrictionBuilder<'p> {
     fn build(plan: &'p Plan, top_id: NodeId) -> Result<Restrictions, SbroadError> {
-        let builder = RestrictionBuilder { plan };
+        let builder = RestrictionBuilder::new(plan);
         let ir_tree = PostOrder::new(&plan.nodes, |node| plan.nodes.rel_iter(node), top_id);
 
         let mut by_rel = HashMap::new();
@@ -176,16 +220,122 @@ impl<'p> RestrictionBuilder<'p> {
             .nodes
             .and_conjuncts(expr_id)
             .into_iter()
-            .map(|clause| {
-                let (slots, subqueries) = self.clause_sources(clause)?;
-                Ok(RestrictInfo {
-                    clause,
-                    slots,
-                    subqueries,
-                })
-            })
+            .map(|clause| self.restrict_info(clause))
             .collect::<Result<Vec<_>, SbroadError>>()?;
         Ok(Restriction { clauses })
+    }
+
+    fn restrict_info(&self, clause: NodeId) -> Result<RestrictInfo, SbroadError> {
+        // Only push-down and the transfer below a Motion read the flag.
+        let check_types = cfg!(feature = "enrich_restrictions") && !self.is_simple_range(clause)?;
+        let (slots, subqueries, reads_unstable_value) = self.clause_sources(clause, check_types)?;
+        Ok(RestrictInfo {
+            clause,
+            slots,
+            subqueries,
+            reads_unstable_value,
+        })
+    }
+
+    /// Whether `clause` is a range comparison (`a > 100`), or an `OR` / `AND`
+    /// of such: a range narrows no bucket, whatever form its constant has.
+    /// Nothing wider: binding folds `(a = 1.0) <> $1` to `a = 1.0` for a
+    /// `false` parameter, after the clause has moved.
+    fn is_simple_range(&self, clause: NodeId) -> Result<bool, SbroadError> {
+        Ok(match self.plan.get_expression_node(clause)? {
+            Expression::Bool(BoolExpr {
+                op: Bool::Gt | Bool::GtEq | Bool::Lt | Bool::LtEq,
+                ..
+            })
+            | Expression::Between(_) => true,
+            Expression::Bool(BoolExpr {
+                op: Bool::Or | Bool::And,
+                left,
+                right,
+            }) => self.is_simple_range(*left)? && self.is_simple_range(*right)?,
+            _ => false,
+        })
+    }
+
+    /// Whether `column` is computed, down its chains of copies, by a cast
+    /// that changes the type of a column: the distribution passes a key
+    /// through any cast, so the column may be taken for a key it is no copy
+    /// of. Both branches of a set operation are walked, as either may hold
+    /// such a cast. A Motion stops the walk, as it hashes its rows by their own
+    /// values.
+    pub(super) fn cast_changes_type_below(&self, column: RelColumn) -> Result<bool, SbroadError> {
+        if let Some(&found) = self.casts_below.borrow().get(&column) {
+            return Ok(found);
+        }
+        let found = self.walk_casts_below(column)?;
+        self.casts_below.borrow_mut().insert(column, found);
+        Ok(found)
+    }
+
+    fn walk_casts_below(&self, column: RelColumn) -> Result<bool, SbroadError> {
+        // Each column once: the two branches of a set operation may read one
+        // CTE body, and a chain of them would double the walk at each level.
+        let mut visited: AHashSet<RelColumn> = AHashSet::new();
+        let mut stack: SmallVec<[RelColumn; 4]> = smallvec::smallvec![column];
+        while let Some(column) = stack.pop() {
+            if !visited.insert(column) {
+                continue;
+            }
+            let output = match self.plan.get_relation_node(column.rel_id)? {
+                Relational::Motion(_) => continue,
+                Relational::Union(Union { left, right, .. })
+                | Relational::UnionAll(UnionAll { left, right, .. })
+                | Relational::Intersect(Intersect { left, right, .. })
+                | Relational::Except(Except { left, right, .. }) => {
+                    stack.push(RelColumn::new(*left, column.position));
+                    stack.push(RelColumn::new(*right, column.position));
+                    continue;
+                }
+                Relational::Projection(Projection { output, .. })
+                | Relational::SelectWithoutScan(SelectWithoutScan { output, .. }) => *output,
+                _ => {
+                    stack.extend(self.plan.column_source(column)?);
+                    continue;
+                }
+            };
+            let alias = self.plan.get_row_list(output)?[column.position];
+            let expr = self.plan.get_child_under_alias(alias)?;
+            let under = self.plan.get_child_under_same_type_cast(expr)?;
+            match self.plan.get_expression_node(under)? {
+                Expression::Cast(_) => return Ok(true),
+                Expression::Reference(Reference {
+                    target, position, ..
+                }) => stack.extend(target.iter().map(|child| RelColumn::new(*child, *position))),
+                _ => {}
+            }
+        }
+        Ok(false)
+    }
+
+    /// Whether `child`, cast to `to`, is a column (under casts) of another
+    /// type: the bucket walk passes a key through any cast, so `text_key::int
+    /// = 1` would route by the hash of `1`, missing the row `'01'`.
+    fn casts_column_to_new_type(
+        &self,
+        child: NodeId,
+        to: DerivedType,
+    ) -> Result<bool, SbroadError> {
+        // Past the limit on casts the column is not uncovered: the clause is
+        // taken for one that reads it, so it stays in place.
+        let Ok(under) = self.plan.get_child_under_cast(child) else {
+            return Ok(true);
+        };
+        if !matches!(
+            self.plan.get_expression_node(under)?,
+            Expression::Reference(_)
+        ) {
+            return Ok(false);
+        }
+        let child_type = self
+            .plan
+            .get_expression_node(child)?
+            .calculate_type(self.plan);
+        Ok(!child_type.is_ok_and(|ty| ty == to))
     }
 
     /// Collect what a clause references: the `(rel_id, position)` column sources
@@ -193,14 +343,20 @@ impl<'p> RestrictionBuilder<'p> {
     /// `SubQueryReference`) in its expression subtree. Both must travel with the
     /// clause when it is pushed down the tree. A reference through a
     /// `UNION`/`VALUES` contributes all of its target nodes at that position. No
-    /// resolution down the tree happens here.
+    /// resolution down the tree happens here. With `check_types` it also tells
+    /// whether a column, a value or a subquery result of the clause is of a
+    /// type stored in several forms, or a column is computed by a cast that
+    /// changes the type; without, the clause is said to read none.
     #[allow(clippy::type_complexity)]
     fn clause_sources(
         &self,
         clause: NodeId,
-    ) -> Result<(SmallVec<[Slot; 2]>, SmallVec<[NodeId; 1]>), SbroadError> {
+        check_types: bool,
+    ) -> Result<(SmallVec<[Slot; 2]>, SmallVec<[NodeId; 1]>, bool), SbroadError> {
         let mut slots: SmallVec<[Slot; 2]> = SmallVec::new();
         let mut subqueries: SmallVec<[NodeId; 1]> = SmallVec::new();
+        // What sets `RestrictInfo::reads_unstable_value`.
+        let mut unstable = false;
         // One walk for both kinds. Like `get_refs_from_subtree`, it stays in
         // the expression tree and never enters a subquery's relations.
         let dfs = PostOrder::new(
@@ -211,25 +367,50 @@ impl<'p> RestrictionBuilder<'p> {
         for (_, expr) in dfs.expressions() {
             match expr {
                 Expression::Reference(Reference {
-                    target, position, ..
+                    target,
+                    position,
+                    col_type,
+                    ..
                 }) => {
                     for node in target.iter() {
                         let slot = Slot::new(*node, *position);
                         if !slots.contains(&slot) {
                             slots.push(slot);
+                            unstable |= check_types
+                                && !unstable
+                                && self
+                                    .cast_changes_type_below(RelColumn::new(*node, *position))?;
                         }
                     }
+                    unstable |= check_types && !col_type.hashes_by_value();
                 }
-                Expression::SubQueryReference(SubQueryReference { rel_id, .. })
-                    if !subqueries.contains(rel_id) =>
-                {
-                    subqueries.push(*rel_id);
+                // Types are read only for the flag.
+                // NULL equals nothing, so it routes no row by its form.
+                Expression::Constant(Constant { value }) if check_types => {
+                    unstable |=
+                        !matches!(value, Value::Null) && !value.get_type().hashes_by_value();
+                }
+                Expression::Parameter(Parameter { param_type, .. }) if check_types => {
+                    unstable |= !param_type.hashes_by_value();
+                }
+                Expression::Cast(Cast { to, child }) if check_types => {
+                    let to = DerivedType::new((*to).into());
+                    unstable |=
+                        !to.hashes_by_value() || self.casts_column_to_new_type(*child, to)?;
+                }
+                Expression::SubQueryReference(SubQueryReference {
+                    rel_id, col_type, ..
+                }) => {
+                    unstable |= check_types && !col_type.hashes_by_value();
+                    if !subqueries.contains(rel_id) {
+                        subqueries.push(*rel_id);
+                    }
                 }
                 _ => {}
             }
         }
 
-        Ok((slots, subqueries))
+        Ok((slots, subqueries, unstable))
     }
 }
 
@@ -247,19 +428,37 @@ impl Plan {
         Ok(self)
     }
 
-    /// The [`RestrictInfo`] of `clause`, as [`Plan::analyze_restrictions_in_subtree`]
-    /// builds it for a conjunct.
+    /// The [`RestrictInfo`]s of `clauses`, as [`Plan::analyze_restrictions_in_subtree`]
+    /// builds them for conjuncts.
+    ///
+    /// # Errors
+    /// - Malformed expression node encountered while walking a clause.
+    #[cfg_attr(not(feature = "enrich_restrictions"), allow(dead_code))]
+    pub(super) fn restrict_infos(
+        &self,
+        clauses: impl IntoIterator<Item = NodeId>,
+    ) -> Result<Vec<RestrictInfo>, SbroadError> {
+        let builder = RestrictionBuilder::new(self);
+        clauses
+            .into_iter()
+            .map(|clause| builder.restrict_info(clause))
+            .collect()
+    }
+
+    /// The column sources and the subqueries `clause` reads, as in its
+    /// [`RestrictInfo`], without following the sources to tell whether it
+    /// reads an unstable key.
     ///
     /// # Errors
     /// - Malformed expression node encountered while walking the clause.
     #[cfg_attr(not(feature = "enrich_restrictions"), allow(dead_code))]
-    pub(super) fn restrict_info(&self, clause: NodeId) -> Result<RestrictInfo, SbroadError> {
-        let (slots, subqueries) = RestrictionBuilder { plan: self }.clause_sources(clause)?;
-        Ok(RestrictInfo {
-            clause,
-            slots,
-            subqueries,
-        })
+    #[allow(clippy::type_complexity)]
+    pub(super) fn clause_reads(
+        &self,
+        clause: NodeId,
+    ) -> Result<(SmallVec<[Slot; 2]>, SmallVec<[NodeId; 1]>), SbroadError> {
+        let (slots, subqueries, _) = RestrictionBuilder::new(self).clause_sources(clause, false)?;
+        Ok((slots, subqueries))
     }
 
     /// Debug check that the stored restrictions describe the current IR of the
@@ -280,5 +479,76 @@ impl Plan {
                 "stale restriction of {rel_id:?}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ir::node::ReferenceTarget;
+    use crate::ir::relation::{Column, ColumnRole, SpaceEngine, Table};
+    use crate::ir::types::{DerivedType, UnrestrictedType};
+    use crate::ir::value::Value;
+
+    /// A batch keeps what one clause at a time finds: an equality on a decimal
+    /// column, key or not, or on an integer by a double, reads an unstable
+    /// value (with the feature that reads the flag); a range on a decimal or
+    /// an integer by an integer does not.
+    #[test]
+    fn batch_keeps_the_metadata_of_each_clause() {
+        let mut plan = Plan::default();
+        let decimal = DerivedType::new(UnrestrictedType::Decimal);
+        let integer = DerivedType::new(UnrestrictedType::Integer);
+        let column = |name, ty| Column::new(name, ty, ColumnRole::User, false);
+        let table = Table::new_sharded(
+            0,
+            "t",
+            vec![
+                column("a", decimal),
+                column("b", decimal),
+                column("c", integer),
+            ],
+            &["a", "c"],
+            &["a"],
+            SpaceEngine::Memtx,
+        )
+        .unwrap();
+        plan.add_rel(table);
+        let scan = plan.add_scan("t".into(), None, None).unwrap();
+        let mut cmp_const = |position, op, value: Value| {
+            let ty = if position == 2 { integer } else { decimal };
+            let col = plan
+                .nodes
+                .add_ref(ReferenceTarget::Single(scan), position, ty, None, false);
+            let value = plan.add_const(value);
+            plan.nodes.add_bool(col, op, value).unwrap()
+        };
+        let clauses = [
+            cmp_const(0, Bool::Eq, Value::Integer(1)),
+            cmp_const(1, Bool::Eq, Value::Integer(1)),
+            cmp_const(0, Bool::Gt, Value::Integer(1)),
+            cmp_const(2, Bool::Eq, Value::Integer(1)),
+            cmp_const(2, Bool::Eq, Value::from(1.0)),
+            cmp_const(0, Bool::Eq, Value::Integer(1)),
+        ];
+        let one_go = plan.restrict_infos(clauses).unwrap();
+        let unstable: Vec<bool> = one_go
+            .iter()
+            .map(RestrictInfo::reads_unstable_value)
+            .collect();
+        let on = cfg!(feature = "enrich_restrictions");
+        assert_eq!(unstable, [on, on, false, false, on, on]);
+        for (clause, info) in clauses.into_iter().zip(&one_go) {
+            assert_eq!(
+                plan.restrict_infos([clause]).unwrap(),
+                std::slice::from_ref(info)
+            );
+            let (slots, subqueries) = plan.clause_reads(clause).unwrap();
+            assert_eq!(
+                (&slots[..], &subqueries[..]),
+                (info.slots(), info.subqueries())
+            );
+        }
+        assert_eq!(one_go[1].slots(), [Slot::new(scan, 1)]);
     }
 }

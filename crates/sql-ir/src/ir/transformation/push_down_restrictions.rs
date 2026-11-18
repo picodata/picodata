@@ -131,7 +131,7 @@ impl Plan {
         }
         // The tree is unchanged so far: every move's owner, placement and
         // columns name nodes as they were planned.
-        let mut grouped = Grouped::with_hasher(RepeatableState);
+        let mut moved = Vec::with_capacity(moves.len());
         let mut dropped = Dropped::new();
         // Conjunct order, not component order: the conjuncts of components
         // landing in one place keep their order there.
@@ -147,9 +147,13 @@ impl Plan {
             };
             dropped.entry(owner_placement).or_default().insert(clause);
             // A copy: the original may be shared, e.g. by the undo journal.
-            let moved = self.relocate_clause(clause, columns)?;
-            let info = self.restrict_info(moved)?;
-            grouped.entry(*placement).or_default().push(info);
+            moved.push((*placement, self.relocate_clause(clause, columns)?));
+        }
+        // The copies are all built: analyze them in one go.
+        let infos = self.restrict_infos(moved.iter().map(|&(_, clause)| clause))?;
+        let mut grouped = Grouped::with_hasher(RepeatableState);
+        for ((placement, _), info) in moved.into_iter().zip(infos) {
+            grouped.entry(placement).or_default().push(info);
         }
         let _ = self.apply_placements(grouped, dropped, state)?;
         #[cfg(debug_assertions)]
@@ -229,8 +233,8 @@ impl Plan {
     /// A subquery body keeps one owner: the motion pass covers a body once
     /// per node listing it, so two owners would run it twice over a body
     /// shared in the DAG. The component holds every conjunct of `owner` using
-    /// its bodies, so they all move together; a body some other node lists
-    /// as well pins the component.
+    /// its bodies, so they all move together, and the body moves from one
+    /// owner to the other: the count of nodes listing it stays.
     ///
     /// # Errors
     /// - Reading a node or an output column fails.
@@ -261,7 +265,9 @@ impl Plan {
             return Ok(None);
         }
         for info in members {
-            if !self.is_movable_clause(info.clause())? {
+            // A column it reads may yet become a key of a Segment Motion's
+            // output, see `RestrictInfo::reads_unstable_value`.
+            if info.reads_unstable_value() || !self.is_movable_clause(info.clause())? {
                 return Ok(None);
             }
         }

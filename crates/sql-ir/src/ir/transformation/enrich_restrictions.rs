@@ -60,7 +60,7 @@ use crate::ir::transformation::equality_facts::{
     Pin, Slot, SourceEquality,
 };
 use crate::ir::transformation::placement::{Dropped, Grouped, Placement};
-use crate::ir::transformation::restriction::RestrictInfo;
+use crate::ir::transformation::restriction::{RestrictInfo, RestrictionBuilder};
 use crate::ir::transformation::PlanningState;
 use crate::ir::types::DerivedType;
 use crate::ir::value::Value;
@@ -328,6 +328,7 @@ impl Plan {
         // Classes whose every clause is planned. Only these replace sources;
         // a class `classify` skips is not complete.
         let mut complete: AHashSet<ClassId> = AHashSet::new();
+        let casts = RestrictionBuilder::new(self);
         for (class_id, class, action) in candidates {
             match action {
                 // Its sources stay: the `false` alone would also do, but its
@@ -338,9 +339,28 @@ impl Plan {
                     continue;
                 }
                 ClassAction::Pinned(pin) => {
-                    let star =
-                        self.plan_class_star(facts, class, pin, &parents, &mut lift_index)?;
-                    planned.stars.extend(star);
+                    let Some(mut star) =
+                        self.plan_class_star(facts, class, pin, &parents, &mut lift_index)?
+                    else {
+                        complete.insert(class_id);
+                        continue;
+                    };
+                    // A column a type-changing cast computes may be taken for
+                    // the key under it, see `RestrictInfo::reads_unstable_value`:
+                    // its pin would route by the pin's hash. Its sources stay.
+                    let cols = std::mem::take(&mut star.cols);
+                    let mut dropped = false;
+                    for (placement, slot) in cols {
+                        if casts.cast_changes_type_below(RelColumn::new(slot.rel_id, slot.pos))? {
+                            dropped = true;
+                        } else {
+                            star.cols.push((placement, slot));
+                        }
+                    }
+                    planned.stars.push(star);
+                    if dropped {
+                        continue;
+                    }
                 }
                 ClassAction::Pairs => {
                     self.plan_class_pairs(
@@ -444,15 +464,14 @@ impl Plan {
     ) -> Result<(Grouped, Vec<PlacedCheck>), SbroadError> {
         let mut grouped = Grouped::with_hasher(RepeatableState);
         let mut checks: Vec<PlacedCheck> = Vec::new();
+        // In conjunct order, analyzed together once the tree stops changing.
+        let mut built: Vec<(Placement, NodeId)> = Vec::new();
         for class in stars {
             // Param checks before column pins, for a stable rendered conjunct order.
             if let Some((placement, params)) = class.params {
                 for (param, param_type) in params {
                     let check_id = self.make_param_check(param, param_type, &class.pin)?;
-                    grouped
-                        .entry(placement)
-                        .or_default()
-                        .push(RestrictInfo::implied(check_id, SmallVec::new()));
+                    built.push((placement, check_id));
                     checks.push(PlacedCheck {
                         domain_node: class.anchor,
                         placement,
@@ -466,29 +485,22 @@ impl Plan {
             }
             for &(placement, slot) in &class.cols {
                 let eq_id = self.make_pin_eq(slot.rel_id, slot.pos, &class.pin)?;
-                grouped
-                    .entry(placement)
-                    .or_default()
-                    .push(RestrictInfo::implied(eq_id, smallvec![slot]));
+                // Analyzed as a source clause: it may read an unstable key.
+                built.push((placement, eq_id));
             }
         }
         for pair in pairs {
             let eq_id = self.make_col_eq(pair.left, pair.right)?;
-            grouped
-                .entry(pair.placement)
-                .or_default()
-                .push(RestrictInfo::implied(
-                    eq_id,
-                    smallvec![pair.left, pair.right],
-                ));
+            built.push((pair.placement, eq_id));
+        }
+        let infos = self.restrict_infos(built.iter().map(|&(_, clause)| clause))?;
+        for ((placement, _), info) in built.into_iter().zip(infos) {
+            grouped.entry(placement).or_default().push(info);
         }
         for (placement, domain_node) in empty {
             let false_id = self.add_const(Value::Boolean(false));
             // `F AND false` is `false`: the placement's other clauses go.
-            grouped.insert(
-                placement,
-                vec![RestrictInfo::implied(false_id, SmallVec::new())],
-            );
+            grouped.insert(placement, vec![RestrictInfo::columnless(false_id)]);
             checks.push(PlacedCheck {
                 domain_node,
                 placement,
