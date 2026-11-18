@@ -1101,9 +1101,7 @@ impl NodeImpl {
             traft_entries = entries
                 .iter()
                 .skip_while(|entry| entry.index < next_applied)
-                .map(|entry| {
-                    traft::Entry::try_from(entry).expect("raft entries should decode correctly")
-                })
+                .map(decode_entry)
                 .collect();
         }
 
@@ -3244,7 +3242,8 @@ impl NodeImpl {
 
         // Persist stuff raft wants us to persist.
         let hard_state = ready.hs();
-        let entries_to_persist = ready.entries();
+        let entries_to_persist: Vec<traft::Entry> =
+            ready.entries().iter().map(decode_entry).collect();
 
         let have_hard_state = hard_state.is_some();
         let have_entries = !entries_to_persist.is_empty();
@@ -3263,15 +3262,29 @@ impl NodeImpl {
             // does not become "in the future" when replica loses tail of the log
             // due to a failure. That is planned behind batching and group commit
             // optimizations, but currently we only sync essential state that is not
-            // on the hot path (vote, term), because otherwise sync affects all global table inserts
-            // and makes them more than 10x slower.
+            // on the hot path, because otherwise sync affects all global table inserts
+            // and makes them more than 10x slower. The durable transaction is reserved
+            // for the state that is the most catastrophic to lose in a crash:
+            //
+            // - a term or vote change: a host crash must not make the node
+            //   answer a vote request differently;
+            // - a snapshot: snapshot acks are not strictly as necessary as
+            //   term or vote acks, because snapshots can be re-fetched from the leader
+            //   if they're lost. But still, snapshots make leader count the replica towards
+            //   future quorum, and they're not on a hot path, so sync them because its right
+            //   and wont hurt the hot path.
+            // - a topology change: every node which stores it keeps it
+            //   durable, so the quorum members cannot lose it in a crash.
+            //
+            // Everything else follows configured wal_mode.
             let hard_state_changed = match &hard_state {
                 // Only a change of the term or the vote requires a durable
                 // transaction; the same check drives `persist_hard_state`.
                 Some(hs) => self.raft_storage.term_or_vote_changed(hs)?,
                 None => false,
             };
-            let needs_sync = hard_state_changed || snapshot.is_some();
+            let needs_sync =
+                persist_needs_sync(hard_state_changed, snapshot.is_some(), &entries_to_persist);
             // Not `Ready::must_sync`: raft-rs sets that flag for any
             // ready which carries new entries - the library expects the
             // entries to be synced before they are acked, per the
@@ -3348,10 +3361,10 @@ impl NodeImpl {
                         // The same transaction persists the term, the vote
                         // or the snapshot, so the entries get the durable
                         // transaction too.
-                        self.raft_storage.persist_entries(entries_to_persist)?;
+                        self.raft_storage.persist_entries(&entries_to_persist)?;
                     } else {
                         self.raft_storage
-                            .persist_entries_replayable(entries_to_persist)?;
+                            .persist_entries_replayable(&entries_to_persist)?;
                     }
                 }
 
@@ -3422,8 +3435,7 @@ impl NodeImpl {
 
         crate::error_injection!("BLOCK_WHEN_PERSISTING_DDL_COMMIT" => {
             for entry in entries_to_persist {
-                let row = traft::Entry::try_from(entry).unwrap();
-                let op = row.into_op();
+                let op = entry.into_op();
                 if let Some(Op::DdlCommit) = op {
                     crate::error_injection!(block "BLOCK_WHEN_PERSISTING_DDL_COMMIT");
                 }
@@ -4091,11 +4103,85 @@ fn do_audit_logging_for_instance_update(
     }
 }
 
+/// Decodes the picodata part of a raft entry. It must always decode; a
+/// failure means a broken peer, and the panic carries the entry dump,
+/// so there is enough information to debug on panic (see
+/// <https://git.picodata.io/core/picodata/-/issues/2646>).
+fn decode_entry(entry: &raft::Entry) -> traft::Entry {
+    traft::Entry::try_from(entry)
+        .unwrap_or_else(|error| panic!("failed to decode a raft entry: {error}: {entry:?}"))
+}
+
+/// Whether the persist transaction of a raft [`raft::Ready`]
+/// must be durable. See the comment at the call site.
+fn persist_needs_sync(
+    hard_state_changed: bool,
+    have_snapshot: bool,
+    entries: &[traft::Entry],
+) -> bool {
+    hard_state_changed || have_snapshot || entries.iter().any(traft::Entry::is_topology_change)
+}
+
 mod tests {
     use super::*;
     use crate::instance::state::{State, StateVariant};
     use crate::instance::Instance;
     use crate::replicaset::{Replicaset, ReplicasetState};
+
+    /// A topology entry in the ready must force the durable transaction
+    /// even when the hard state is unchanged and there is no snapshot.
+    /// This is the only clause of `persist_needs_sync` which looks at
+    /// the entries; the test fails if the clause is dropped. Which
+    /// entries count as topology changes is tested in `traft::op`.
+    #[test]
+    fn topology_entry_forces_sync_in_persist_decision() {
+        // persist_needs_sync sees the decoded entries, so the test
+        // builds them directly; the raft::Entry -> traft::Entry decode
+        // itself is covered in `traft::op`.
+        let op = Op::Dml(
+            Dml::insert(
+                crate::traft::op::TOPOLOGY_SPACE_IDS[0],
+                &b"[42]".to_vec(),
+                crate::schema::ADMIN_ID,
+            )
+            .unwrap(),
+        );
+        let decoded = traft::Entry {
+            context: traft::EntryContext::Op(op),
+            ..Default::default()
+        };
+        assert!(
+            persist_needs_sync(false, false, &[decoded]),
+            "a topology entry must force the durable transaction"
+        );
+
+        // The negative: an ordinary entry leaves the decision to the
+        // hard state and the snapshot.
+        let decoded = traft::Entry::default();
+        assert!(!persist_needs_sync(false, false, &[decoded]));
+        assert!(persist_needs_sync(true, false, &[]));
+        assert!(persist_needs_sync(false, true, &[]));
+    }
+
+    /// The decode panic must carry the broken entry itself, so there is
+    /// enough information to debug on panic (see
+    /// <https://git.picodata.io/core/picodata/-/issues/2646>).
+    #[test]
+    fn undecodable_entry_panic_carries_the_entry() {
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+
+        let broken = raft::Entry {
+            term: 103,
+            index: 10,
+            context: vec![0x00, 0x00, 0x00, 0x00],
+            ..Default::default()
+        };
+        let res = catch_unwind(AssertUnwindSafe(|| decode_entry(&broken)));
+        let msg = res.unwrap_err().downcast_ref::<String>().unwrap().clone();
+        assert!(msg.contains("failed to decode a raft entry"), "{msg}");
+        assert!(msg.contains("failed to decode tuple"), "{msg}");
+        assert!(msg.contains("Entry {"), "{msg}");
+    }
 
     fn make_instance(raft_id: RaftId, state: StateVariant) -> Instance {
         Instance {

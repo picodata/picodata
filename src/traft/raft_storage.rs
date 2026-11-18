@@ -52,8 +52,8 @@ where
 }
 
 /// Runs `f` in a transaction for the raft state that may be lost on a host
-/// crash: the applied index, the commit index, the conf state and the log
-/// entries.
+/// crash: the applied index, the commit index, the conf state and the
+/// non-topology log entries.
 ///
 /// Such a transaction is **force async** like [`transaction_raft`], but is not
 /// flushed to stable storage. Raft promises none of this state to other
@@ -73,7 +73,8 @@ where
 ///   The paper prescribes the opposite - a follower puts an entry on stable
 ///   storage before it responds - and fsyncing the log entries here. The fix
 ///   is planned behind several batching related optimizations, because otherwise
-///   global table insert performance degrades by 10x+.
+///   global table insert performance degrades by 10x+. A topology change
+///   is not one of them: it persists durably, see `persist_needs_sync`.
 ///
 /// The term, the vote and snapshots are promises to other nodes, and must go
 /// through [`transaction_raft`] instead.
@@ -469,7 +470,7 @@ impl RaftSpaceAccess {
     }
 
     /// The `_raft_log` space, for modifying the entries that may be lost on a
-    /// host crash, see [`transaction_raft_replayable`].
+    /// host crash, see [`Self::persist_entries_replayable`].
     fn log_for_replayable_write(&self) -> &Space {
         Self::debug_assert_txn();
         &self.space_raft_log
@@ -692,16 +693,15 @@ impl RaftSpaceAccess {
     /// Persists a slice of entries durably.
     ///
     /// Use it for the entries which must be durable regardless of
-    /// `wal_mode`: bootstrap and join. The persist transaction of a raft [`raft::Ready`] picks
-    /// between this function and [`Self::persist_entries_replayable`],
-    /// because the log entries follow `wal_mode`.
-    ///
-    /// # Panics
-    ///
-    /// Panics if one `raft::Entry` of provided fails to be converted
-    /// into `traft::Entry`.
-    pub fn persist_entries(&self, entries: &[raft::Entry]) -> tarantool::Result<()> {
-        self.persist_entries_via(self.log_for_write()?, entries)
+    /// `wal_mode`: bootstrap, join and the topology changes - the
+    /// persist transaction of a raft [`raft::Ready`] picks it whenever
+    /// the ready carries one.
+    pub fn persist_entries(&self, entries: &[traft::Entry]) -> tarantool::Result<()> {
+        let log = self.log_for_write()?;
+        for row in entries {
+            log.replace(row)?;
+        }
+        Ok(())
     }
 
     /// Same as [`Self::persist_entries`], but for a transaction opened by
@@ -711,18 +711,10 @@ impl RaftSpaceAccess {
     /// index is written in the same replayable transaction so it is lost together
     /// with the effect and the entry is applied again on restart. For details see
     /// `transaction_raft_replayable`.
-    pub fn persist_entries_replayable(&self, entries: &[raft::Entry]) -> tarantool::Result<()> {
-        self.persist_entries_via(self.log_for_replayable_write(), entries)
-    }
-
-    fn persist_entries_via(&self, log: &Space, entries: &[raft::Entry]) -> tarantool::Result<()> {
-        let err_with_ctx = |error, entry| format!("{error}: {entry:?}");
-        for entry in entries {
-            // FIXME: this deserialize -> serialize step is redundant
-            let row = traft::Entry::try_from(entry)
-                .map_err(|error| err_with_ctx(error, entry))
-                .unwrap();
-            log.replace(&row)?;
+    pub fn persist_entries_replayable(&self, entries: &[traft::Entry]) -> tarantool::Result<()> {
+        let log = self.log_for_replayable_write();
+        for row in entries {
+            log.replace(row)?;
         }
         Ok(())
     }
@@ -1111,10 +1103,10 @@ macro_rules! assert_err_starts_with {
 mod tests {
     use super::*;
 
-    fn dummy_entry(index: RaftIndex, term: RaftTerm) -> raft::Entry {
-        raft::Entry {
-            term,
+    fn dummy_entry(index: RaftIndex, term: RaftTerm) -> traft::Entry {
+        traft::Entry {
             index,
+            term,
             ..Default::default()
         }
     }
@@ -1301,6 +1293,11 @@ mod tests {
         //
         // [@github]: https://github.com/tikv/raft-rs/blob/v0.6.0/src/raft_log.rs#L388
         //
+        let expected: Vec<_> = test_entries
+            .iter()
+            .cloned()
+            .map(raft::Entry::from)
+            .collect();
         assert_eq!(
             S::entries(
                 &storage,
@@ -1309,27 +1306,22 @@ mod tests {
                 u64::MAX,
                 GetEntriesContext::empty(false)
             ),
-            Ok(test_entries)
+            Ok(expected)
         );
 
         // TEMP: assert that we have enough information to debug on panic.
         // NOTE: see <https://git.picodata.io/core/picodata/-/issues/2646#note_198362>.
-        let _ = std::panic::take_hook();
-        let panicking_raft_entry = std::panic::catch_unwind(|| {
-            transaction_raft(|| {
-                storage.persist_entries(&[raft::Entry {
-                    term: 103,
-                    index: 10,
-                    context: vec![0x00, 0x00, 0x00, 0x00],
-                    ..Default::default()
-                }])
-            })
-        });
-        let error = panicking_raft_entry.unwrap_err();
-        let msg = error.downcast_ref::<String>().unwrap();
-        assert!(msg.contains("failed to decode tuple"));
-        assert!(msg.contains("data did not match any variant of untagged enum EntryContext"));
-        assert!(msg.contains("Entry {"));
+        let broken_entry = raft::Entry {
+            term: 103,
+            index: 10,
+            context: vec![0x00, 0x00, 0x00, 0x00],
+            ..Default::default()
+        };
+        let error = traft::Entry::try_from(&broken_entry)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("failed to decode tuple"));
+        assert!(error.contains("data did not match any variant of untagged enum EntryContext"));
     }
 
     #[::tarantool::test]

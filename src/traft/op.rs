@@ -6,7 +6,7 @@ use crate::schema::{
     ROLE_REPLICATION_ID, SUPER_ID,
 };
 use crate::sql::storage::FullDeleteInfo;
-use crate::storage::{self, Catalog};
+use crate::storage::{self, Catalog, SystemTable};
 use crate::storage::{space_by_name, RoutineId};
 use crate::traft::error::Error as TRaftError;
 use crate::traft::error::ErrorInfo;
@@ -604,6 +604,47 @@ pub enum Dml {
         #[serde(default)]
         cas: Option<DmlCas>,
     },
+}
+
+/// The spaces whose contents are the cluster topology: the instance
+/// catalog, the replicaset catalog, the tier catalog and the peer
+/// addresses. A DML into one of them is considered a topology change.
+/// Which we want to durably sync to disk before replying. Other global
+/// tables follow the configured `wal_mode`. Certain operations like
+/// update instance for online/offline status change are not critical
+/// to lose, but they're rare enough for us to keep the code simpler
+/// and sync them too.
+pub const TOPOLOGY_SPACE_IDS: [SpaceId; 4] = [
+    crate::storage::Instances::TABLE_ID,
+    crate::storage::Replicasets::TABLE_ID,
+    crate::storage::Tiers::TABLE_ID,
+    crate::storage::PeerAddresses::TABLE_ID,
+];
+
+/// Whether the table is a topology space, see [`TOPOLOGY_SPACE_IDS`].
+pub fn is_topology_space_id(table: SpaceId) -> bool {
+    TOPOLOGY_SPACE_IDS.contains(&table)
+}
+
+impl Dml {
+    /// Whether this operation writes into a topology space.
+    pub fn is_topology(&self) -> bool {
+        is_topology_space_id(self.table_id())
+    }
+}
+
+impl Op {
+    /// Whether this operation carries a topology change.
+    pub fn is_topology(&self) -> bool {
+        match self {
+            Op::Nop => false,
+            Op::Dml(dml) => dml.is_topology(),
+            Op::BatchDml { ops } => ops.iter().any(Dml::is_topology),
+            Op::DdlPrepare { .. } | Op::DdlCommit | Op::DdlAbort { .. } => false,
+            Op::Acl(_) => false,
+            Op::Plugin(_) => false,
+        }
+    }
 }
 
 // rmp-serde normally encodes structs/enums in the compact array form. Adding a
@@ -1727,5 +1768,124 @@ mod display_tests {
 
         let op = Op::Dml(Dml::insert(12345_u32, &tuple, crate::schema::ADMIN_ID).unwrap());
         assert_eq!(op.to_string(), r#"Insert(12345, [{"1.5":0}])"#);
+    }
+}
+
+#[cfg(test)]
+mod topology_sync_tests {
+    use super::{is_topology_space_id, Ddl, Dml, Op, TOPOLOGY_SPACE_IDS};
+    use crate::catalog::pico_bucket::PicoBucket;
+    use crate::schema::ADMIN_ID;
+    use crate::storage::{SystemTable, Users};
+    use ::raft::prelude as raft;
+    use tarantool::space::SpaceId;
+
+    fn dml(table: SpaceId) -> Op {
+        Op::Dml(Dml::insert(table, &b"[42]".to_vec(), ADMIN_ID).unwrap())
+    }
+
+    fn normal_entry(op: &Op) -> raft::Entry {
+        let mut e = raft::Entry::new();
+        e.set_entry_type(raft::EntryType::EntryNormal);
+        e.context = rmp_serde::to_vec(&crate::traft::EntryContext::Op(op.clone())).unwrap();
+        e
+    }
+
+    /// Recognition the way the persist path sees it: the entry decoded
+    /// into its picodata form, then classified.
+    fn entry_is_topology(e: &raft::Entry) -> bool {
+        crate::traft::Entry::try_from(e)
+            .unwrap()
+            .is_topology_change()
+    }
+
+    /// A catalog DML into a topology space is recognized, on the op
+    /// level and on the entry level (the form the persist path sees on
+    /// every node which stores the entry).
+    #[test]
+    fn dml_into_topology_space_is_topology() {
+        for &table in TOPOLOGY_SPACE_IDS.iter() {
+            assert!(is_topology_space_id(table));
+            assert!(dml(table).is_topology());
+            assert!(
+                entry_is_topology(&normal_entry(&dml(table))),
+                "an entry writing table {table} must persist durably"
+            );
+        }
+    }
+
+    /// Other catalog tables and sharded tables keep the `wal_mode`
+    /// behavior.
+    #[test]
+    fn other_writes_follow_wal_mode() {
+        for table in [Users::TABLE_ID, PicoBucket::TABLE_ID] {
+            assert!(!is_topology_space_id(table));
+            assert!(!dml(table).is_topology());
+            assert!(!entry_is_topology(&normal_entry(&dml(table))));
+        }
+    }
+
+    /// Every DML kind is classified by its target table, not by the
+    /// operation kind.
+    #[test]
+    fn every_dml_kind_is_classified_by_its_table() {
+        let topology_table = TOPOLOGY_SPACE_IDS[0];
+        let non_topology_table = crate::storage::Properties::TABLE_ID;
+        let key = b"[42]".to_vec();
+
+        let mut ops = vec![Dml::insert(topology_table, &key, ADMIN_ID).unwrap()];
+        ops.push(Dml::replace(topology_table, &key, ADMIN_ID).unwrap());
+        ops.push(Dml::update(topology_table, &key, vec![], ADMIN_ID).unwrap());
+        ops.push(Dml::delete(topology_table, &key, ADMIN_ID, None).unwrap());
+        for op in &ops {
+            assert!(op.is_topology(), "{op:?} must be a topology change");
+        }
+
+        let mut ops = vec![Dml::insert(non_topology_table, &key, ADMIN_ID).unwrap()];
+        ops.push(Dml::replace(non_topology_table, &key, ADMIN_ID).unwrap());
+        ops.push(Dml::update(non_topology_table, &key, vec![], ADMIN_ID).unwrap());
+        ops.push(Dml::delete(non_topology_table, &key, ADMIN_ID, None).unwrap());
+        for op in &ops {
+            assert!(!op.is_topology(), "{op:?} must follow wal_mode");
+        }
+    }
+
+    /// A raft membership entry is recognized by its type.
+    #[test]
+    fn conf_change_entry_is_topology() {
+        for ty in [
+            raft::EntryType::EntryConfChange,
+            raft::EntryType::EntryConfChangeV2,
+        ] {
+            let mut e = raft::Entry::new();
+            e.set_entry_type(ty);
+            assert!(entry_is_topology(&e));
+        }
+    }
+
+    /// One topology member makes the whole batch durable: the batch
+    /// lands in one persist transaction.
+    #[test]
+    fn batch_dml_is_topology_if_any_member_is() {
+        let ops = vec![
+            Dml::insert(PicoBucket::TABLE_ID, &b"[42]".to_vec(), ADMIN_ID).unwrap(),
+            Dml::insert(TOPOLOGY_SPACE_IDS[0], &b"[42]".to_vec(), ADMIN_ID).unwrap(),
+        ];
+        assert!(Op::BatchDml { ops }.is_topology());
+    }
+
+    /// The DDL operations stay outside the set, see the `is_topology`
+    /// documentation. (ACL and plugin changes are excluded the same
+    /// way.)
+    #[test]
+    fn non_topology_ops_stay_out() {
+        assert!(!Op::Nop.is_topology());
+        assert!(!Op::DdlCommit.is_topology());
+        assert!(!Op::DdlPrepare {
+            schema_version: 1,
+            ddl: Ddl::Backup { timestamp: 0 },
+            governor_op_id: None,
+        }
+        .is_topology());
     }
 }
