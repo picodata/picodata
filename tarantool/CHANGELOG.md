@@ -40,6 +40,11 @@
 
 # [?.?.?] Unreleased
 
+### Added
+
+- `transaction::id` function to get the id of the current transaction,
+  represented as `transaction::TxnId`.
+
 ### Fixed
 
 - `network::client::tcp::TcpStream::{connect_async, connect_timeout_async}`
@@ -53,6 +58,17 @@
   descriptor of the dropped future: the fiber missed wakeups until the
   descriptor became ready, and a debug build of tarantool aborted if the
   descriptor was closed.
+
+### Added (picodata)
+
+- `space::Space::on_replace` adds a Rust `on_replace` trigger to a space.
+  The returned `trigger::TriggerGuard` removes the trigger when it is dropped.
+- `transaction::on_commit` and `transaction::on_rollback` add a transaction
+  trigger that runs at most one time when the current transaction ends.
+  `transaction::TxnEvent::stmts` gives the statements of the transaction.
+- `transaction::active_id` gives the id of the current transaction, or an
+  error if there is no transaction, or if it is aborted, is committing or has
+  ended.
 
 # [12.0.0] Dec 14 2026
 
