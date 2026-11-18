@@ -232,3 +232,25 @@ pub fn set_sync_wal() -> Result<(), TarantoolError> {
 pub fn is_sync_wal() -> bool {
     unsafe { ffi::box_txn_flags() & TXN_SYNC_WAL != 0 }
 }
+
+/// The id of a transaction.
+///
+/// It is the same for all statements of one transaction, also for the
+/// statements that a trigger runs. No other transaction of this process gets
+/// the same id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct TxnId(std::num::NonZero<i64>);
+
+/// The id of the current transaction, or `None` if there is no transaction.
+///
+/// In an `on_commit` or `on_rollback` trigger, this is the id of the
+/// transaction that ended.
+#[inline(always)]
+pub fn id() -> Option<TxnId> {
+    match unsafe { ffi::box_txn_id() } {
+        -1 => None,
+        id => Some(TxnId(
+            std::num::NonZero::new(id).expect("Tarantool gives ids from 1"),
+        )),
+    }
+}

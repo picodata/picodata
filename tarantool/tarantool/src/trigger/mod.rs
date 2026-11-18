@@ -25,3 +25,9 @@ pub fn on_shutdown<F: FnOnce() + 'static>(cb: F) -> Result<(), TarantoolError> {
         0
     }
 }
+
+#[cfg(feature = "picodata")]
+pub(crate) mod space;
+
+#[cfg(feature = "picodata")]
+pub use space::{OnReplaceTriggerReturn, ReplaceEvent, TriggerGuard};

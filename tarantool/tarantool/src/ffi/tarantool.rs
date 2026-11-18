@@ -11,6 +11,8 @@ pub use ::va_list::VaList;
 
 use bitflags::bitflags;
 use std::os::raw::{c_char, c_int, c_uint, c_void};
+#[cfg(feature = "picodata")]
+use std::ptr::NonNull;
 
 // Clock.
 extern "C" {
@@ -820,11 +822,74 @@ extern "C" {
     pub fn box_txn_rollback() -> c_int;
     pub fn box_txn_alloc(size: usize) -> *mut c_void;
     pub fn box_txn_set_flags(flags: u32) -> c_int;
+    pub(crate) fn box_txn_id() -> i64;
 
     /// The current transaction's flags, or 0 if there is no current
     /// transaction.
     #[cfg(feature = "picodata")]
     pub fn box_txn_flags() -> u32;
+    /// `None` with the diag set if there is no transaction, or if it is
+    /// aborted, committing or ended.
+    #[cfg(feature = "picodata")]
+    pub(crate) fn box_check_txn() -> Option<NonNull<Txn>>;
+}
+
+/// An opaque trigger. Corresponds to `box_trigger_t` on the C side.
+#[cfg(feature = "picodata")]
+#[repr(C)]
+pub(crate) struct BoxTrigger {
+    _unused: [u8; 0],
+}
+
+/// Corresponds to `struct txn` on the C side.
+#[cfg(feature = "picodata")]
+#[repr(C)]
+pub(crate) struct Txn {
+    _unused: [u8; 0],
+}
+
+/// Corresponds to `struct txn_stmt` on the C side.
+#[cfg(feature = "picodata")]
+#[repr(C)]
+pub(crate) struct TxnStmt {
+    _unused: [u8; 0],
+}
+
+/// Corresponds to `struct rlist` on the C side.
+#[cfg(feature = "picodata")]
+#[repr(C)]
+pub(crate) struct Rlist {
+    _unused: [u8; 0],
+}
+
+#[cfg(feature = "picodata")]
+pub(crate) type BoxTriggerRunFn =
+    unsafe extern "C-unwind" fn(data: NonNull<c_void>, event: *mut c_void) -> c_int;
+#[cfg(feature = "picodata")]
+pub(crate) type BoxTriggerDestroyFn = unsafe extern "C-unwind" fn(data: NonNull<c_void>);
+
+// Trigger.
+#[cfg(feature = "picodata")]
+extern "C" {
+    pub(crate) fn box_trigger_new(
+        run: BoxTriggerRunFn,
+        destroy: Option<BoxTriggerDestroyFn>,
+        data: NonNull<c_void>,
+    ) -> NonNull<BoxTrigger>;
+    /// Unlinks the trigger, calls `destroy` and frees the trigger. Do not
+    /// call it after `destroy` ran: the trigger is then already freed.
+    pub(crate) fn box_trigger_delete(trigger: NonNull<BoxTrigger>);
+    pub(crate) fn box_trigger_add(list: NonNull<Rlist>, trigger: NonNull<BoxTrigger>);
+    pub(crate) fn box_space_on_replace(space: NonNull<space>) -> NonNull<Rlist>;
+}
+
+// Transaction statement.
+#[cfg(feature = "picodata")]
+extern "C" {
+    pub(crate) fn box_txn_current_stmt(txn: NonNull<Txn>) -> Option<NonNull<TxnStmt>>;
+    pub(crate) fn box_txn_stmt_old_tuple(stmt: NonNull<TxnStmt>) -> *mut BoxTuple;
+    pub(crate) fn box_txn_stmt_new_tuple(stmt: NonNull<TxnStmt>) -> *mut BoxTuple;
+    pub(crate) fn box_txn_stmt_space_id(stmt: NonNull<TxnStmt>) -> u32;
 }
 
 // Indexes, spaces and tuples.

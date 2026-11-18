@@ -38,6 +38,7 @@ mod sql;
 mod test_attr;
 mod tlua;
 mod transaction;
+mod trigger;
 mod tuple;
 mod tuple_picodata;
 mod uuid;

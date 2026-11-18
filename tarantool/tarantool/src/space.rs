@@ -830,6 +830,35 @@ impl Space {
         self.id
     }
 
+    /// Adds an `on_replace` trigger to the space. The trigger is active
+    /// until the guard or the space is dropped.
+    ///
+    /// The callback runs after each statement that changes the space and
+    /// for changes that are received via replication. More recently installed triggers run first.
+    /// If a trigger is added inside another on_replace trigger's callback, it won't be run for the current statement.
+    ///
+    /// The callback:
+    /// - must not yield: a yield can cause a process-wide abort;
+    /// - must not run DDL;
+    /// - can do DML on other spaces, to a nesting depth of 3. The DML it does is
+    ///   added to the same transaction and fires the triggers of spaces it operates on.
+    ///   If nesting depth exceeds 3, or DML on a space of another engine is attempted, an error is returned;
+    /// - can add and remove triggers.
+    ///
+    /// The callback can run again before it returns (for example, if it does
+    /// DML on the space it watches), thus it is `Fn`.
+    ///
+    /// A drop of the space removes the trigger. A new space with the same
+    /// name does not get the triggers of the old space with that name.
+    #[cfg(feature = "picodata")]
+    pub fn on_replace<F, R>(&self, f: F) -> Result<crate::trigger::TriggerGuard, Error>
+    where
+        F: Fn(&crate::trigger::ReplaceEvent) -> R + 'static,
+        R: crate::trigger::OnReplaceTriggerReturn,
+    {
+        crate::trigger::space::add_on_replace(self.id, f)
+    }
+
     /// Create new index.
     ///
     /// - `name` - name of index to create, which should conform to the rules for object names.
