@@ -27,7 +27,7 @@ pub(super) fn prepare(
     instance: &Instance,
     tiers: &HashMap<&str, Tier>,
     admin_auth: Option<AuthDef>,
-) -> Result<Vec<raft::Entry>, Error> {
+) -> Result<Vec<traft::Entry>, Error> {
     let mut init_entries = Vec::new();
     let mut ops = vec![];
     let mut schema_version = INITIAL_SCHEMA_VERSION;
@@ -102,16 +102,13 @@ pub(super) fn prepare(
         .expect("serialization cannot fail"),
     );
     let context = traft::EntryContext::Op(op::Op::BatchDml { ops });
-    init_entries.push(
-        traft::Entry {
-            entry_type: raft::EntryType::EntryNormal,
-            index: (init_entries.len() + 1) as _,
-            term: traft::INIT_RAFT_TERM,
-            data: vec![],
-            context,
-        }
-        .into(),
-    );
+    init_entries.push(traft::Entry {
+        entry_type: raft::EntryType::EntryNormal,
+        index: (init_entries.len() + 1) as _,
+        term: traft::INIT_RAFT_TERM,
+        data: vec![],
+        context,
+    });
 
     //
     // Populate "_pico_tier" with initial tiers
@@ -124,16 +121,13 @@ pub(super) fn prepare(
         );
     }
     let context = traft::EntryContext::Op(op::Op::BatchDml { ops });
-    init_entries.push(
-        traft::Entry {
-            entry_type: raft::EntryType::EntryNormal,
-            index: (init_entries.len() + 1) as _,
-            term: traft::INIT_RAFT_TERM,
-            data: vec![],
-            context,
-        }
-        .into(),
-    );
+    init_entries.push(traft::Entry {
+        entry_type: raft::EntryType::EntryNormal,
+        index: (init_entries.len() + 1) as _,
+        term: traft::INIT_RAFT_TERM,
+        data: vec![],
+        context,
+    });
 
     #[allow(unused_mut)]
     let mut version = SmolStr::new_static(PICODATA_VERSION);
@@ -184,16 +178,13 @@ pub(super) fn prepare(
     ops.extend(db_config_entries);
 
     let context = traft::EntryContext::Op(op::Op::BatchDml { ops });
-    init_entries.push(
-        traft::Entry {
-            entry_type: raft::EntryType::EntryNormal,
-            index: (init_entries.len() + 1) as _,
-            term: traft::INIT_RAFT_TERM,
-            data: vec![],
-            context,
-        }
-        .into(),
-    );
+    init_entries.push(traft::Entry {
+        entry_type: raft::EntryType::EntryNormal,
+        index: (init_entries.len() + 1) as _,
+        term: traft::INIT_RAFT_TERM,
+        data: vec![],
+        context,
+    });
 
     //
     // Unchangeable configs with cluster scope
@@ -207,16 +198,13 @@ pub(super) fn prepare(
             );
         }
         let context = traft::EntryContext::Op(op::Op::BatchDml { ops });
-        init_entries.push(
-            traft::Entry {
-                entry_type: raft::EntryType::EntryNormal,
-                index: (init_entries.len() + 1) as _,
-                term: traft::INIT_RAFT_TERM,
-                data: vec![],
-                context,
-            }
-            .into(),
-        );
+        init_entries.push(traft::Entry {
+            entry_type: raft::EntryType::EntryNormal,
+            index: (init_entries.len() + 1) as _,
+            term: traft::INIT_RAFT_TERM,
+            data: vec![],
+            context,
+        });
     }
 
     // Populate "_pico_user" and "_pico_priv" to match tarantool ones
@@ -256,16 +244,13 @@ pub(super) fn prepare(
         }
     }
     let context = traft::EntryContext::Op(op::Op::BatchDml { ops });
-    init_entries.push(
-        traft::Entry {
-            entry_type: raft::EntryType::EntryNormal,
-            index: (init_entries.len() + 1) as _,
-            term: traft::INIT_RAFT_TERM,
-            data: vec![],
-            context,
-        }
-        .into(),
-    );
+    init_entries.push(traft::Entry {
+        entry_type: raft::EntryType::EntryNormal,
+        index: (init_entries.len() + 1) as _,
+        term: traft::INIT_RAFT_TERM,
+        data: vec![],
+        context,
+    });
 
     //
     // Set up password for admin (see config::get_admin_auth_def_from_env for details)
@@ -280,16 +265,13 @@ pub(super) fn prepare(
         });
 
         let context = traft::EntryContext::Op(op_elem);
-        init_entries.push(
-            traft::Entry {
-                entry_type: raft::EntryType::EntryNormal,
-                index: (init_entries.len() + 1) as _,
-                term: traft::INIT_RAFT_TERM,
-                data: vec![],
-                context,
-            }
-            .into(),
-        );
+        init_entries.push(traft::Entry {
+            entry_type: raft::EntryType::EntryNormal,
+            index: (init_entries.len() + 1) as _,
+            term: traft::INIT_RAFT_TERM,
+            data: vec![],
+            context,
+        });
         tlog!(Info, "Password for user=admin has been set successfully");
     }
 
@@ -305,16 +287,13 @@ pub(super) fn prepare(
     });
 
     let context = traft::EntryContext::Op(op_elem);
-    init_entries.push(
-        traft::Entry {
-            entry_type: raft::EntryType::EntryNormal,
-            index: (init_entries.len() + 1) as _,
-            term: traft::INIT_RAFT_TERM,
-            data: vec![],
-            context,
-        }
-        .into(),
-    );
+    init_entries.push(traft::Entry {
+        entry_type: raft::EntryType::EntryNormal,
+        index: (init_entries.len() + 1) as _,
+        term: traft::INIT_RAFT_TERM,
+        data: vec![],
+        context,
+    });
 
     //
     // Populate "_pico_table" & "_pico_index" with definitions of builtins
@@ -337,16 +316,13 @@ pub(super) fn prepare(
         }
     }
     let context = traft::EntryContext::Op(op::Op::BatchDml { ops });
-    init_entries.push(
-        traft::Entry {
-            entry_type: raft::EntryType::EntryNormal,
-            index: (init_entries.len() + 1) as _,
-            term: traft::INIT_RAFT_TERM,
-            data: vec![],
-            context,
-        }
-        .into(),
-    );
+    init_entries.push(traft::Entry {
+        entry_type: raft::EntryType::EntryNormal,
+        index: (init_entries.len() + 1) as _,
+        term: traft::INIT_RAFT_TERM,
+        data: vec![],
+        context,
+    });
 
     // Grant bootstrap privileges for role PUBLIC
     let privileges = [
@@ -373,16 +349,13 @@ pub(super) fn prepare(
 
         let acl_query = op::Acl::GrantPrivilege { priv_def };
         let context = traft::EntryContext::Op(op::Op::Acl(acl_query));
-        init_entries.push(
-            traft::Entry {
-                entry_type: raft::EntryType::EntryNormal,
-                index: (init_entries.len() + 1) as _,
-                term: traft::INIT_RAFT_TERM,
-                data: vec![],
-                context,
-            }
-            .into(),
-        );
+        init_entries.push(traft::Entry {
+            entry_type: raft::EntryType::EntryNormal,
+            index: (init_entries.len() + 1) as _,
+            term: traft::INIT_RAFT_TERM,
+            data: vec![],
+            context,
+        });
     }
 
     //
@@ -394,15 +367,14 @@ pub(super) fn prepare(
             node_id: instance.raft_id,
             ..Default::default()
         };
-        let e = traft::Entry {
+
+        traft::Entry {
             entry_type: raft::EntryType::EntryConfChange,
             index: (init_entries.len() + 1) as _,
             term: traft::INIT_RAFT_TERM,
             data: conf_change.write_to_bytes().unwrap(),
             context: traft::EntryContext::None,
-        };
-
-        e.into()
+        }
     });
 
     Ok(init_entries)

@@ -274,7 +274,7 @@ impl serde::Serialize for PeerAddress {
 /// See correspondig definition in `raft-rs`:
 /// - <https://github.com/tikv/raft-rs/blob/v0.6.0/proto/proto/eraftpb.proto#L23>
 ///
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Entry {
     /// See correspondig definition in `raft-rs`:
     /// - <https://github.com/tikv/raft-rs/blob/v0.6.0/proto/proto/eraftpb.proto#L7>
@@ -363,10 +363,11 @@ mod entry_type_as_i32 {
 }
 
 /// Raft entry payload specific to the Picodata.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(untagged)]
 pub enum EntryContext {
     Op(Op),
+    #[default]
     None,
 }
 impl Encode for EntryContext {}
@@ -378,6 +379,22 @@ impl Entry {
         match self.context {
             EntryContext::Op(op) => Some(op),
             EntryContext::None => None,
+        }
+    }
+
+    /// Whether the entry carries a topology change: a raft membership
+    /// change, or a DML into a topology space. Such an entry persists
+    /// durably, see `persist_needs_sync`.
+    ///
+    /// A membership change is recognized by its entry type, the normal
+    /// entries are classified by their Op type.
+    pub fn is_topology_change(&self) -> bool {
+        if self.entry_type != raft::EntryType::EntryNormal {
+            return true;
+        }
+        match &self.context {
+            EntryContext::Op(op) => op.is_topology(),
+            EntryContext::None => false,
         }
     }
 
