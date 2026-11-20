@@ -3,7 +3,10 @@ use build_rs_helpers::{
     cmake::{self, CmakeVariables},
     pkg_config, rustc, rustflags, CommandExt,
 };
-use std::{path::PathBuf, process::Command};
+use std::{
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 pub struct TarantoolBuildRootOptions {
     /// In static build mode we build not only Tarantool, but also many
@@ -174,7 +177,12 @@ impl TarantoolBuildRoot {
 
             let mut common_args = vec![
                 format!("-DCMAKE_BUILD_TYPE={}", self.options.build_profile()),
-                "-DBUILD_TESTING=TRUE".to_string(),
+                // The stat analysis tree has no tests,
+                // see tools/prepare_source_tree_for_stat_analysis.py.
+                format!(
+                    "-DBUILD_TESTING={}",
+                    cmake::print_bool(Path::new("tarantool-sys/test").is_dir()),
+                ),
                 "-DBUILD_DOC=FALSE".to_string(),
             ];
 

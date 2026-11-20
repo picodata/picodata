@@ -1,8 +1,8 @@
 diff --git a/src/box/sql/build.c b/src/box/sql/build.c
-index 38c7e08cb..c462f0a7e 100644
+index 1b952ab..962203f 100644
 --- a/src/box/sql/build.c
 +++ b/src/box/sql/build.c
-@@ -744,7 +744,8 @@ sql_create_check_contraint(struct Parse *parser, bool is_field_ck)
+@@ -745,7 +745,8 @@ sql_create_check_contraint(struct Parse *parser, bool is_field_ck)
  	rlist_create(&ck_parse->link);
  
  	if (is_field_ck) {
@@ -12,7 +12,7 @@ index 38c7e08cb..c462f0a7e 100644
  		ck_def->is_field_ck = true;
  		ck_def->fieldno = space->def->field_count - 1;
  	} else {
-@@ -842,7 +843,8 @@ vdbe_emit_open_cursor(struct Parse *parse_context, int cursor, int index_id,
+@@ -843,7 +844,8 @@ vdbe_emit_open_cursor(struct Parse *parse_context, int cursor, int index_id,
  {
  	assert(space != NULL);
  	struct index *idx = index_find(space, index_id);
@@ -31,7 +31,7 @@ index 38c7e08cb..c462f0a7e 100644
  	/* 2. Sequence id  */
  	sqlVdbeAddOp2(v, OP_SCopy, reg_seq_id, first_col + 2);
  
-@@ -1256,7 +1258,13 @@ vdbe_emit_create_constraints(struct Parse *parse, int reg_space_id)
+@@ -1255,7 +1257,13 @@ vdbe_emit_create_constraints(struct Parse *parse, int reg_space_id)
  	 */
  	if (is_alter) {
  		space = parse->create_column_def.space;
@@ -46,13 +46,13 @@ index 38c7e08cb..c462f0a7e 100644
  	}
  	assert(space != NULL);
  	for (; i < space->index_count; ++i) {
-@@ -2043,7 +2051,8 @@ sql_create_foreign_key(struct Parse *parse_context)
+@@ -2051,7 +2059,8 @@ sql_create_foreign_key(struct Parse *parse_context)
  					 constraint_name) != 0)
  				goto exit_create_fk;
  		/* In case of ALTER parent table must exist. */
 -		} else if (columnno_by_name(parse_context, child_space,
 +		} else if (child_cols && columnno_by_name(parse_context,
 +					    child_space,
- 					    child_cols->a[i].zName,
+ 					    child_cols->a[i].zEName,
  					    &fk_def->links[i].child_field,
  					    constraint_name) != 0) {

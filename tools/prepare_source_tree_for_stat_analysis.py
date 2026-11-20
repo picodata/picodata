@@ -273,7 +273,12 @@ DEAD_LIST = [
     "tarantool/docker/vanilla.Dockerfile",
     "tarantool/examples/",
     "tarantool/README.md",
-    "tarantool/tests/",
+    # tarantool/tests/ssl_certs/ stays: src/tarantool/test_util.rs embeds it.
+    "tarantool/tests/Cargo.toml",
+    "tarantool/tests/README.md",
+    "tarantool/tests/run.rs",
+    "tarantool/tests/run_tests.lua",
+    "tarantool/tests/src/",
     "tarantool/tlua/README.md",
     "test/conftest.py",
     "test/framework/",

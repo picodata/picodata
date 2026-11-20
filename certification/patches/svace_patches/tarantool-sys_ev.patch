@@ -1,5 +1,5 @@
 diff --git a/third_party/libev/ev.c b/third_party/libev/ev.c
-index 04119bf98..b2eb50982 100644
+index 47c2a49..3f88ae0 100644
 --- a/third_party/libev/ev.c
 +++ b/third_party/libev/ev.c
 @@ -2251,7 +2251,7 @@ ev_sleep (ev_tstamp delay) EV_NOEXCEPT
@@ -11,29 +11,7 @@ index 04119bf98..b2eb50982 100644
  
  /* find a suitable new size for the given array, */
  /* hopefully by rounding to a nice-to-malloc size */
-@@ -2265,10 +2265,10 @@ array_nextsize (int elem, int cur, int cnt)
-   while (cnt > ncur);
- 
-   /* if size is large, round to MALLOC_ROUND - 4 * longs to accommodate malloc overhead */
--  if (elem * ncur > MALLOC_ROUND - sizeof (void *) * 4)
-+  if ((unsigned long)elem * (unsigned long)ncur > MALLOC_ROUND - sizeof (void *) * 4)
-     {
-       ncur *= elem;
--      ncur = (ncur + elem + (MALLOC_ROUND - 1) + sizeof (void *) * 4) & ~(MALLOC_ROUND - 1);
-+      ncur = (((unsigned long)ncur + (unsigned long)elem + ((unsigned long)(MALLOC_ROUND - 1))) + sizeof (void *) * 4) & ~(MALLOC_ROUND - 1);
-       ncur = ncur - sizeof (void *) * 4;
-       ncur /= elem;
-     }
-@@ -2281,7 +2281,7 @@ static void *
- array_realloc (int elem, void *base, int *cur, int cnt)
- {
-   *cur = array_nextsize (elem, *cur, cnt);
--  return ev_realloc (base, elem * *cur);
-+  return ev_realloc (base, (long)elem * ((long)(*cur)));
- }
- 
- #define array_needsize_noinit(base,offset,count)
-@@ -2852,7 +2852,13 @@ pipecb (EV_P_ ev_io *iow, int revents)
+@@ -2861,7 +2861,13 @@ pipecb (EV_P_ ev_io *iow, int revents)
        if (evpipe [0] < 0)
          {
            uint64_t counter;
@@ -48,7 +26,7 @@ index 04119bf98..b2eb50982 100644
          }
        else
  #endif
-@@ -2866,7 +2872,13 @@ pipecb (EV_P_ ev_io *iow, int revents)
+@@ -2875,7 +2881,13 @@ pipecb (EV_P_ ev_io *iow, int revents)
            buf.len = sizeof (dummy);
            WSARecv (EV_FD_TO_WIN32_HANDLE (evpipe [0]), &buf, 1, &recvd, &flags, 0, 0);
  #else
@@ -63,7 +41,7 @@ index 04119bf98..b2eb50982 100644
  #endif
          }
      }
-@@ -3299,10 +3311,12 @@ loop_init (EV_P_ unsigned int flags) EV_NOEXCEPT
+@@ -3308,10 +3320,12 @@ loop_init (EV_P_ unsigned int flags) EV_NOEXCEPT
          curpid = getpid ();
  #endif
  
