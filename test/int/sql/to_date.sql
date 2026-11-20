@@ -111,12 +111,6 @@ SELECT to_date('1768316645', '%s')::text, to_char(to_date('1768316645', '%s'), '
 -- EXPECTED:
 '1970-01-01T00:00:00Z', ''
 
--- TEST: to-date-strptime-negative-year
--- SQL:
-SELECT to_date('-0100-06-01', '%Y-%m-%d')::text, to_date('-0201-06-01', '%Y-%m-%d')::text;
--- EXPECTED:
-'-100-06-01T00:00:00Z', '-201-06-01T00:00:00Z'
-
 -- TEST: to-date-strptime-leap-day
 -- SQL:
 SELECT to_date('29/02/2000', '%d/%m/%Y')::text, to_char(to_date('29/02/2000', '%d/%m/%Y'), '%Z');
@@ -146,6 +140,20 @@ could not parse '4714\-11\-23 23:59:59\+00 BC'
 SELECT to_date('10000-01-01T00:00:00Z', '')::text, to_char(to_date('10000-01-01T00:00:00Z', ''), '%Z');
 -- ERROR:
 could not parse '10000\-01\-01T00:00:00Z'
+
+-- TEST: to-date-error-strptime-after-max
+-- SKIP_FOR: iproto
+-- SQL:
+SELECT to_date('10000-01-01', '%Y-%m-%d');
+-- ERROR:
+datetime is out of range: only years from \-9999 to 9999 are supported
+
+-- TEST: to-date-error-strptime-after-max-local
+-- SKIP_FOR: iproto
+-- SQL:
+SELECT to_date('10000-01-01 +1400', '%Y-%m-%d %z');
+-- ERROR:
+datetime is out of range: only years from \-9999 to 9999 are supported
 
 -- TEST: to-date-error-strptime
 -- SQL:

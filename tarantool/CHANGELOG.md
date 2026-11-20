@@ -95,6 +95,24 @@
   without a route, replaced the timeout with its own error. A zero timeout now
   always returns `Error::Timeout`; before, a connection to a local listener
   could succeed.
+- Decoding a `datetime::Datetime` from msgpack, serde or Lua, and
+  `Datetime::from_ffi_dt`, no longer panic on a datetime whose local time is
+  after the year 9999 or before -9999, e.g. `10000-01-01T00:00:00+14:00`
+  (tarantool supports such values). They return `datetime::Error::OutOfRange`.
+  They also return it instead of a `Datetime` whose UTC time is out of range,
+  e.g. `9999-12-31T22:59:59-01:00` with `nsec` equal to 1 000 000 000;
+  converting such a value to UTC panicked.
+  A failed msgpack or serde decoding now gives the reason instead of
+  `Error decoding msgpack bytes`.
+- Decoding a `datetime::Datetime` from msgpack, serde or Lua, and
+  `Datetime::from_ffi_dt`, return `datetime::Error::OffsetOutOfRange` for an
+  offset outside -12:00..+14:00, which tarantool can't store. Before, such a
+  decoded `Datetime`, e.g. an SQL parameter, reached storage, where it crashed
+  tarantool or made its WAL unreadable. A `Datetime` made from
+  `time::OffsetDateTime` is still not checked.
+- Comparing and hashing `datetime::Datetime` no longer panic in a debug build
+  near the year -9999, e.g. `1970-01-01T00:00:00-12:00` compared with
+  `-9999-01-01T00:00:00Z`.
 
 ### Fixed (picodata)
 
@@ -122,6 +140,10 @@
   `metadata.to_key_def(KeyDefOrder::Natural)`.
 - `index::Part` has a new `sort_order` field. Existing struct literals must
   initialize it; use `None` for ascending order.
+- `datetime::Error::WrongUnixTimestamp` has been replaced with
+  `datetime::Error::OutOfRange`, which is returned when either the UTC or the
+  local datetime is out of range.
+- `datetime::Error` has a new variant `OffsetOutOfRange`.
 
 ### Breaking (picodata)
 

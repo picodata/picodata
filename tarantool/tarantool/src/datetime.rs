@@ -6,14 +6,26 @@ use serde::{Deserialize, Serialize};
 use std::convert::{TryFrom, TryInto};
 use std::fmt::Display;
 use std::io::Write;
-use time::{Duration, UtcOffset};
+use time::{Date, UtcOffset};
 
 type Inner = time::OffsetDateTime;
 
 #[derive(thiserror::Error, Debug)]
 pub enum Error {
-    #[error("incorrect timestamp value")]
-    WrongUnixTimestamp(time::error::ComponentRange),
+    /// Tarantool supports a much wider range of years than [`Datetime`] does.
+    #[error(
+        "datetime is out of range: only years from {} to {} are supported, \
+         both in UTC and in its own time zone",
+        Date::MIN.year(),
+        Date::MAX.year()
+    )]
+    OutOfRange,
+    /// Tarantool stores offsets from -12:00 to +14:00 only.
+    #[error(
+        "datetime offset is out of range: only offsets from -12:00 to +14:00 \
+         are supported, got {0} minutes"
+    )]
+    OffsetOutOfRange(i16),
     #[error("incorrect offset value")]
     WrongUtcOffset(time::error::ComponentRange),
 }
@@ -26,9 +38,40 @@ pub enum Error {
 /// may result in a **panic**.
 ///
 /// [`tarantool::ffi::has_datetime`]: crate::ffi::has_datetime
-#[derive(Debug, Copy, Clone, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(Debug, Copy, Clone, Eq)]
 pub struct Datetime {
     inner: Inner,
+}
+
+// Not derived: `time` moves one value to the offset of the other, which panics
+// in a debug build if that takes the year out of -9999..=9999.
+impl PartialEq for Datetime {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        self.inner.unix_timestamp_nanos() == other.inner.unix_timestamp_nanos()
+    }
+}
+
+impl PartialOrd for Datetime {
+    #[inline]
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Datetime {
+    #[inline]
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        let nanos = other.inner.unix_timestamp_nanos();
+        self.inner.unix_timestamp_nanos().cmp(&nanos)
+    }
+}
+
+impl std::hash::Hash for Datetime {
+    #[inline]
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.inner.unix_timestamp_nanos().hash(state);
+    }
 }
 
 impl Datetime {
@@ -63,16 +106,26 @@ impl Datetime {
 
         let secs = i64::from_le_bytes(sec_bytes);
         let nsecs = u32::from_le_bytes(nsec_bytes);
-        let tzoffset: i32 = i16::from_le_bytes(tzoffest_bytes).into();
+        let tzoffset = i16::from_le_bytes(tzoffest_bytes);
 
-        let utc_offset =
-            UtcOffset::from_whole_seconds(tzoffset * 60).map_err(Error::WrongUtcOffset)?;
-        let dt = Inner::from_unix_timestamp(secs)
-            .map_err(Error::WrongUnixTimestamp)?
-            .to_offset(utc_offset)
-            + Duration::nanoseconds(nsecs as i64);
+        Self::from_parts(secs, nsecs.into(), tzoffset)
+    }
 
-        Ok(dt.into())
+    fn from_parts(secs: i64, nsecs: i64, tzoffset: i16) -> Result<Self, Error> {
+        // Tarantool rejects other offsets in a request and on recovery.
+        if !(-12 * 60..=14 * 60).contains(&tzoffset) {
+            return Err(Error::OffsetOutOfRange(tzoffset));
+        }
+        let utc_offset = UtcOffset::from_whole_seconds(i32::from(tzoffset) * 60)
+            .map_err(Error::WrongUtcOffset)?;
+        let nanos = i128::from(secs) * 1_000_000_000 + i128::from(nsecs);
+        let local_nanos = nanos + i128::from(utc_offset.whole_seconds()) * 1_000_000_000;
+        // Not `checked_to_offset`: in a debug build it panics if the local
+        // year is below -9999.
+        Inner::from_unix_timestamp_nanos(local_nanos).map_err(|_| Error::OutOfRange)?;
+        let dt = Inner::from_unix_timestamp_nanos(nanos).map_err(|_| Error::OutOfRange)?;
+
+        Ok(dt.to_offset(utc_offset).into())
     }
 
     /// Return an array of bytes (internal tarantool msgpack ext) in the little endian order.
@@ -89,14 +142,7 @@ impl Datetime {
 
     #[inline(always)]
     pub fn from_ffi_dt(inner: ffi::datetime) -> Result<Self, Error> {
-        let utc_offset = UtcOffset::from_whole_seconds(i32::from(inner.tzoffset) * 60)
-            .map_err(Error::WrongUtcOffset)?;
-        let dt = Inner::from_unix_timestamp(inner.epoch as i64)
-            .map_err(Error::WrongUnixTimestamp)?
-            .to_offset(utc_offset)
-            + Duration::nanoseconds(inner.nsec as i64);
-
-        Ok(dt.into())
+        Self::from_parts(inner.epoch as i64, inner.nsec.into(), inner.tzoffset)
     }
 
     #[inline(always)]
@@ -130,7 +176,7 @@ impl Datetime {
             ));
         }
 
-        Self::from_bytes_tt(bytes).map_err(|_| "Error decoding msgpack bytes".to_string())
+        Self::from_bytes_tt(bytes).map_err(|e| e.to_string())
     }
 }
 
@@ -344,6 +390,28 @@ mod tests {
     }
 
     #[test]
+    fn compare_far_from_utc() {
+        use std::cmp::Ordering;
+        use std::hash::{BuildHasher, RandomState};
+
+        let state = RandomState::new();
+        // The second one is in year -10000 at -12:00.
+        let a = Datetime::from(datetime!(1970-01-01 0:00 -12));
+        let b = Datetime::from(datetime!(-9999-01-01 0:00 UTC));
+        assert_eq!(a.cmp(&b), Ordering::Greater);
+        assert_eq!(b.cmp(&a), Ordering::Less);
+        assert_ne!(a, b);
+        // The UTC year is -10000.
+        state.hash_one(Datetime::from(datetime!(-9999-01-01 0:00 +1)));
+
+        let c = Datetime::from(datetime!(2000-01-01 3:00 +3));
+        let d = Datetime::from(datetime!(2000-01-01 0:00 UTC));
+        assert_eq!(c.cmp(&d), Ordering::Equal);
+        assert_eq!(c, d);
+        assert_eq!(state.hash_one(c), state.hash_one(d));
+    }
+
+    #[test]
     fn from_ffi_dt_far_from_utc() {
         // Offsets beyond ±09:06 used to overflow `i16` when converted to seconds.
         for (tzoffset, expected) in [
@@ -361,6 +429,93 @@ mod tests {
             let actual = Datetime::from_ffi_dt(ffi_datetime).unwrap().into_inner();
             assert_eq!(actual, expected);
             assert_eq!(actual.offset(), expected.offset());
+        }
+    }
+
+    #[test]
+    fn out_of_range() {
+        let max_secs = datetime!(9999-12-31 23:59:59 UTC).unix_timestamp();
+        // The last second that is still in year 9999 at +14:00.
+        let local_max_secs = max_secs - 14 * 3600;
+
+        let decode = |secs: i64, nsec: u32, tzoffset: i16| {
+            let mut data = vec![0xd8, ffi::MP_DATETIME as u8];
+            data.extend(secs.to_le_bytes());
+            data.extend(nsec.to_le_bytes());
+            data.extend(tzoffset.to_le_bytes());
+            data.extend([0, 0]);
+            let datetime = msgpack::decode::<Datetime>(&data);
+            assert_eq!(
+                datetime.is_ok(),
+                rmp_serde::from_slice::<Datetime>(&data).is_ok()
+            );
+            datetime
+        };
+        decode(max_secs, 999_999_999, 0).unwrap();
+        decode(local_max_secs, 999_999_999, 840).unwrap();
+
+        let err = decode(max_secs + 1, 0, 0).unwrap_err().to_string();
+        assert!(
+            err.contains("datetime is out of range: only years from -9999 to 9999 are supported"),
+            "{err}"
+        );
+        decode(local_max_secs + 1, 0, 840).unwrap_err();
+        // 9999-12-31T23:00:00-01:00 is in range, but not in UTC.
+        decode(max_secs, 1_000_000_000, -60).unwrap_err();
+
+        let min_secs = datetime!(-9999-01-01 0:00 UTC).unix_timestamp();
+        // The first second that is already in year -9999 at -12:00.
+        let local_min_secs = min_secs + 12 * 3600;
+        decode(min_secs, 0, 0).unwrap();
+        decode(local_min_secs, 0, -720).unwrap();
+        decode(min_secs - 1, 999_999_999, 0).unwrap_err();
+        decode(local_min_secs - 1, 999_999_999, -720).unwrap_err();
+        // -9999-01-01T00:00:00+14:00 is in range, but not in UTC.
+        decode(min_secs - 14 * 3600, 0, 840).unwrap_err();
+
+        let from_ffi = |epoch: i64, nsec: i32, tzoffset: i16| {
+            Datetime::from_ffi_dt(ffi::datetime {
+                epoch: epoch as f64,
+                nsec,
+                tzoffset,
+                tzindex: 0,
+            })
+        };
+        from_ffi(local_max_secs, 0, 840).unwrap();
+        assert!(matches!(
+            from_ffi(local_max_secs + 1, 0, 840),
+            Err(Error::OutOfRange)
+        ));
+        assert!(matches!(
+            from_ffi(max_secs + 1, 0, 0),
+            Err(Error::OutOfRange)
+        ));
+        assert!(matches!(
+            from_ffi(max_secs, 1_000_000_000, -60),
+            Err(Error::OutOfRange)
+        ));
+
+        from_ffi(min_secs, 0, -1).unwrap_err();
+
+        decode(0, 0, 840).unwrap();
+        decode(0, 0, -720).unwrap();
+        for tzoffset in [841, -721, 902, i16::MAX] {
+            let err = decode(0, 0, tzoffset).unwrap_err().to_string();
+            assert!(err.contains("datetime offset is out of range"), "{err}");
+            assert!(matches!(
+                from_ffi(0, 0, tzoffset),
+                Err(Error::OffsetOutOfRange(v)) if v == tzoffset
+            ));
+        }
+
+        for dt in [
+            datetime!(9999-12-31 23:59:59 -1),
+            datetime!(-9999-01-01 0:00 +1),
+        ] {
+            assert!(matches!(
+                Datetime::from_ffi_dt(Datetime::from(dt).as_ffi_dt()),
+                Err(Error::OutOfRange)
+            ));
         }
     }
 }

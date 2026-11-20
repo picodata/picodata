@@ -17,7 +17,8 @@ local function sql(...)
         params = {}
     end
 
-    local ok, res = pcall(
+    -- The result is `nil, err` if it has a value that can't be decoded.
+    local ok, res, err = pcall(
         function()
             return box.func[".proc_sql_dispatch"]:call({
                 query, params
@@ -30,6 +31,9 @@ local function sql(...)
             res = tostring(res)
         end
         return nil, res
+    end
+    if err ~= nil then
+        return nil, err
     end
 
     return res

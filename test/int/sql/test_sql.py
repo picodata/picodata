@@ -1075,6 +1075,123 @@ def test_datetime(cluster: Cluster):
     assert sorted(data, key=lambda e: e[0]) == [["1970-01-01 -0300"]]
 
 
+def test_datetime_after_year_9999_in_lua(instance: Instance):
+    result = instance.eval(
+        """
+        local result = pico.sql([[SELECT to_date('10000-01-01 +1400', '%Y-%m-%d %z')]])
+        return tostring(result.rows[1][1])
+        """
+    )
+    assert result == "10000-01-01T00:00:00+1400"
+
+    # 9999-12-31T10:00:00Z is in range, but not at +14:00.
+    with pytest.raises(ReturnError, match="datetime is out of range: only years from -9999 to 9999 are supported"):
+        instance.eval(
+            """
+            local datetime = require('datetime')
+            local d = datetime.new({year = 10000, month = 1, day = 1, tzoffset = 840})
+            return pico.sql('SELECT $1::text', {d})
+            """
+        )
+
+    # -9999-01-01T00:00:00Z is in range, but not at -12:00.
+    with pytest.raises(ReturnError, match="datetime is out of range"):
+        instance.eval(
+            """
+            local datetime = require('datetime')
+            local d = datetime.new({year = -10000, month = 12, day = 31, hour = 12, tzoffset = -720})
+            return pico.sql('SELECT $1::text', {d})
+            """
+        )
+
+    # Out of the range of tarantool itself.
+    for date in ["5879611-07-11 -1200", "-5879610-06-22 +1400"]:
+        with pytest.raises(ReturnError, match="datetime is overflowed"):
+            instance.eval(f"return pico.sql([[SELECT to_date('{date}', '%Y-%m-%d %z')]])")
+
+
+def test_datetime_time_zone_name_in_lua(instance: Instance):
+    instance.sql("CREATE TABLE t (id INT PRIMARY KEY, d DATETIME)")
+    instance.sql("INSERT INTO t VALUES (1, NULL)")
+    result = instance.eval(
+        """
+        local d = require('datetime').new({year = 2020, tz = 'Europe/Moscow'})
+        box.space.t:update({1}, {{'=', 'd', d}})
+        return tostring(pico.sql([[SELECT d FROM t]]).rows[1][1])
+        """
+    )
+    assert result == "2020-01-01T00:00:00 Europe/Moscow"
+
+
+def test_datetime_local_time_range_in_lua(instance: Instance):
+    instance.sql("CREATE TABLE t (id INT PRIMARY KEY, d DATETIME)")
+    instance.sql("INSERT INTO t VALUES (1, NULL)")
+
+    # The last local day is valid after midnight if the UTC time is in range.
+    result = instance.eval(
+        """
+        local d = require('datetime').new({
+            year = 5879611, month = 7, day = 11, hour = 10, tzoffset = 840,
+        })
+        box.space.t:update({1}, {{'=', 'd', d}})
+        local res, err = pico.sql([[SELECT d FROM t]])
+        assert(res, tostring(err))
+        return tostring(res.rows[1][1])
+        """
+    )
+    assert result == "5879611-07-11T10:00:00+1400"
+
+    # Tarantool keeps the minimal epoch at -12:00, though its local day is out
+    # of range, and shows it on the first day, as `d::text` does.
+    result = instance.eval(
+        """
+        local d = require('datetime').new()
+        d.epoch = -185604722870400
+        d.tzoffset = -720
+        box.space.t:update({1}, {{'=', 'd', d}})
+        local res, err = pico.sql([[SELECT d, d::text FROM t]])
+        assert(res, tostring(err))
+        return {tostring(res.rows[1][1]), res.rows[1][2]}
+        """
+    )
+    assert result == ["-5879610-06-22T12:00:00-1200"] * 2
+
+
+def test_datetime_offset_out_of_range_in_lua(instance: Instance):
+    instance.sql("CREATE TABLE t (id INT PRIMARY KEY, d DATETIME)")
+    instance.sql("CREATE INDEX t_d ON t (d)")
+
+    # Tarantool stores only offsets from -12:00 to +14:00.
+    with pytest.raises(ReturnError, match="datetime offset is out of range"):
+        instance.eval(
+            """
+            local d = require('datetime').new()
+            d.tzoffset = 902
+            return pico.sql('INSERT INTO t VALUES (1, $1)', {d})
+            """
+        )
+    assert instance.sql("SELECT count(*) FROM t") == [[0]]
+
+
+def test_current_timestamp_offset_out_of_range(unstarted_instance: Instance):
+    instance = unstarted_instance
+    # Tarantool stores only offsets from -12:00 to +14:00, so UTC is taken.
+    instance.env["TZ"] = "XXX-15"
+    instance.start()
+    instance.wait_online()
+
+    instance.sql("CREATE TABLE t (id INT PRIMARY KEY, d DATETIME)")
+    instance.sql("CREATE INDEX t_d ON t (d)")
+    instance.sql("INSERT INTO t VALUES (1, current_timestamp)")
+    [[d]] = instance.sql("SELECT d::text FROM t")
+    assert d.endswith("Z")
+
+    # The WAL with the value is readable.
+    instance.restart()
+    instance.wait_online()
+    assert instance.sql("SELECT count(*) FROM t") == [[1]]
+
+
 def test_subqueries_on_global_tbls(cluster: Cluster):
     cluster.deploy(instance_count=1)
     i1 = cluster.instances[0]

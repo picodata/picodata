@@ -195,12 +195,14 @@ impl Plan {
         // (chrono reimplements the part of libc that parses the timezone database, so it doesn't have the issue)
 
         let time = chrono::offset::Local::now().fixed_offset();
+        // Tarantool stores offsets from -12:00 to +14:00 only, e.g. not the one of TZ=XXX-15.
+        let offset = Some(time.offset().local_minus_utc())
+            .filter(|offset| (-12 * 3600..=14 * 3600).contains(offset))
+            .unwrap_or(0);
         let local_datetime =
             OffsetDateTime::from_unix_timestamp_nanos(time.timestamp_nanos_opt().unwrap() as i128)
                 .unwrap()
-                .to_offset(
-                    time::UtcOffset::from_whole_seconds(time.offset().local_minus_utc()).unwrap(),
-                );
+                .to_offset(time::UtcOffset::from_whole_seconds(offset).unwrap());
 
         for node in self.nodes.iter32_mut() {
             if let Node32::Timestamp(timestamp) = node {

@@ -426,6 +426,30 @@ impl Service for Service3 {
                         },
                     ]
                 );
+
+                let out_of_range = Datetime::from(datetime!(9999-12-31 23:59:59 -1));
+                for param in [out_of_range.into(), vec![out_of_range].into()] {
+                    let err = picodata_plugin::sql::query_raw("SELECT ?", vec![param]).unwrap_err();
+                    assert!(err.message().contains("datetime is out of range"), "{err}");
+                }
+                let bad_offset = Datetime::from(datetime!(2020-01-01 0:00 +15));
+                let err = picodata_plugin::sql::query_raw("SELECT ?", vec![bad_offset.into()])
+                    .unwrap_err();
+                assert!(
+                    err.message().contains("datetime offset is out of range"),
+                    "{err}"
+                );
+
+                #[derive(Deserialize, Debug)]
+                struct Row {
+                    _d: Datetime,
+                }
+                let err = picodata_plugin::sql::query(
+                    "SELECT to_date('10000-01-01 +1400', '%Y-%m-%d %z')",
+                )
+                .fetch::<Row>()
+                .unwrap_err();
+                assert!(err.message().contains("datetime is out of range"), "{err}");
             }
             "log" => {
                 static TARANTOOL_LOGGER: tarantool::log::TarantoolLogger =

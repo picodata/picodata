@@ -269,34 +269,37 @@ extern "C" fn pico_ffi_wait_index(index: u64, timeout: RDuration) -> RResult<ROp
 /// a ffi and `sbroad` type.
 struct SBroadValue(Value);
 
-impl From<SqlValue> for SBroadValue {
+impl TryFrom<SqlValue> for SBroadValue {
+    type Error = tarantool::datetime::Error;
+
     #[allow(deprecated)]
-    fn from(value: SqlValue) -> Self {
-        match value.into_inner() {
-            SqlValueInner::Boolean(b) => SBroadValue(Value::Boolean(b)),
+    fn try_from(value: SqlValue) -> Result<Self, Self::Error> {
+        let value = match value.into_inner() {
+            SqlValueInner::Boolean(b) => Value::Boolean(b),
             SqlValueInner::Decimal(raw_dec) => {
                 let dec = unsafe {
                     tarantool::decimal::Decimal::from_raw(tarantool::ffi::decimal::decNumber::from(
                         raw_dec,
                     ))
                 };
-                SBroadValue(Value::from(dec))
+                Value::from(dec)
             }
-            SqlValueInner::Double(f) => SBroadValue(Value::Double(Double { value: f })),
-            SqlValueInner::Datetime(dt_raw) => SBroadValue(Value::Datetime(
-                Datetime::from_ffi_dt(dt_raw.into()).unwrap(),
-            )),
-            SqlValueInner::Integer(i) => SBroadValue(Value::Integer(i)),
-            SqlValueInner::Null => SBroadValue(Value::Null),
-            SqlValueInner::String(s) => SBroadValue(Value::String(s.to_string())),
-            SqlValueInner::Unsigned(u) => SBroadValue(Value::Integer(u as i64)),
-            SqlValueInner::Array(arr) => SBroadValue(Value::Tuple(
+            SqlValueInner::Double(f) => Value::Double(Double { value: f }),
+            SqlValueInner::Datetime(dt_raw) => {
+                Value::Datetime(Datetime::from_ffi_dt(dt_raw.into())?)
+            }
+            SqlValueInner::Integer(i) => Value::Integer(i),
+            SqlValueInner::Null => Value::Null,
+            SqlValueInner::String(s) => Value::String(s.to_string()),
+            SqlValueInner::Unsigned(u) => Value::Integer(u as i64),
+            SqlValueInner::Array(arr) => Value::Tuple(
                 arr.into_iter()
-                    .map(|v| SBroadValue::from(v).0)
-                    .collect::<Vec<_>>(),
-            )),
-            SqlValueInner::Uuid(raw_uuid) => SBroadValue(Value::Uuid(Uuid::from_bytes(raw_uuid))),
-        }
+                    .map(|v| SBroadValue::try_from(v).map(|v| v.0))
+                    .collect::<Result<Vec<_>, _>>()?,
+            ),
+            SqlValueInner::Uuid(raw_uuid) => Value::Uuid(Uuid::from_bytes(raw_uuid)),
+        };
+        Ok(SBroadValue(value))
     }
 }
 
@@ -309,7 +312,13 @@ extern "C" fn pico_ffi_sql_query(
 ) -> RResult<*mut BoxTuple, ()> {
     // SAFETY: caller (picodata_plugin) should provide a pointer to valid utf8 string
     let query = unsafe { std::str::from_utf8_unchecked(slice::from_raw_parts(query, query_len)) };
-    let params = params.into_iter().map(|v| SBroadValue::from(v).0).collect();
+    let params = params
+        .into_iter()
+        .map(|v| SBroadValue::try_from(v).map(|v| v.0))
+        .collect::<Result<_, _>>();
+    let params = crate::unwrap_ok_or!(params,
+        Err(e) => return error_into_tt_error(e.to_string())
+    );
 
     let mut port = PicoPortOwned::new();
     if let Err(e) = sql::parse_and_dispatch(query, params, None, None, &mut port) {

@@ -338,7 +338,12 @@ impl ToSqlText for Timestamptz {
 impl ToSql for Timestamptz {
     #[inline(always)]
     fn to_sql(&self, ty: &Type, out: &mut BytesMut) -> Result<IsNull, Box<DynError>> {
-        self.0.into_inner().to_sql(ty, out)
+        // postgres-types converts to UTC with `to_offset`, which panics if the
+        // UTC year is out of range. `checked_to_offset` panics in a debug build.
+        let nanos = self.0.into_inner().unix_timestamp_nanos();
+        let utc = time::OffsetDateTime::from_unix_timestamp_nanos(nanos)
+            .map_err(|_| tarantool::datetime::Error::OutOfRange)?;
+        utc.to_sql(ty, out)
     }
 
     postgres_types::accepts!(TIMESTAMPTZ);
@@ -1085,6 +1090,25 @@ mod tests {
                 decode_timestamptz(s),
                 Some(MIDNIGHT_UTC - i64::from(offset)),
                 "{s}"
+            );
+        }
+    }
+
+    #[test]
+    fn encode_binary_timestamptz_out_of_range_in_utc() {
+        use time::macros::datetime;
+
+        for dt in [
+            datetime!(9999-12-31 23:59:59 -1),
+            datetime!(-9999-01-01 0:00 +1),
+        ] {
+            let value = Timestamptz(dt.into());
+            let Err(err) = value.to_sql(&Type::TIMESTAMPTZ, &mut BytesMut::new()) else {
+                panic!("{dt} must be out of range in UTC");
+            };
+            assert!(
+                err.to_string().contains("datetime is out of range"),
+                "{err}"
             );
         }
     }

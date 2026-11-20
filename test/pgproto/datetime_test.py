@@ -1,9 +1,10 @@
-import psycopg
-import pg8000.native  # type: ignore
-import pytest
 import datetime
-import time
 import re
+import time
+
+import pg8000.native  # type: ignore
+import psycopg
+import pytest
 from conftest import Postgres
 
 
@@ -128,6 +129,26 @@ def test_edge_cases(postgres: Postgres):
     assert result == [(dt_leap_year,)]
 
 
+def test_decode_utc_after_year_9999(postgres: Postgres):
+    conn = setup_psycopg_test_env(postgres)
+
+    # 9999-12-31T23:00:00-01:00 is in range in its time zone, but not in UTC.
+    postgres.instance.eval(
+        """
+        local datetime = require('datetime')
+        local d = datetime.new({
+            year = 9999, month = 12, day = 31, hour = 22, min = 59, sec = 59,
+            nsec = 1e9, tzoffset = -60,
+        })
+        box.space.t:insert({d, 1})
+        """
+    )
+    # Decoding the row fails before either format encodes the value.
+    for binary in [False, True]:
+        with pytest.raises(psycopg.InternalError, match="datetime is out of range"):
+            conn.execute("""SELECT * FROM T;""", binary=binary)
+
+
 def test_timezones(postgres: Postgres):
     conn = setup_psycopg_test_env(postgres)
     cur = conn.cursor()
@@ -233,7 +254,7 @@ def test_localtimestamp(postgres: Postgres):
     assert len(result) == 1
 
     # Test that localtimestamp implements the same thing as current_timestamp
-    cur.execute("""SELECT 
+    cur.execute("""SELECT
             localtimestamp(1), current_timestamp(1),
             localtimestamp(2), current_timestamp(2),
             localtimestamp(3), current_timestamp(3),

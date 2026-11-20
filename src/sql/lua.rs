@@ -1,9 +1,7 @@
 use crate::vshard::VshardErrorCode;
-use ::tarantool::datetime::Datetime;
 use ::tarantool::error::{BoxError, Error as TntError, TarantoolError, TarantoolErrorCode};
 use ::tarantool::ffi::json::{luaT_pushjson, MP_JSON};
 use ::tarantool::ffi::sql::{ibuf_reinit, Ibuf, Port, PortC};
-use ::tarantool::msgpack::ExtStruct;
 use ::tarantool::tlua;
 use ::tarantool::tlua::ffi as lua;
 use ::tarantool::tlua::ffi::lua_State;
@@ -18,7 +16,7 @@ use std::cell::{Cell, RefCell};
 use std::fmt::Write;
 use std::io::Cursor;
 use std::ops::Deref;
-use std::os::raw::c_char;
+use std::os::raw::{c_char, c_int};
 use std::ptr::NonNull;
 use std::rc::Rc;
 use std::time::Duration;
@@ -103,6 +101,7 @@ pub(crate) unsafe extern "C" fn dispatch_dql_dump_lua(
 
     let mut iter = port_c.iter();
     let first_mp = iter.next().expect("DML port must contain a single msgpack");
+    let top = lua::lua_gettop(l);
 
     // Build the resulting Lua table.
     lua::lua_createtable(l, 0, 2);
@@ -123,13 +122,9 @@ pub(crate) unsafe extern "C" fn dispatch_dql_dump_lua(
     lua::lua_createtable(l, rows_cnt as i32, 0);
 
     for (idx, mp_bytes) in iter.enumerate() {
-        let mut cur = Cursor::new(mp_bytes);
-        push_mp_value_to_lua(l, &mut cur).unwrap_or_else(|_| {
-            panic!(
-                "Failed to decode tuple, msgpack: {}",
-                escape_bytes(mp_bytes)
-            )
-        });
+        if let Err(e) = push_mp_value_to_lua(l, &mut Cursor::new(mp_bytes)) {
+            return push_error_to_lua(l, top, e);
+        }
         lua::lua_rawseti(l, -2, idx as i32 + 1);
     }
 
@@ -161,20 +156,16 @@ pub(crate) unsafe extern "C" fn execute_dql_dump_lua(
     let mut cur = Cursor::new(first_mp);
     let columns =
         read_array_len(&mut cur).expect("Failed to read the amount of columns in the tuple") as i32;
+    let top = lua::lua_gettop(l);
 
     lua::lua_createtable(l, 0, 1);
     lua::lua_pushstring(l, c"dql".as_ptr() as *const c_char);
     lua::lua_createtable(l, columns, port_c.size());
 
-    // First row (already peeked).
-    let mut cur = Cursor::new(first_mp);
-    push_mp_value_to_lua(l, &mut cur).expect("Failed to push the first row to Lua");
-    lua::lua_rawseti(l, -2, 1);
-
-    // Remaining rows.
-    for (idx, mp_bytes) in (2..).zip(iter) {
-        let mut cur = Cursor::new(mp_bytes);
-        push_mp_value_to_lua(l, &mut cur).expect("Failed to push a row to Lua");
+    for (idx, mp_bytes) in (1..).zip(std::iter::once(first_mp).chain(iter)) {
+        if let Err(e) = push_mp_value_to_lua(l, &mut Cursor::new(mp_bytes)) {
+            return push_error_to_lua(l, top, e);
+        }
         lua::lua_rawseti(l, -2, idx);
     }
 
@@ -219,6 +210,22 @@ extern "C-unwind" {
 }
 
 type Result<T> = std::result::Result<T, ::tarantool::error::Error>;
+
+/// Replaces everything pushed above `top` with `nil, error`, for a row that
+/// can't be decoded, e.g. a datetime `to_date` made out of the range tarantool
+/// itself supports. Not a Lua error: `lbox_func_call` frees the ports only
+/// after `dump_lua` returns.
+unsafe fn push_error_to_lua(l: *mut lua_State, top: c_int, e: TntError) {
+    e.set_last_error();
+    lua::lua_settop(l, top);
+    lua::lua_pushnil(l);
+    lua::lua_getglobal(l, c"box".as_ptr());
+    lua::lua_getfield(l, -1, c"error".as_ptr());
+    lua::lua_getfield(l, -1, c"last".as_ptr());
+    lua::lua_pcall(l, 0, 1, 0);
+    lua::lua_remove(l, -2);
+    lua::lua_remove(l, -2);
+}
 
 /// Recursively read a MessagePack value from the given cursor and push it to the provided Lua
 /// state using Tarantool small allocator. The implementation purposefully avoids any heap
@@ -395,27 +402,41 @@ unsafe fn push_mp_value_to_lua(l: *mut lua_State, cur: &mut Cursor<&[u8]>) -> Re
 
                 4 => {
                     // MP_DATETIME
+                    use ::tarantool::ffi::datetime::datetime;
                     extern "C" {
                         fn luaT_pushdatetime(
                             L: *mut lua_State,
-                            dt: *const ::tarantool::ffi::datetime::datetime,
+                            dt: *const datetime,
                         ) -> *mut std::ffi::c_void;
+                        fn datetime_unpack(
+                            data: *mut *const u8,
+                            len: u32,
+                            date: *mut datetime,
+                        ) -> *mut datetime;
                     }
 
-                    // Decode datetime using Rust implementation
-                    let ext = ExtStruct::new(::tarantool::ffi::datetime::MP_DATETIME, bytes);
-                    let dt = match Datetime::try_from(ext) {
-                        Ok(v) => v,
-                        Err(e) => {
-                            return Err(TarantoolError::new(
-                                TarantoolErrorCode::ProcC,
-                                format!("Failed to decode datetime: {e}"),
-                            )
-                            .into())
-                        }
+                    // Not `tarantool::datetime::Datetime`: it holds only years
+                    // from -9999 to 9999, tarantool supports far more.
+                    let mut raw = datetime {
+                        epoch: 0.0,
+                        nsec: 0,
+                        tzoffset: 0,
+                        tzindex: 0,
                     };
-
-                    let raw = dt.as_ffi_dt();
+                    // datetime_unpack() checks the UTC epoch only. Tarantool
+                    // clamps a local day out of its range, e.g. the one of the
+                    // minimal epoch at -12:00, as it does in `d::text`.
+                    let mut p = bytes.as_ptr();
+                    if datetime_unpack(&mut p, len as u32, &mut raw).is_null() {
+                        return Err(TarantoolError::new(
+                            TarantoolErrorCode::ProcC,
+                            format!(
+                                "Failed to decode datetime: out of range or malformed, msgpack: {}",
+                                escape_bytes(&cur.get_ref()[start..end])
+                            ),
+                        )
+                        .into());
+                    }
                     luaT_pushdatetime(l, &raw);
                 }
 
@@ -1091,6 +1112,36 @@ mod tarantool_tests {
 
             lua::lua_pop(l, 3);
         }
+    }
+
+    #[tarantool::test]
+    fn test_dispatch_dql_dump_lua_decode_error() {
+        // [{"name":"d","type":"datetime"}]
+        const META_MP: &[u8] = b"\x91\x82\xa4name\xa1d\xa4type\xa8datetime";
+        // [1970-01-01T00:00:00Z]
+        const ROW_MP: &[u8] = b"\x91\xd7\x04\x00\x00\x00\x00\x00\x00\x00\x00";
+        // A datetime out of the range tarantool supports.
+        const BAD_ROW_MP: &[u8] = b"\x91\xd7\x04\xff\xff\xff\xff\xff\xff\xff\x7f";
+
+        let mut port = Port::new_port_c();
+        let port_c = unsafe { port.as_mut_port_c() };
+        unsafe {
+            port_c.add_mp(META_MP);
+            port_c.add_mp(ROW_MP);
+            port_c.add_mp(ROW_MP);
+            port_c.add_mp(BAD_ROW_MP);
+        }
+
+        let lua = tarantool::lua_state();
+        let l = lua.as_lua();
+        unsafe {
+            let top = lua::lua_gettop(l);
+            dispatch_dql_dump_lua(port_c.as_mut_ptr(), l, false);
+            assert_eq!(lua::lua_gettop(l), top + 2);
+            assert!(lua::lua_isnil(l, -2));
+        }
+        let err: BoxError = (&lua).read_at(-1).map_err(|(_, e)| e).unwrap();
+        assert!(err.message().contains("Failed to decode datetime"), "{err}");
     }
 
     #[tarantool::test]
