@@ -2908,6 +2908,17 @@ def test_sql_limits(cluster: Cluster):
         )
 
 
+def test_long_in_list(instance: Instance):
+    # The planner turns `IN` into comparisons joined by `OR` and walks them
+    # recursively: a chain as long as the list overflowed the stack of a fiber.
+    instance.sql("CREATE TABLE t (a INT PRIMARY KEY) DISTRIBUTED BY (a)")
+    instance.sql("INSERT INTO t VALUES (1), (2), (3000)")
+    values = ", ".join(str(i) for i in range(1, 3000))
+    assert instance.sql(f"SELECT a FROM t WHERE a IN ({values}) ORDER BY a") == [[1], [2]]
+    assert instance.sql(f"SELECT a FROM t WHERE a NOT IN ({values})") == [[3000]]
+    assert instance.sql(f"SELECT a FROM t WHERE a > 0 AND a NOT IN ({values})") == [[3000]]
+
+
 def test_sql_acl_password_length(cluster: Cluster):
     cluster.deploy(instance_count=2)
     i1, i2 = cluster.instances

@@ -1,5 +1,5 @@
-//! Replace all boolean "IN": operators with a chian of equalities,
-//! combined by "OR" operator.
+//! Replace all boolean "IN" operators with equalities combined by "OR"
+//! operators into a balanced tree.
 //!
 //! For example, the following query:
 //! ```sql
@@ -19,7 +19,7 @@ use smol_str::format_smolstr;
 
 use super::{ExprId, TransformationOldNewPair};
 
-/// Replace IN operator with the chain of the OR-ed equalities in the expression tree.
+/// Replace IN operator with the OR-ed equalities in the expression tree.
 fn call_expr_tree_replace_in(
     plan: &mut Plan,
     _parent_id: NodeId,
@@ -33,7 +33,7 @@ fn call_from_in(plan: &mut Plan, top_id: NodeId) -> Result<ExprId, SbroadError> 
 }
 
 impl Plan {
-    /// Convert the IN operator to the chain of the OR-ed equalities.
+    /// Convert the IN operator to a balanced tree of the OR-ed equalities.
     fn in_to_or(&mut self, top_id: NodeId) -> Result<ExprId, SbroadError> {
         let top_expr = self.get_expression_node(top_id)?;
         let (left_id, right_id) = match top_expr {
@@ -60,23 +60,35 @@ impl Plan {
             return Ok(top_id);
         }
 
-        let right_columns = self.get_expression_node(right_id)?.clone_row_list()?;
-        if let Some((first_id, other)) = right_columns.split_first() {
-            let new_left_id = left_id;
-
-            let mut new_top_id = self.add_cond(new_left_id, Bool::Eq, *first_id)?;
-
-            for right_id in other {
-                let new_right_id = self.add_cond(new_left_id, Bool::Eq, *right_id)?;
-                new_top_id = self.concat_or(new_top_id, new_right_id)?;
-            }
-
-            // Per-conjunct link: passes that rebuild a condition restore the
-            // `IN` for the local SQL from it (see `Plan::remember_in_lists`).
-            self.undo.add(top_id, new_top_id);
-            return Ok(new_top_id);
+        let mut level = self.get_expression_node(right_id)?.clone_row_list()?;
+        if level.is_empty() {
+            return Ok(top_id);
         }
-        Ok(top_id)
+        for id in &mut level {
+            *id = self.add_cond(left_id, Bool::Eq, *id)?;
+        }
+
+        // Pair adjacent nodes to keep the tree shallow for recursive passes.
+        // Write each parent over entries already read to reuse the buffer.
+        while level.len() > 1 {
+            let child_count = level.len();
+            let pair_count = child_count / 2;
+            let parent_count = child_count.div_ceil(2);
+            for parent_index in 0..pair_count {
+                let left_index = parent_index * 2;
+                level[parent_index] = self.concat_or(level[left_index], level[left_index + 1])?;
+            }
+            if parent_count > pair_count {
+                level[pair_count] = level[child_count - 1];
+            }
+            level.truncate(parent_count);
+        }
+        let new_top_id = level[0];
+
+        // Per-conjunct link: passes that rebuild a condition restore the
+        // `IN` for the local SQL from it (see `Plan::remember_in_lists`).
+        self.undo.add(top_id, new_top_id);
+        Ok(new_top_id)
     }
 
     pub fn replace_in_operator(&mut self) -> Result<&mut Self, SbroadError> {
@@ -84,7 +96,7 @@ impl Plan {
         self.replace_in_operator_in_subtree(top_id)
     }
 
-    /// Replace all IN operators with the OR-ed chain of equalities.
+    /// Replace all IN operators with the OR-ed equalities.
     pub fn replace_in_operator_in_subtree(
         &mut self,
         top_id: NodeId,
