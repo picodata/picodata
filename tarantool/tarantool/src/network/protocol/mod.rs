@@ -100,7 +100,12 @@ pub struct Config {
 pub struct Protocol {
     state: State,
     msg_size_hint: Option<usize>,
+    /// Bytes ready to be sent. Before the protocol [`Self::is_ready`] only the
+    /// handshake requests go here, after that all requests are encoded here.
     outgoing: Vec<u8>,
+    /// Requests sent before the protocol [`Self::is_ready`]. They are moved
+    /// into `outgoing` once the handshake is done, and this buffer is not used
+    /// after that.
     pending_outgoing: Vec<u8>,
     sync: SyncIndex,
     // TODO: limit incoming size
@@ -158,23 +163,33 @@ impl Protocol {
     }
 
     /// Processes incoming request and buffers generated outgoing bytes.
-    /// Outgoing bytes can be retrieved with [`Protocol::take_outgoing_data`]
+    /// Outgoing bytes can be retrieved with [`Protocol::swap_outgoing_data`]
+    /// or [`Protocol::take_outgoing_data`].
     ///
     /// Data can be sent independently of whether the protocol [`Self::is_ready`].
     /// If the protocol is not ready data will be queued and eventually processed
     /// after auth is done.
+    ///
+    /// If encoding fails, nothing is buffered for this request.
     pub fn send_request(&mut self, request: &impl Request) -> Result<SyncIndex, error::Error> {
-        let end = self.pending_outgoing.len();
-        let mut buf = Cursor::new(&mut self.pending_outgoing);
-        buf.set_position(end as u64);
-        // TODO: limit the pending vec size
-        // FIXME: Theoretically an error can happen in `Request::encode`.
-        // This shouldn't ever happen in practice, as we're just writing into a memory buffer,
-        // but our interfaces allow for this. So in case this happens here we will likely end
-        // up with corrupted data in `self.pending_outgoing`.
-        // It's pretty easy to fix, so we probably should...
-        write_to_buffer(&mut buf, self.sync, request)?;
-        self.process_pending_data();
+        // Until the handshake is done the requests wait in `pending_outgoing`,
+        // because the handshake requests must be sent before them.
+        let buf = if self.is_ready() {
+            debug_assert!(self.pending_outgoing.is_empty());
+            &mut self.outgoing
+        } else {
+            &mut self.pending_outgoing
+        };
+        // TODO: limit the outgoing vec size
+        let start = buf.len();
+        let mut cursor = Cursor::new(&mut *buf);
+        cursor.set_position(start as u64);
+        if let Err(e) = write_to_buffer(&mut cursor, self.sync, request) {
+            // The buffer may hold other requests, so a partly encoded one must
+            // not stay there.
+            buf.truncate(start);
+            return Err(e);
+        }
         Ok(self.sync.next_index())
     }
 
@@ -367,16 +382,44 @@ impl Protocol {
     ///
     /// The returned bytes can then be sent through a
     /// transport layer to a Tarantool server.
+    ///
+    /// The next request is encoded into a new allocation. Use
+    /// [`Protocol::swap_outgoing_data`] to reuse the buffers instead.
     pub fn take_outgoing_data(&mut self) -> Vec<u8> {
         std::mem::take(&mut self.outgoing)
     }
 
+    /// Moves buffered outgoing data into `buf`, and keeps the allocation of
+    /// `buf` for the next requests. Any data `buf` held before is discarded.
+    ///
+    /// The bytes in `buf` can then be sent through a transport layer to a
+    /// Tarantool server. If the caller passes the same buffer every time, the
+    /// protocol and the caller swap two buffers, and once they have grown to
+    /// the size of the usual traffic no allocations are needed.
+    pub fn swap_outgoing_data(&mut self, buf: &mut Vec<u8>) {
+        buf.clear();
+        std::mem::swap(&mut self.outgoing, buf);
+    }
+
+    /// Moves the requests sent before the handshake into `outgoing` once the
+    /// protocol is ready.
     fn process_pending_data(&mut self) {
-        if self.is_ready() {
-            let mut pending_data = std::mem::take(&mut self.pending_outgoing);
-            // TODO: limit the ready vec size
-            self.outgoing.append(&mut pending_data);
+        // This is called for every incoming message, but after the first call
+        // in the ready state `pending_outgoing` holds no memory, and there is
+        // nothing to do. Going on would swap an empty `outgoing` with it and
+        // free the buffer that the sender has handed over for reuse.
+        if !self.is_ready() || self.pending_outgoing.capacity() == 0 {
+            return;
         }
+        if self.outgoing.is_empty() {
+            std::mem::swap(&mut self.outgoing, &mut self.pending_outgoing);
+        } else {
+            self.outgoing.append(&mut self.pending_outgoing);
+        }
+        // `send_request` writes straight into `outgoing` from now on. The
+        // buffer may hold memory even when empty: a request that failed to
+        // encode is cut off, but its room stays.
+        self.pending_outgoing = Vec::new();
     }
 }
 
@@ -441,5 +484,165 @@ mod tests {
             .unwrap();
         conn.send_request(&api::Ping).unwrap();
         assert!(conn.ready_outgoing_len() > 0);
+    }
+
+    /// Writes a frame with a ping for each sync.
+    fn pings(syncs: &[u64]) -> Vec<u8> {
+        let mut buf = Vec::new();
+        for &sync in syncs {
+            let end = buf.len() as u64;
+            let mut cursor = Cursor::new(&mut buf);
+            cursor.set_position(end);
+            write_to_buffer(&mut cursor, SyncIndex(sync), &api::Ping).unwrap();
+        }
+        buf
+    }
+
+    /// Writes a part of its body, then fails.
+    struct FailingRequest;
+
+    impl Request for FailingRequest {
+        const TYPE: IProtoType = IProtoType::Call;
+        type Response = ();
+
+        fn encode_body(&self, out: &mut impl std::io::Write) -> Result<(), error::Error> {
+            out.write_all(b"\x82\xa7partial")?;
+            Err(error::Error::other("encoding failed"))
+        }
+
+        fn decode_response_body(_in: &mut Cursor<Vec<u8>>) -> Result<(), error::Error> {
+            Ok(())
+        }
+    }
+
+    #[crate::test(tarantool = "crate")]
+    fn requests_before_handshake_are_sent_after_it() {
+        let mut conn = Protocol::new();
+        assert_eq!(conn.send_request(&api::Ping).unwrap(), SyncIndex(0));
+        assert_eq!(conn.ready_outgoing_len(), 0);
+
+        conn.process_incoming(&mut Cursor::new(fake_greeting()))
+            .unwrap();
+        assert!(conn.is_ready());
+        assert_eq!(conn.outgoing, pings(&[0]));
+        assert_eq!(conn.pending_outgoing.capacity(), 0);
+
+        assert_eq!(conn.send_request(&api::Ping).unwrap(), SyncIndex(1));
+        assert_eq!(conn.outgoing, pings(&[0, 1]));
+        assert_eq!(conn.pending_outgoing.capacity(), 0);
+    }
+
+    #[crate::test(tarantool = "crate")]
+    fn swap_outgoing_data_reuses_buffer() {
+        let mut conn = Protocol::new();
+        conn.process_incoming(&mut Cursor::new(fake_greeting()))
+            .unwrap();
+        conn.send_request(&api::Ping).unwrap();
+
+        let mut buf = Vec::with_capacity(4096);
+        buf.extend_from_slice(b"already sent");
+        let spare = buf.as_ptr();
+        conn.swap_outgoing_data(&mut buf);
+        assert_eq!(buf, pings(&[0]));
+        assert_eq!(conn.ready_outgoing_len(), 0);
+
+        // The next request is encoded into the buffer the caller handed over.
+        conn.send_request(&api::Ping).unwrap();
+        assert_eq!(conn.outgoing, pings(&[1]));
+        assert_eq!(conn.outgoing.as_ptr(), spare);
+
+        conn.swap_outgoing_data(&mut buf);
+        assert_eq!(buf, pings(&[1]));
+        assert_eq!(buf.as_ptr(), spare);
+
+        conn.swap_outgoing_data(&mut buf);
+        assert!(buf.is_empty());
+    }
+
+    /// Feeds an empty OK response for `sync`, as the receiver of the client
+    /// does: the size first, then the message.
+    fn receive_ok(conn: &mut Protocol, sync: u64) {
+        let mut message = Vec::new();
+        rmp::encode::write_map_len(&mut message, 3).unwrap();
+        rmp::encode::write_pfix(&mut message, iproto_key::REQUEST_TYPE).unwrap();
+        rmp::encode::write_uint(&mut message, IProtoType::Ok as _).unwrap();
+        rmp::encode::write_pfix(&mut message, iproto_key::SYNC).unwrap();
+        rmp::encode::write_uint(&mut message, sync).unwrap();
+        rmp::encode::write_pfix(&mut message, iproto_key::SCHEMA_VERSION).unwrap();
+        rmp::encode::write_uint(&mut message, 1).unwrap();
+        rmp::encode::write_map_len(&mut message, 0).unwrap();
+
+        let mut size = Vec::new();
+        rmp::encode::write_u32(&mut size, message.len() as u32).unwrap();
+        let res = conn.process_incoming(&mut Cursor::new(size)).unwrap();
+        assert_eq!(res, None);
+        let res = conn.process_incoming(&mut Cursor::new(message)).unwrap();
+        assert_eq!(res, Some(SyncIndex(sync)));
+    }
+
+    #[crate::test(tarantool = "crate")]
+    fn response_keeps_outgoing_buffer() {
+        let mut conn = Protocol::new();
+        conn.process_incoming(&mut Cursor::new(fake_greeting()))
+            .unwrap();
+        conn.send_request(&api::Ping).unwrap();
+
+        // The sender takes the request and hands over the buffer it has
+        // written.
+        let mut buf = Vec::with_capacity(4096);
+        let spare = buf.as_ptr();
+        let capacity = buf.capacity();
+        conn.swap_outgoing_data(&mut buf);
+
+        // The response comes while there is nothing to send: the buffer stays.
+        receive_ok(&mut conn, 0);
+        conn.take_response::<api::Ping>(SyncIndex(0))
+            .unwrap()
+            .unwrap();
+        assert_eq!(conn.outgoing.as_ptr(), spare);
+        assert_eq!(conn.outgoing.capacity(), capacity);
+
+        // The next request is encoded into it.
+        conn.send_request(&api::Ping).unwrap();
+        assert_eq!(conn.outgoing, pings(&[1]));
+        assert_eq!(conn.outgoing.as_ptr(), spare);
+
+        // A response that comes while a request waits to be sent leaves the
+        // request alone.
+        receive_ok(&mut conn, 1);
+        assert_eq!(conn.outgoing, pings(&[1]));
+        assert_eq!(conn.outgoing.as_ptr(), spare);
+    }
+
+    #[crate::test(tarantool = "crate")]
+    fn failed_request_is_not_buffered() {
+        // Before the handshake.
+        let mut conn = Protocol::new();
+        conn.send_request(&api::Ping).unwrap();
+        conn.send_request(&FailingRequest).unwrap_err();
+        assert_eq!(conn.pending_outgoing, pings(&[0]));
+
+        // After the handshake.
+        conn.process_incoming(&mut Cursor::new(fake_greeting()))
+            .unwrap();
+        conn.send_request(&FailingRequest).unwrap_err();
+        assert_eq!(conn.outgoing, pings(&[0]));
+
+        // A failed request does not take a sync.
+        assert_eq!(conn.send_request(&api::Ping).unwrap(), SyncIndex(1));
+        assert_eq!(conn.outgoing, pings(&[0, 1]));
+    }
+
+    #[crate::test(tarantool = "crate")]
+    fn failed_request_before_handshake_frees_buffer() {
+        let mut conn = Protocol::new();
+        conn.send_request(&FailingRequest).unwrap_err();
+        assert!(conn.pending_outgoing.is_empty());
+        assert!(conn.pending_outgoing.capacity() > 0);
+
+        conn.process_incoming(&mut Cursor::new(fake_greeting()))
+            .unwrap();
+        assert!(conn.outgoing.is_empty());
+        assert_eq!(conn.pending_outgoing.capacity(), 0);
     }
 }

@@ -53,6 +53,9 @@
   message is ready without consuming the result.
 - `index::IndexIteratorV2` struct along with `index::Index::{select_v2, select_after_v2}`
   and `space::Space::select_v2` methods
+- `network::protocol::Protocol::swap_outgoing_data` moves the outgoing bytes
+  into a buffer of the caller and keeps the caller's allocation for the next
+  requests, unlike `take_outgoing_data`, which leaves no allocation behind.
 
 ### Changed
 
@@ -73,8 +76,18 @@
 - `session::effective_user_name` returns the name of the effective user,
   which differs from `session::user_name` inside `box.session.su(user, func)`.
 
+### Changed
+
+- `network::client::Client` reuses its send buffers. Once the connection is
+  established, a request is encoded straight into the send buffer, and the
+  sender swaps it with a buffer it has already written. Before, every request
+  was encoded into a new allocation and copied into another new one. The
+  sender drops a buffer that has grown over 1 MiB.
+
 ### Fixed
 
+- `network::protocol::Protocol::send_request` no longer leaves a partly
+  encoded request in the outgoing buffer when encoding fails.
 - `space::UpdateOps` now implements `Debug` & `Clone` builtin traits
 - `space::UpdateOps` `into_assign`, `into_add`, etc. methods for user convenience
 - `Index::meta` return value now states `'static` instead of `'_`

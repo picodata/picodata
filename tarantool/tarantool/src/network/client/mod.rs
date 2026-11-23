@@ -418,20 +418,30 @@ macro_rules! handle_result {
     };
 }
 
+/// The sender keeps a send buffer only up to this capacity, so that a rare
+/// large request does not hold its memory for the lifetime of the connection.
+const MAX_KEPT_SEND_BUFFER_CAPACITY: usize = 1024 * 1024;
+
 /// Sender work loop. Yields on each iteration and during awaits.
 async fn sender(client: Rc<NoYieldsRefCell<ClientInner>>, mut writer: impl AsyncWriteExt + Unpin) {
+    // The sender and the protocol swap two buffers: new requests are encoded
+    // into one while the other is being written. Once both have grown to the
+    // usual size of the traffic, a send needs no allocations.
+    let mut data = Vec::new();
     loop {
         if client.borrow().state.is_closed() || fiber::is_cancelled() {
             return;
         }
-        // TODO: limit max send size
-        let data = client.borrow_mut().protocol.take_outgoing_data();
+        client.borrow_mut().protocol.swap_outgoing_data(&mut data);
         if data.is_empty() {
             // Wait for explicit wakeup, it should happen when there is new outgoing data
             fiber::fiber_yield();
         } else {
             let result = writer.write_all(&data).await;
             handle_result!(client.borrow_mut(), result);
+            if data.capacity() > MAX_KEPT_SEND_BUFFER_CAPACITY {
+                data = Vec::new();
+            }
         }
     }
 }
