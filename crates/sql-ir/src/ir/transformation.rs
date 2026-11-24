@@ -155,6 +155,18 @@ impl Plan {
                 continue;
             }
 
+            // A pass that edits the tree in place gives a clone of it as the old
+            // version. If the tree has an older one, link a new top to the tree:
+            // the clone would cut the link, and the local SQL would render a
+            // rewritten form.
+            let old_id = if old_id != tree_id
+                && new_id != tree_id
+                && *self.undo.get_oldest(&tree_id) != tree_id
+            {
+                tree_id
+            } else {
+                old_id
+            };
             self.undo.add(old_id, new_id);
 
             let rel = self.get_mut_relation_node(id)?;

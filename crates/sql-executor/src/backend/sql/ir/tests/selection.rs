@@ -70,6 +70,106 @@ fn selection2() {
     "#);
 }
 
+/// The local SQL of `query`, with the values of its parameters in place.
+fn local_sql(query: &str) -> String {
+    let output = check_sql_with_snapshot(query, vec![], Snapshot::Oldest);
+    sql_explain::explain::utils::format_query(&output.pattern, &output.params, true)
+}
+
+#[test]
+fn selection_not_inside_top_in() {
+    // The expansion of a top `IN` shares its operands with the `IN` the local
+    // SQL renders: pushing the `NOT` down must not rewrite them there.
+    insta::assert_snapshot!(
+        local_sql("SELECT a FROM t5 WHERE (NOT (b >= 1 AND b <= 1)) IN (false, false)"),
+        @r#"
+    SELECT
+      "t5"."a"
+    FROM
+      "t5"
+    WHERE
+      (
+        not (
+          "t5"."b" >= 1::int
+          and "t5"."b" <= 1::int
+        )
+      ) in (false::bool, false::bool)
+    "#
+    );
+    insta::assert_snapshot!(
+        local_sql("SELECT a FROM t5 WHERE (NOT (b = 1 OR b = 3)) IN (true, true)"),
+        @r#"
+    SELECT
+      "t5"."a"
+    FROM
+      "t5"
+    WHERE
+      (
+        not (
+          "t5"."b" = 1::int
+          or "t5"."b" = 3::int
+        )
+      ) in (true::bool, true::bool)
+    "#
+    );
+    // Only `=` under each `NOT`: a `<>` is a negation that reached the `IN`.
+    for query in [
+        "SELECT a FROM t5 WHERE (NOT (b = 1 OR b = 3)) IN (false)",
+        "SELECT a FROM t5 WHERE true IN (NOT (b = 1 OR b = 3), NOT (a = 2 AND b = 2))",
+        "SELECT t5.a FROM t5 JOIN t5 AS r ON (NOT (t5.b = 1 OR r.b = 3)) IN (true, true)",
+    ] {
+        let sql = local_sql(query);
+        assert!(!sql.contains("<>"), "{sql}");
+    }
+}
+
+#[test]
+fn selection_not_at_top_keeps_old_condition() {
+    // The new top of a pushed `NOT` shares the comparison with the old
+    // condition, and tuple merging later rewrites that comparison in place.
+    insta::assert_snapshot!(
+        local_sql(
+            "SELECT a FROM t5 \
+             WHERE NOT ((((b >= 0 AND b <= 10) AND (b = 1 OR b = 2)) = false) = true OR b < 0)"
+        ),
+        @r#"
+    SELECT
+      "t5"."a"
+    FROM
+      "t5"
+    WHERE
+      not (
+        (
+          (
+            "t5"."b" >= 0::int
+            and "t5"."b" <= 10::int
+            and (
+              "t5"."b" = 1::int
+              or "t5"."b" = 2::int
+            )
+          ) = false::bool
+        ) = true::bool
+        or "t5"."b" < 0::int
+      )
+    "#
+    );
+}
+
+#[test]
+fn selection_long_not_in_list_at_top() {
+    // The 256 comparisons the `NOT` push-down makes of a top `NOT IN` exceed
+    // the expression tree limit of the local engine: the `IN` must survive.
+    let list = (0..256)
+        .map(|i| i.to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let query = format!("SELECT a FROM t5 WHERE b NOT IN ({list})");
+    let output = check_sql_with_snapshot(&query, vec![], Snapshot::Oldest);
+    assert!(output.pattern.contains("not "), "{}", output.pattern);
+    assert!(output.pattern.contains(" in ("), "{}", output.pattern);
+    assert!(!output.pattern.contains(" or "), "{}", output.pattern);
+}
+
 #[cfg(feature = "enrich_restrictions")]
 #[test]
 fn selection_long_in_list_survives_rebuilt_condition() {

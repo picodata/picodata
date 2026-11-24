@@ -641,7 +641,7 @@ fn a_body_shared_across_join_operands_stays_in_the_where() {
     );
     assert_snapshot!(logical(&plan), @r"
     projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d, t2.e::int -> e, t2.f::int -> f, t2.g::int -> g, t2.h::int -> h)
-      selection (not (ROW($0) = t.a::int or ROW($0) = t2.f::int))
+      selection (not ROW($0) in ROW(t.a::int, t2.f::int))
         join on (true::bool)
           scan t
           scan t2
@@ -662,7 +662,7 @@ fn a_body_kept_by_a_remaining_conjunct_does_not_move() {
     );
     assert_snapshot!(logical(&plan), @r"
     projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d, t2.e::int -> e, t2.f::int -> f, t2.g::int -> g, t2.h::int -> h)
-      selection (not (ROW($0) = t.a::int or ROW($0) = t2.f::int))
+      selection (not ROW($0) in ROW(t.a::int, t2.f::int))
         left join on (t.a::int = t2.e::int)
           scan t
           scan t2
@@ -791,7 +791,7 @@ fn a_component_stops_at_the_last_place_common_to_its_conjuncts() {
     );
     assert_snapshot!(logical(&plan), @r"
     projection (s.a::int -> a, s.b::int -> b, s.c::int -> c, s.d::int -> d, s.e::int -> e, s.f::int -> f, s.g::int -> g, s.h::int -> h, z.e::int -> e, z.f::int -> f, z.g::int -> g, z.h::int -> h)
-      selection (not (ROW($0) = s.b::int or ROW($0) = z.f::int))
+      selection (not ROW($0) in ROW(s.b::int, z.f::int))
         join on (true::bool)
           scan s
             projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d, t2.e::int -> e, t2.f::int -> f, t2.g::int -> g, t2.h::int -> h)
@@ -837,7 +837,7 @@ fn a_column_less_component_stays() {
     );
     assert_snapshot!(logical(&plan), @r"
     projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d, t2.e::int -> e, t2.f::int -> f, t2.g::int -> g, t2.h::int -> h)
-      selection (not (ROW($0) = 1::int or ROW($0) = 10::int))
+      selection (not ROW($0) in ROW(1::int, 10::int))
         join on (true::bool)
           scan t
           scan t2
@@ -859,7 +859,7 @@ fn a_not_in_list_component_stays_whole_in_the_where() {
     );
     assert_snapshot!(logical(&plan), @r"
     projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d, t2.e::int -> e, t2.f::int -> f, t2.g::int -> g, t2.h::int -> h)
-      selection (not (ROW($0) = t.b::int or ROW($0) = t.c::int or ROW($0) = t2.f::int))
+      selection (not ROW($0) in ROW(t.b::int, t.c::int, t2.f::int))
         join on (t.a::int = t2.e::int)
           scan t
           scan t2
@@ -882,7 +882,7 @@ fn a_not_in_list_component_stays_whole_above_a_left_join() {
     );
     assert_snapshot!(logical(&plan), @r"
     projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d, t2.e::int -> e, t2.f::int -> f, t2.g::int -> g, t2.h::int -> h)
-      selection (not (ROW($0) = t.b::int or ROW($0) = t.c::int or ROW($0) = t2.f::int))
+      selection (not ROW($0) in ROW(t.b::int, t.c::int, t2.f::int))
         left join on (t.a::int = t2.e::int)
           scan t
           scan t2

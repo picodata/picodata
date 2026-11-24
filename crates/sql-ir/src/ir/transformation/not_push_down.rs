@@ -59,17 +59,16 @@ fn call_expr_tree_not_push_down(
     let new_top_id =
         plan.push_down_not_for_expression(top_id, NotState::Off, &mut transformation_map)?;
 
-    if transformation_map.is_empty() {
-        // No need to transform tree children,
-        // but top_id could have changed.
+    if transformation_map.is_empty() && new_top_id == top_id {
+        // Nothing has changed.
         return Ok(TransformationOldNewPair {
             old_id: top_id,
-            new_id: new_top_id,
+            new_id: top_id,
         });
     }
 
-    // Clone previous top_id, because we're going to apply transformations on
-    // the previous tree.
+    // Clone previous top_id: the loop below edits the previous tree, and a new
+    // top shares nodes with it that later passes may edit in place.
     let remember_old_top_id = SubtreeCloner::clone_subtree(plan, top_id)?;
 
     // Collect first: the loop below changes the plan, which the traversal borrows.
@@ -217,16 +216,13 @@ impl Plan {
                     } else {
                         NotState::Off
                     };
+                    // The new node takes the negated children, the map does not: it rewrites
+                    // every node it reaches, and the old one may be shared, e.g. with the
+                    // `IN` that an expansion keeps for the local SQL.
                     let new_left =
                         self.push_down_not_for_expression(remember_left, state.clone(), map)?;
-                    if remember_left != new_left {
-                        map.insert(remember_left, new_left);
-                    }
                     let new_right =
                         self.push_down_not_for_expression(remember_right, state, map)?;
-                    if remember_right != new_right {
-                        map.insert(remember_right, new_right);
-                    }
                     self.add_bool(new_left, negated_op, new_right)?
                 } else {
                     let new_left =
@@ -284,12 +280,18 @@ impl Plan {
                     } else {
                         // NOT Row[x] -> Row[NOT x]. A row of one element and that element are
                         // interchangeable, so the negation moves inside and may be absorbed there.
+                        let negated = matches!(not_state, NotState::On { .. });
                         let new_child =
                             self.push_down_not_for_expression(child_id, not_state, map)?;
-                        if child_id != new_child {
+                        if child_id == new_child {
+                            expr_id
+                        } else if negated {
+                            // A new row, as for a negated `Bool` above.
+                            self.nodes.add_row(vec![new_child])
+                        } else {
                             map.insert(child_id, new_child);
+                            expr_id
                         }
-                        expr_id
                     }
                 } else {
                     self.cover_with_not(expr_id, &not_state)?
