@@ -1,0 +1,7 @@
+description: plugin to test the trigger API
+name: testplug_triggers
+version: 0.1.0
+services:
+  - name: trigger_watch_service
+    description: space and transaction triggers whose guards are fields of the service
+    default_configuration:

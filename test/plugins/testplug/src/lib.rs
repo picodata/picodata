@@ -15,6 +15,8 @@ use picodata_plugin::system::tarantool::space::{Field, SpaceCreateOptions, Space
 use picodata_plugin::system::tarantool::tlua::{
     LuaFunction, LuaRead, LuaState, LuaThread, PushGuard, PushInto,
 };
+use picodata_plugin::system::tarantool::transaction::{self, TxnEvent};
+use picodata_plugin::system::tarantool::trigger::{ReplaceEvent, TriggerGuard};
 use picodata_plugin::system::tarantool::tuple::Tuple;
 use picodata_plugin::system::tarantool::util::{DisplayAsHexBytes, IntoClones};
 use picodata_plugin::system::tarantool::{fiber, index, tlua};
@@ -1524,6 +1526,76 @@ impl Service for AuditWriteService {
     }
 }
 
+/// Tests the trigger API of the `tarantool` crate. See
+/// `test/int/test_plugin_triggers.py`.
+///
+/// Adds triggers on the table `trg_watch`, and on the table `trg_global` if
+/// it exists. The service and its triggers write events to the Lua table
+/// `_G.trigger_journal`, which the tests read. The service drops its
+/// trigger guards in `on_stop`.
+#[derive(Default)]
+struct TriggerWatchService {
+    guards: Vec<TriggerGuard>,
+}
+
+impl TriggerWatchService {
+    /// Adds an event to `_G.trigger_journal`. Does not yield.
+    fn journal(event: String) {
+        let res = tarantool::lua_state().exec_with(
+            "_G.trigger_journal = _G.trigger_journal or {}; table.insert(_G.trigger_journal, ...)",
+            event,
+        );
+        if let Err(e) = res {
+            rs_log::error!("journal: {e}");
+        }
+    }
+
+    /// Journals `replace <table> <id>` in on_replace, then
+    /// `commit <table> <id>` or `rollback <table> <id>` when the
+    /// transaction ends.
+    fn watch(space: &tarantool::space::Space, table: &'static str) -> CallbackResult<TriggerGuard> {
+        let guard = space.on_replace(move |e: &ReplaceEvent| {
+            let tuple = e.new_tuple().or(e.old_tuple()).expect("one of them is set");
+            let id: u64 = tuple.get("id").expect("the table has the field id");
+            Self::journal(format!("replace {table} {id}"));
+            let res = transaction::on_commit(move |_: &TxnEvent| {
+                Self::journal(format!("commit {table} {id}"));
+            })
+            .and_then(|()| {
+                transaction::on_rollback(move |_: &TxnEvent| {
+                    Self::journal(format!("rollback {table} {id}"));
+                })
+            });
+            if let Err(e) = res {
+                rs_log::error!("transaction trigger: {e}");
+            }
+        })?;
+        Ok(guard)
+    }
+}
+
+impl Service for TriggerWatchService {
+    type Config = ();
+
+    fn on_start(&mut self, _: &PicoContext, _: ()) -> CallbackResult<()> {
+        let space =
+            tarantool::space::Space::find("trg_watch").ok_or("table trg_watch does not exist")?;
+        self.guards.push(Self::watch(&space, "trg_watch")?);
+        if let Some(space) = tarantool::space::Space::find("trg_global") {
+            self.guards.push(Self::watch(&space, "trg_global")?);
+        }
+        Self::journal("start".into());
+        Ok(())
+    }
+
+    fn on_stop(&mut self, _: &PicoContext) -> CallbackResult<()> {
+        // Remove the triggers before the plugin library is closed.
+        self.guards.clear();
+        Self::journal("stop".into());
+        Ok(())
+    }
+}
+
 // Ensures that macros usage at least compiles.
 #[tarantool::proc]
 fn example_stored_proc() {}
@@ -1588,4 +1660,10 @@ pub fn service_registrar(reg: &mut ServiceRegistry) {
     );
 
     reg.add("audit_write_service", "0.1.0", || AuditWriteService);
+
+    reg.add(
+        "trigger_watch_service",
+        "0.1.0",
+        TriggerWatchService::default,
+    );
 }
