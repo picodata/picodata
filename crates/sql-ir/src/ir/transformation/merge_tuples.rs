@@ -16,6 +16,7 @@ use crate::ir::node::expression::Expression;
 use crate::ir::node::relational::Relational;
 use crate::ir::node::{BoolExpr, Join, Node, NodeId, Reference, ReferenceTarget, Row};
 use crate::ir::operator::Bool;
+use crate::ir::tree::and::and_operands;
 use crate::ir::tree::traversal::BreadthFirst;
 use crate::ir::tree::traversal::EXPR_CAPACITY;
 use crate::ir::Plan;
@@ -427,7 +428,7 @@ impl Plan {
             visited.insert(*id);
 
             let tree_and = BreadthFirst::new(
-                |node| self.nodes.and_iter(node),
+                |node| and_operands(self.nodes.get(node)),
                 EXPR_CAPACITY,
                 EXPR_CAPACITY,
             );

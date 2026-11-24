@@ -22,11 +22,6 @@ pub struct ExpressionIterator<'n> {
     make_row_leaf: bool,
 }
 
-pub struct AggregateIterator<'p> {
-    inner: ExpressionIterator<'p>,
-    must_stop: bool,
-}
-
 impl<'n> Nodes {
     #[must_use]
     pub fn expr_iter(&'n self, current: NodeId, make_row_leaf: bool) -> ExpressionIterator<'n> {
@@ -35,29 +30,6 @@ impl<'n> Nodes {
             child: Cell::new(0),
             nodes: self,
             make_row_leaf,
-        }
-    }
-
-    #[must_use]
-    pub fn aggregate_iter(&'n self, current: NodeId, make_row_leaf: bool) -> AggregateIterator<'n> {
-        let node = self.get(current);
-        let must_stop =
-            if let Some(Node::Expression(Expression::ScalarFunction(ScalarFunction {
-                name, ..
-            }))) = &node
-            {
-                Expression::is_aggregate_name(name)
-            } else {
-                false
-            };
-        AggregateIterator {
-            inner: ExpressionIterator {
-                node,
-                child: Cell::new(0),
-                nodes: self,
-                make_row_leaf,
-            },
-            must_stop,
         }
     }
 }
@@ -87,17 +59,6 @@ impl Iterator for ExpressionIterator<'_> {
 
     fn next(&mut self) -> Option<Self::Item> {
         expression_next(self)
-    }
-}
-
-impl Iterator for AggregateIterator<'_> {
-    type Item = NodeId;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        if self.must_stop {
-            return None;
-        }
-        expression_next(&mut self.inner)
     }
 }
 

@@ -15,7 +15,7 @@ use crate::ir::transformation::redistribution::{MotionPolicy, Program, Strategy}
 use crate::ir::transformation::PlanningState;
 use crate::ir::tree::traversal::{NodeIter, PostOrder, EXPR_CAPACITY};
 use crate::ir::types::UnrestrictedType;
-use crate::ir::Plan;
+use crate::ir::{Node, Plan};
 use crate::utils::to_user;
 use std::collections::{HashMap, HashSet};
 
@@ -191,7 +191,11 @@ impl<'plan> ExpressionMapper<'plan> {
                 )),
             ));
         }
-        for child in self.plan.nodes.aggregate_iter(current, false) {
+        // The arguments of an aggregate are not grouping expressions.
+        if expr_node.is_aggregate_fun() {
+            return Ok(());
+        }
+        for child in self.plan.nodes.expr_iter(current, false) {
             self.find(child, Some(current))?;
         }
         Ok(())
@@ -593,9 +597,19 @@ impl Plan {
     fn check_refs_out_of_aggregates(&self, proj: NodeId) -> Result<(), SbroadError> {
         let output = self.get_relational_output(proj)?;
         for col in self.get_row_list(output)? {
-            let first_ref = PostOrder::new(
+            let first_ref = PostOrder::new_by_node(
                 &self.nodes,
-                |node| self.nodes.aggregate_iter(node, false),
+                |id, node| {
+                    let aggregate =
+                        matches!(&node, Node::Expression(expr) if expr.is_aggregate_fun());
+                    if aggregate {
+                        None
+                    } else {
+                        Some(self.nodes.expr_iter(id, false))
+                    }
+                    .into_iter()
+                    .flatten()
+                },
                 *col,
             )
             .expressions()
@@ -623,9 +637,18 @@ impl Plan {
             unreachable!("expected having node");
         };
 
-        let has_refs = PostOrder::new(
+        let has_refs = PostOrder::new_by_node(
             &self.nodes,
-            |x| self.nodes.aggregate_iter(x, false),
+            |id, node| {
+                let aggregate = matches!(&node, Node::Expression(expr) if expr.is_aggregate_fun());
+                if aggregate {
+                    None
+                } else {
+                    Some(self.nodes.expr_iter(id, false))
+                }
+                .into_iter()
+                .flatten()
+            },
             *filter,
         )
         .expressions()
