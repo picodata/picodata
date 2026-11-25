@@ -234,6 +234,28 @@ fn linker_test() {
     assert_eq!(buckets, &expected);
 }
 
+/// A subquery in an `IN` list adds the buckets of its rows to those of the
+/// other values.
+#[test]
+fn subquery_in_list_takes_buckets_of_its_rows() {
+    let sql = r#"SELECT "FIRST_NAME" FROM "test_space" WHERE "id" IN (1, (
+        SELECT "identification_number" FROM "hash_testing" WHERE "identification_number" > 1
+    ))"#;
+    let coordinator = RouterRuntimeMock::new();
+    let mut query = ExecutingQuery::from_text_and_params(&coordinator, sql, vec![]).unwrap();
+    let motion_id = query.get_motion_id(0, 0);
+    let policy = get_motion_policy(query.get_exec_plan().get_ir_plan(), motion_id);
+    assert!(matches!(policy, MotionPolicy::Segment(_)), "{policy:?}");
+    query
+        .get_mut_exec_plan()
+        .set_motion_vtable(&motion_id, virtual_table_23(None), &coordinator)
+        .unwrap();
+    let top = query.get_exec_plan().get_ir_plan().get_top().unwrap();
+    let bucket = |v: i64| coordinator.determine_bucket_id(&[&Value::from(v)]).unwrap();
+    let expected = Buckets::new_filtered([1, 2, 3].into_iter().map(bucket).collect());
+    assert_eq!(expected, query.bucket_discovery(top).unwrap());
+}
+
 #[test]
 fn union_linker_test() {
     let sql = r#"SELECT * FROM (

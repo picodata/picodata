@@ -806,6 +806,60 @@ fn tbl_join_tuple_constant_condition1() {
     assert_eq!(Buckets::new_filtered(bucket_set), buckets);
 }
 
+/// An `IN` list the expansion into `OR` leaves, here lifted from the outer
+/// `IN` by folding of `X = true`, takes the buckets of all its values.
+#[test]
+fn raw_in_list_takes_every_value() {
+    let key = |k: i64| buckets_of_key(&[Value::from(k)]);
+    let one_two_three = key(1).disjunct(&key(2)).disjunct(&key(3));
+    for sql in [
+        "select a from t5 where (a in (1, 2, 3)) in (true)",
+        "select a from t5 where (a in (2, 1, 3)) in (true)",
+        "select a from t5 where (a in (1, 2, 3)) in (true, true)",
+        "select a from t5 where true in (a in (1, 2, 3))",
+        "select a from t5 where ((a in (1, 2, 3)) in (true)) is true",
+        "select a from t5 where (a in (1, 2, 3)) in (true) and b = 1",
+        "delete from t5 where (a in (1, 2, 3)) in (true)",
+        "update t5 set b = 1 where (a in (1, 2, 3)) in (true)",
+    ] {
+        assert_eq!(one_two_three, discover(sql, vec![]), "{sql}");
+    }
+    let sql = "select a from t5 where (a in ($1, $2, $3)) in (true)";
+    let params = vec![Value::from(1), Value::from(2), Value::from(3)];
+    assert_eq!(one_two_three, discover(sql, params));
+    // `a = NULL` matches no row, so NULL adds no bucket.
+    let sql = "select a from t5 where (a in (null, 2, 3)) in (true)";
+    assert_eq!(key(2).disjunct(&key(3)), discover(sql, vec![]));
+    let sql = "select a from t5 where (a in (1, 2, 3)) in (true) and a = 2";
+    assert_eq!(key(2), discover(sql, vec![]));
+    // Read by their first values, the lists had no bucket in common.
+    let sql = "select a from t5 where (a in (1, 2, 3)) in (true) and (a in (2, 3, 4)) in (true)";
+    assert_eq!(key(2).disjunct(&key(3)), discover(sql, vec![]));
+    let sql = "select a from t5 where (bucket_id in (1, 2, 3)) in (true)";
+    let buckets = Buckets::new_filtered([1, 2, 3].into_iter().collect());
+    assert_eq!(buckets, discover(sql, vec![]));
+    // `1 = a or 1 = 2`.
+    let sql = "select a from t5 where (1 in (2, a)) in (true)";
+    assert_eq!(key(1), discover(sql, vec![]));
+}
+
+/// An `IN` list with a value that restricts nothing may match on any bucket.
+/// The derived table keeps the list from the expansion into `OR`.
+#[test]
+fn raw_in_list_with_any_value_takes_all() {
+    for sql in [
+        "select a from t5 where (a in (1, b)) in (true)",
+        "select a from t5 where (1 in (a, b)) in (true)",
+        "select a from t5 where (5 in (a, b - 2)) in (true)",
+        "select a from (select a, b from t5) s where a in (1, b)",
+        "select a from (select a, b from t5) s where 1 in (a, b)",
+        "select a from (select a, b from t5) s where 5 in (a, b - 2)",
+        "select a from t5 where a in (1, (select 2))",
+    ] {
+        assert_eq!(Buckets::All, discover(sql, vec![]), "{sql}");
+    }
+}
+
 #[test]
 fn tbl_join_cross_table_constant_conditions1() {
     let query = r#"

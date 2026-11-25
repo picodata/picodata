@@ -727,16 +727,53 @@ impl Plan {
             {
                 return Ok(Some(key_buckets));
             }
+        } else if !matches!(&left, Expression::Row(row) if row.list().len() > 1) {
+            // A list of values for the left side. A wider row on the left is
+            // compared with the rows of a subquery: lists of rows are not
+            // supported.
+            return self
+                .get_buckets_from_in_list(left_id, &left, right_id, &right, resolver, hashed);
         }
-        self.get_buckets_from_cmp(*op, left_id, &left, right_id, &right, resolver, hashed)
+        self.get_buckets_from_cmp(left_id, &left, right_id, &right, resolver, hashed)
     }
 
-    /// [`Self::get_buckets_from_expr`] of `left op right`, where `op` is `=`
-    /// or `IN` and `key = constant` is already checked.
-    #[allow(clippy::too_many_arguments)]
+    /// [`Self::get_buckets_from_expr`] of `left IN (v1, ..., vn)` with one
+    /// value on the left: the union of the buckets of each `left = vi`, as
+    /// for the `OR` chain the list expands into. The expansion leaves the list
+    /// when it has a subquery or a column of a derived table in it, and
+    /// folding of `X = true` lifts a list left inside another `IN`. A subquery
+    /// on the right is the only item of the list.
+    fn get_buckets_from_in_list<'p, R: BucketsResolver>(
+        &'p self,
+        left_id: NodeId,
+        left: &Expression<'p>,
+        right_id: NodeId,
+        right: &Expression<'p>,
+        resolver: &R,
+        hashed: Option<&RefCell<HashedKeys<'p, R::Buckets>>>,
+    ) -> Result<Option<R::Buckets>, SbroadError> {
+        let mut buckets: Option<R::Buckets> = None;
+        for &item_id in Self::row_ids(right, &right_id) {
+            let item = self.get_expression_node(item_id)?;
+            let item_buckets =
+                self.get_buckets_from_cmp(left_id, left, item_id, &item, resolver, hashed)?;
+            // An item that restricts nothing lets the list match on any bucket.
+            let Some(item_buckets) = item_buckets else {
+                return Ok(None);
+            };
+            buckets = Some(match buckets {
+                Some(buckets) => buckets.disjunct_owned(item_buckets),
+                None => item_buckets,
+            });
+        }
+        Ok(buckets)
+    }
+
+    /// [`Self::get_buckets_from_expr`] of `left = right`, also of a row `IN`
+    /// the rows of a subquery: a row of the subquery that matches is equal
+    /// to the left row.
     fn get_buckets_from_cmp<'p, R: BucketsResolver>(
         &'p self,
-        op: Bool,
         left_id: NodeId,
         left: &Expression<'p>,
         right_id: NodeId,
@@ -745,25 +782,22 @@ impl Plan {
         hashed: Option<&RefCell<HashedKeys<'p, R::Buckets>>>,
     ) -> Result<Option<R::Buckets>, SbroadError> {
         // Conjunction of everything collected for this expression.
-        // The only case several `Buckets` are conjuncted here is `Eq`.
         let mut buckets = None;
         let tier = self.tier.as_ref();
 
-        if op == Bool::Eq {
-            // The expression is a conjunct of a DNF chain, so a `FALSE` or `NULL`
-            // comparison of constants rejects every row of the chain.
-            if self.constants_reject_eq(left, right)? {
-                return Ok(Some(R::Buckets::new_empty()));
-            }
-            // Try to collect buckets from an explicit `bucket_id = value` predicate.
-            self.collect_buckets_from_bucket_id_eq(
-                Self::row_ids(left, &left_id),
-                Self::row_ids(right, &right_id),
-                resolver,
-                tier,
-                &mut buckets,
-            )?;
+        // The expression is a conjunct of a DNF chain, so a `FALSE` or `NULL`
+        // comparison of constants rejects every row of the chain.
+        if self.constants_reject_eq(left, right)? {
+            return Ok(Some(R::Buckets::new_empty()));
         }
+        // Try to collect buckets from an explicit `bucket_id = value` predicate.
+        self.collect_buckets_from_bucket_id_eq(
+            Self::row_ids(left, &left_id),
+            Self::row_ids(right, &right_id),
+            resolver,
+            tier,
+            &mut buckets,
+        )?;
 
         // Try to collect buckets from expression of type `sharding_key = value`
         let pairs = [
@@ -779,6 +813,7 @@ impl Plan {
                 Expression::Row(row) => row.list(),
                 Expression::Constant(_)
                 | Expression::Reference(_)
+                | Expression::SubQueryReference(_)
                 | Expression::Parameter(_)
                 | Expression::CurrentUser(_) => slice::from_ref(&right_id),
                 _ => continue,
@@ -809,7 +844,9 @@ impl Plan {
                 // was specially added in order to fulfill `Eq` of `In` conditions).
                 let motion_id: Option<_> = match right_expr {
                     Expression::Row(_) => self.get_motion_from_row(right_id)?,
-                    Expression::Reference(_) => self.get_motion_from_ref(right_id)?,
+                    Expression::Reference(_) | Expression::SubQueryReference(_) => {
+                        self.get_motion_from_ref(right_id)?
+                    }
                     _ => None,
                 };
 
@@ -835,13 +872,8 @@ impl Plan {
                 // In the end (when `conjunct` function is called) we will leave buckets
                 // which satisfy `(a, b) = (0, 1)`.
                 for positions in keys {
-                    // For cases with composite keys, we check that the condition fields
-                    // are at least the size of the composite key.
-                    // E.g. t1 sharded by (a, b), and we have query, with single value of
-                    // the condition:
-                    // `SELECT * FROM t1 JOIN t1 AS t ON 1 IN (t.a, t.b)`
-                    // Since in this case it is not possible to calculate the buckets,
-                    // therefore there is no need for further action.
+                    // A composite key needs a value for each of its columns, which
+                    // a shorter right side can't give.
                     if positions.len() > right_columns.len() {
                         continue;
                     }
@@ -849,15 +881,7 @@ impl Plan {
                     let mut has_current_user = false;
                     let mut is_fixed_key = true;
                     for position in positions {
-                        // Since the sides in the "In" query can be of different lengths,
-                        // we need to find a suitable position, as if they were the
-                        // same length.
-                        let pos = if op == Bool::In {
-                            *position % right_columns.len()
-                        } else {
-                            *position
-                        };
-                        let right_column_id = *right_columns.get(pos).ok_or_else(|| {
+                        let right_column_id = *right_columns.get(*position).ok_or_else(|| {
                             SbroadError::NotFound(
                                 Entity::Column,
                                 format_smolstr!("at position {position} for right row"),
@@ -1017,15 +1041,9 @@ impl Plan {
         ) {
             // A top `=` is not `key = constant`, so it is not checked again.
             let expr_buckets = match eq {
-                Some((left_id, left, right_id, right)) => self.get_buckets_from_cmp(
-                    Bool::Eq,
-                    left_id,
-                    &left,
-                    right_id,
-                    &right,
-                    resolver,
-                    hashed,
-                )?,
+                Some((left_id, left, right_id, right)) => {
+                    self.get_buckets_from_cmp(left_id, &left, right_id, &right, resolver, hashed)?
+                }
                 None => self.get_buckets_from_expr(expr, resolver, hashed)?,
             };
             let expr_buckets = expr_buckets.unwrap_or_else(|| default_buckets.clone());
