@@ -23,16 +23,18 @@ use sql_protocol::dml::update::{
     CoreUpdateDataSource, UpdateDataSource, UpdateSharedKeyDataSource,
 };
 use sql_protocol::dql_encoder::{
-    ColumnType, DQLCacheMissDataSource, DQLDataSource, DQLOptions, MsgpackEncode,
+    ColumnType, DQLOptions, DqlCacheMissPacket, DqlPacket, MsgpackEncode,
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::{hash_map, HashMap, HashSet};
 use std::io::Write;
+use std::iter::Enumerate;
 use std::ops::Not;
 use std::rc::Rc;
-use tarantool::msgpack::{Context, Encode};
+use std::slice;
+use tarantool::msgpack::{self, Context, Encode};
 
 /// Adapter for a slice to satisfy protocol trait MsgpackEncode
-struct ArrayMsgpackEncoder<'e, V>
+pub struct ArrayMsgpackEncoder<'e, V>
 where
     V: Encode,
 {
@@ -67,6 +69,74 @@ pub struct DqlProtocol {
     plan: Rc<ExecutionPlan>,
 }
 
+/// The DQL message of the router.
+pub type DqlProtocolPacket<'a> = DqlPacket<
+    Versions<'a, u32>,
+    Versions<'a, [u32; 2]>,
+    VTables<'a>,
+    ArrayMsgpackEncoder<'a, Value>,
+>;
+
+/// The entries of a schema version map of the plan.
+#[derive(Clone)]
+pub struct Versions<'a, K>(hash_map::Iter<'a, K, u64>);
+
+impl<K: Copy> Iterator for Versions<'_, K> {
+    type Item = (K, u64);
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        self.0.next().map(|(key, version)| (*key, *version))
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.0.size_hint()
+    }
+}
+
+impl<K: Copy> ExactSizeIterator for Versions<'_, K> {}
+
+/// The virtual tables of a DQL message with their rows.
+#[derive(Clone)]
+pub struct VTables<'a>(hash_map::Iter<'a, SmolStr, Rc<VirtualTable>>);
+
+impl<'a> Iterator for VTables<'a> {
+    type Item = (&'a str, VTableRows<'a>);
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        let (name, table) = self.0.next()?;
+        let rows = VTableRows(table.get_tuples().iter().enumerate());
+        Some((name.as_str(), rows))
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.0.size_hint()
+    }
+}
+
+impl ExactSizeIterator for VTables<'_> {}
+
+/// The rows of a virtual table in a DQL message, numbered by their position.
+#[derive(Clone)]
+pub struct VTableRows<'a>(Enumerate<slice::Iter<'a, VTableTuple>>);
+
+impl<'a> Iterator for VTableRows<'a> {
+    type Item = VirtualTableTupleEncoder<'a>;
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        let (pk, tuple) = self.0.next()?;
+        Some(VirtualTableTupleEncoder::new(tuple, pk as u64))
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.0.size_hint()
+    }
+}
+
+impl ExactSizeIterator for VTableRows<'_> {}
+
 impl DqlProtocol {
     /// Returns the plan id used by the remote SQL cache.
     pub fn plan_id(&self) -> u64 {
@@ -88,64 +158,36 @@ impl DqlProtocol {
 
     /// Encodes local SQL parameter values as msgpack.
     pub fn encoded_params(&self) -> Vec<u8> {
-        tarantool::msgpack::encode(&self.params)
-    }
-}
-
-impl DQLDataSource for DqlProtocol {
-    fn get_table_schema_info(&self) -> impl ExactSizeIterator<Item = (u32, u64)> {
-        self.plan
-            .get_ir_plan()
-            .table_version_map
-            .iter()
-            .map(|(k, v)| (*k, *v))
+        msgpack::encode(&self.params)
     }
 
-    fn get_index_schema_info(&self) -> impl ExactSizeIterator<Item = ([u32; 2], u64)> {
-        self.plan
-            .get_ir_plan()
-            .index_version_map
-            .iter()
-            .map(|(k, v)| (*k, *v))
-    }
-
-    fn get_plan_id(&self) -> u64 {
-        self.plan_id
-    }
-
-    fn get_sender_id(&self) -> u64 {
-        self.sender_id
-    }
-
-    fn get_request_id(&self) -> &str {
+    /// Returns the id of the request that the plan belongs to.
+    pub fn request_id(&self) -> &str {
         self.plan.get_request_id()
     }
 
-    fn get_vtables(
-        &self,
-    ) -> impl ExactSizeIterator<Item = (&str, impl ExactSizeIterator<Item = impl MsgpackEncode>)>
-    {
-        self.vtables.iter().map(|(name, table)| {
-            (
-                name.as_str(),
-                table
-                    .get_tuples()
-                    .iter()
-                    .enumerate()
-                    .map(|(pk, tuple)| VirtualTableTupleEncoder::new(tuple, pk as u64)),
-            )
-        })
+    /// Returns schema versions of the tables that the statement reads.
+    pub fn table_schema_info(&self) -> Versions<'_, u32> {
+        Versions(self.plan.get_ir_plan().table_version_map.iter())
     }
 
-    fn get_options(&self) -> DQLOptions {
-        self.plan
-            .get_ir_plan()
-            .effective_options
-            .to_protocol_options()
+    /// Returns schema versions of the indexes that the statement uses.
+    pub fn index_schema_info(&self) -> Versions<'_, [u32; 2]> {
+        Versions(self.plan.get_ir_plan().index_version_map.iter())
     }
 
-    fn get_params(&self) -> impl MsgpackEncode {
-        ArrayMsgpackEncoder::new(self.params.as_slice())
+    /// The protocol message for this DQL. It borrows the virtual tables and
+    /// the parameters, so the message can be encoded more than one time.
+    pub fn packet(&self) -> DqlProtocolPacket<'_> {
+        DqlPacket {
+            table_schema_info: self.table_schema_info(),
+            index_schema_info: self.index_schema_info(),
+            plan_id: self.plan_id,
+            sender_id: self.sender_id,
+            vtables: VTables(self.vtables.iter()),
+            options: self.options(),
+            params: ArrayMsgpackEncoder::new(&self.params),
+        }
     }
 }
 
@@ -194,20 +236,20 @@ impl DeleteFullDataSource for FullDeleteData {
 }
 
 /// Protocol data for a delete whose target rows come from a DQL data source.
-pub struct FilteredDeleteData<'a, D: DQLDataSource> {
+pub struct FilteredDeleteData<'a> {
     core: DeleteCoreData,
     types: Vec<Column>,
     pattern: TupleBuilderPattern,
-    dql_data: &'a D,
+    dql_data: &'a DqlProtocol,
 }
 
-impl<'a, D: DQLDataSource> FilteredDeleteData<'a, D> {
+impl<'a> FilteredDeleteData<'a> {
     /// Creates filtered delete protocol data.
     pub fn new(
         core: DeleteCoreData,
         types: Vec<Column>,
         pattern: TupleBuilderPattern,
-        dql_data: &'a D,
+        dql_data: &'a DqlProtocol,
     ) -> Self {
         Self {
             core,
@@ -218,7 +260,7 @@ impl<'a, D: DQLDataSource> FilteredDeleteData<'a, D> {
     }
 }
 
-impl<D: DQLDataSource> CoreDeleteDataSource for FilteredDeleteData<'_, D> {
+impl CoreDeleteDataSource for FilteredDeleteData<'_> {
     fn get_request_id(&self) -> &str {
         &self.core.request_id
     }
@@ -230,7 +272,7 @@ impl<D: DQLDataSource> CoreDeleteDataSource for FilteredDeleteData<'_, D> {
     }
 }
 
-impl<D: DQLDataSource> DeleteFilteredDataSource for FilteredDeleteData<'_, D> {
+impl DeleteFilteredDataSource for FilteredDeleteData<'_> {
     fn get_column_types(&self) -> impl ExactSizeIterator<Item = ColumnType> {
         self.types.iter().map(|x| x.r#type.into())
     }
@@ -239,8 +281,8 @@ impl<D: DQLDataSource> DeleteFilteredDataSource for FilteredDeleteData<'_, D> {
         ArrayMsgpackEncoder::new(self.pattern.as_slice())
     }
 
-    fn get_dql_data_source(&self) -> &impl DQLDataSource {
-        self.dql_data
+    fn get_dql_packet(&self) -> impl MsgpackEncode {
+        self.dql_data.packet()
     }
 }
 
@@ -390,20 +432,20 @@ impl MsgpackEncode for InsertTupleEncoder<'_> {
 }
 
 /// Protocol data for an insert that materializes tuples from a DQL source.
-pub struct LocalInsertData<'a, D: DQLDataSource> {
+pub struct LocalInsertData<'a> {
     core: InsertCoreData,
     types: Vec<Column>,
     pattern: TupleBuilderPattern,
-    dql_data: &'a D,
+    dql_data: &'a DqlProtocol,
 }
 
-impl<'a, D: DQLDataSource> LocalInsertData<'a, D> {
+impl<'a> LocalInsertData<'a> {
     /// Creates local insert protocol data.
     pub fn new(
         core: InsertCoreData,
         types: Vec<Column>,
         pattern: TupleBuilderPattern,
-        dql_data: &'a D,
+        dql_data: &'a DqlProtocol,
     ) -> Self {
         Self {
             core,
@@ -414,7 +456,7 @@ impl<'a, D: DQLDataSource> LocalInsertData<'a, D> {
     }
 }
 
-impl<D: DQLDataSource> CoreInsertDataSource for LocalInsertData<'_, D> {
+impl CoreInsertDataSource for LocalInsertData<'_> {
     fn get_request_id(&self) -> &str {
         &self.core.request_id
     }
@@ -429,7 +471,7 @@ impl<D: DQLDataSource> CoreInsertDataSource for LocalInsertData<'_, D> {
     }
 }
 
-impl<D: DQLDataSource> InsertMaterializedDataSource for LocalInsertData<'_, D> {
+impl InsertMaterializedDataSource for LocalInsertData<'_> {
     fn get_column_types(&self) -> impl ExactSizeIterator<Item = ColumnType> {
         self.types.iter().map(|x| x.r#type.into())
     }
@@ -438,8 +480,8 @@ impl<D: DQLDataSource> InsertMaterializedDataSource for LocalInsertData<'_, D> {
         ArrayMsgpackEncoder::new(self.pattern.as_slice())
     }
 
-    fn get_dql_data_source(&self) -> &impl DQLDataSource {
-        self.dql_data
+    fn get_dql_packet(&self) -> impl MsgpackEncode {
+        self.dql_data.packet()
     }
 }
 
@@ -587,20 +629,20 @@ impl MsgpackEncode for UpdateTupleEncoder<'_> {
 }
 
 /// Protocol data for an update that materializes tuples from a DQL source.
-pub struct LocalUpdateData<'a, D: DQLDataSource> {
+pub struct LocalUpdateData<'a> {
     core: UpdateCoreData,
     types: Vec<Column>,
     pattern: TupleBuilderPattern,
-    dql_data: &'a D,
+    dql_data: &'a DqlProtocol,
 }
 
-impl<'a, D: DQLDataSource> LocalUpdateData<'a, D> {
+impl<'a> LocalUpdateData<'a> {
     /// Creates local update protocol data.
     pub fn new(
         core: UpdateCoreData,
         types: Vec<Column>,
         pattern: TupleBuilderPattern,
-        dql_data: &'a D,
+        dql_data: &'a DqlProtocol,
     ) -> Self {
         Self {
             core,
@@ -611,7 +653,7 @@ impl<'a, D: DQLDataSource> LocalUpdateData<'a, D> {
     }
 }
 
-impl<D: DQLDataSource> CoreUpdateDataSource for LocalUpdateData<'_, D> {
+impl CoreUpdateDataSource for LocalUpdateData<'_> {
     fn get_request_id(&self) -> &str {
         &self.core.request_id
     }
@@ -626,15 +668,15 @@ impl<D: DQLDataSource> CoreUpdateDataSource for LocalUpdateData<'_, D> {
     }
 }
 
-impl<D: DQLDataSource> UpdateDataSource for LocalUpdateData<'_, D> {
+impl UpdateDataSource for LocalUpdateData<'_> {
     fn get_column_types(&self) -> impl ExactSizeIterator<Item = ColumnType> {
         self.types.iter().map(|x| x.r#type.into())
     }
     fn get_builder(&self) -> impl MsgpackEncode {
         ArrayMsgpackEncoder::new(self.pattern.as_slice())
     }
-    fn get_dql_data_source(&self) -> &impl DQLDataSource {
-        self.dql_data
+    fn get_dql_packet(&self) -> impl MsgpackEncode {
+        self.dql_data.packet()
     }
 }
 
@@ -679,7 +721,7 @@ impl TryFrom<&DqlProtocol> for ExecutionCacheMissData {
 
     fn try_from(value: &DqlProtocol) -> Result<Self, Self::Error> {
         let sql = {
-            let plan_id = value.get_plan_id();
+            let plan_id = value.plan_id();
             let sp = SyntaxPlan::new(&value.plan, value.sql_top_id, Snapshot::Oldest)?;
             let on = OrderedSyntaxNodes::try_from(sp)?;
             let a = on.to_syntax_data()?;
@@ -701,29 +743,30 @@ impl TryFrom<&DqlProtocol> for ExecutionCacheMissData {
     }
 }
 
-impl DQLCacheMissDataSource for ExecutionCacheMissData {
-    fn get_table_schema_info(&self) -> impl ExactSizeIterator<Item = (u32, u64)> {
-        self.schema_info
-            .table_version_map
-            .iter()
-            .map(|(k, v)| (*k, *v))
-    }
-    fn get_index_schema_info(&self) -> impl ExactSizeIterator<Item = ([u32; 2], u64)> {
-        self.schema_info
-            .index_version_map
-            .iter()
-            .map(|(k, v)| (*k, *v))
-    }
-    fn get_vtables_metadata(
+impl ExecutionCacheMissData {
+    /// The protocol message for this cache-miss response. It borrows the
+    /// data, so the message can be encoded more than one time.
+    #[allow(clippy::type_complexity)]
+    pub fn packet(
         &self,
-    ) -> impl ExactSizeIterator<Item = (&str, impl ExactSizeIterator<Item = (&str, ColumnType)>)>
-    {
-        self.vtables_meta
-            .iter()
-            .map(|(k, v)| (k.as_str(), v.iter().map(|(name, ty)| (name.as_str(), *ty))))
-    }
-    fn get_sql(&self) -> &str {
-        self.sql.as_str()
+    ) -> DqlCacheMissPacket<
+        '_,
+        Versions<'_, u32>,
+        Versions<'_, [u32; 2]>,
+        impl ExactSizeIterator<Item = (&str, impl ExactSizeIterator<Item = (&str, ColumnType)>)>
+            + Clone
+            + '_,
+    > {
+        let versions = &self.schema_info;
+        DqlCacheMissPacket {
+            table_schema_info: Versions(versions.table_version_map.iter()),
+            index_schema_info: Versions(versions.index_version_map.iter()),
+            vtables_metadata: self.vtables_meta.iter().map(|(name, columns)| {
+                let columns = columns.iter().map(|(column, ty)| (column.as_str(), *ty));
+                (name.as_str(), columns)
+            }),
+            sql: self.sql.as_str(),
+        }
     }
 }
 

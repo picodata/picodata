@@ -1,7 +1,7 @@
 use crate::dml::dml_type::DMLType::Insert;
 use crate::dml::dml_type::{write_dml_header, write_dml_with_sql_header};
-use crate::dql::{write_dql_packet_data, write_tuples, DQLPacketPayloadIterator};
-use crate::dql_encoder::{ColumnType, DQLDataSource, MsgpackEncode};
+use crate::dql::{write_tuples, DecodedDqlPacket};
+use crate::dql_encoder::{ColumnType, MsgpackEncode};
 use crate::error::ProtocolError;
 use crate::iterators::{MsgpackArrayIterator, TupleIterator};
 use crate::msgpack::skip_value;
@@ -177,7 +177,7 @@ impl<'a> Iterator for InsertIterator<'a> {
 pub trait InsertMaterializedDataSource: CoreInsertDataSource {
     fn get_column_types(&self) -> impl ExactSizeIterator<Item = ColumnType>;
     fn get_builder(&self) -> impl MsgpackEncode;
-    fn get_dql_data_source(&self) -> &impl DQLDataSource;
+    fn get_dql_packet(&self) -> impl MsgpackEncode;
 }
 
 pub fn write_insert_materialized_packet(
@@ -200,7 +200,7 @@ pub fn write_insert_materialized_packet(
     let builder = data.get_builder();
     builder.encode_into(w)?;
 
-    write_dql_packet_data(w, data.get_dql_data_source())?;
+    data.get_dql_packet().encode_into(w)?;
 
     Ok(())
 }
@@ -222,7 +222,7 @@ pub enum InsertMaterializedResult<'a> {
     ConflictPolicy(ConflictPolicy),
     Columns(MsgpackArrayIterator<'a, ColumnType>),
     Builder(&'a [u8]),
-    DqlInfo(DQLPacketPayloadIterator<'a>),
+    DqlInfo(DecodedDqlPacket<'a>),
 }
 
 impl fmt::Display for InsertMaterializedResult<'_> {
@@ -317,11 +317,11 @@ impl<'a> InsertMaterializedIterator<'a> {
         Ok(payload)
     }
 
-    fn get_dql_info(&mut self) -> Result<DQLPacketPayloadIterator<'a>, ProtocolError> {
+    fn get_dql_info(&mut self) -> Result<DecodedDqlPacket<'a>, ProtocolError> {
         debug_assert_eq!(self.state, InsertMaterializedState::DqlInfo);
         let start = self.raw_payload.position() as usize;
         let data = &self.raw_payload.get_ref()[start..];
-        let info = DQLPacketPayloadIterator::new(data)?;
+        let info = DecodedDqlPacket::decode(data)?;
         self.raw_payload
             .seek(SeekFrom::End(0))
             .expect("failed to seek");
@@ -370,8 +370,9 @@ impl<'a> Iterator for InsertMaterializedIterator<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dql::DQLResult;
-    use crate::dql_encoder::test::{TestDQLDataSource, TestDQLEncoderBuilder};
+    use crate::dql_encoder::test::{
+        assert_test_dql_packet, TestDQLDataSource, TestDQLEncoderBuilder,
+    };
     use crate::message_type::MessageType;
     use rmp::decode::read_str_len;
 
@@ -427,8 +428,8 @@ mod tests {
             TestPureTupleEncoder::new(&self.builder)
         }
 
-        fn get_dql_data_source(&self) -> &impl DQLDataSource {
-            self.dql_encoder.as_ref().unwrap()
+        fn get_dql_packet(&self) -> impl MsgpackEncode {
+            self.dql_encoder.as_ref().unwrap().packet()
         }
     }
 
@@ -580,53 +581,8 @@ mod tests {
                 InsertMaterializedResult::Builder(actual) => {
                     assert_eq!(actual, vec![146, 12, 14]);
                 }
-                InsertMaterializedResult::DqlInfo(dql_info) => {
-                    for elem in dql_info {
-                        match elem.unwrap() {
-                            DQLResult::TableSchemaInfo(schema_info) => {
-                                assert_eq!(schema_info.len(), 1);
-                                for res in schema_info {
-                                    let (t_id, ver) = res.unwrap();
-                                    assert_eq!(t_id, 12);
-                                    assert_eq!(ver, 138);
-                                }
-                            }
-                            DQLResult::IndexSchemaInfo(schema_info) => {
-                                assert_eq!(schema_info.len(), 1);
-                                for res in schema_info {
-                                    let (t_id, ver) = res.unwrap();
-                                    assert_eq!(t_id, [12, 12]);
-                                    assert_eq!(ver, 138);
-                                }
-                            }
-                            DQLResult::PlanId(plan_id) => {
-                                assert_eq!(plan_id, 14235593344027757343);
-                            }
-                            DQLResult::SenderId(sender_id) => {
-                                assert_eq!(sender_id, 42);
-                            }
-                            DQLResult::Vtables(vtables) => {
-                                assert_eq!(vtables.len(), 1);
-                                for res in vtables {
-                                    let (name, tuples) = res.unwrap();
-                                    assert_eq!(name, "_tmp_1302_");
-                                    assert_eq!(tuples.len(), 2);
-                                    let mut actual = Vec::with_capacity(2);
-                                    for tuple in tuples {
-                                        let tuple = tuple.unwrap();
-                                        actual.push(tuple);
-                                    }
-                                }
-                            }
-                            DQLResult::Options(options) => {
-                                assert_eq!(options.sql_motion_row_max, 123);
-                                assert_eq!(options.sql_vdbe_opcode_max, 456);
-                            }
-                            DQLResult::Params(params) => {
-                                assert_eq!(params, vec![147, 204, 138, 123, 205, 1, 176]);
-                            }
-                        }
-                    }
+                InsertMaterializedResult::DqlInfo(packet) => {
+                    assert_test_dql_packet(packet, 14235593344027757343)
                 }
             }
         }

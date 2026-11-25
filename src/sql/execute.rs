@@ -53,9 +53,8 @@ use sql_protocol::dml::insert::{
 use sql_protocol::dml::update::{
     UpdateIterator, UpdateResult, UpdateSharedKeyIterator, UpdateSharedKeyResult,
 };
-use sql_protocol::dql::{DQLCacheMissResult, DQLPacketPayloadIterator, DQLResult};
-use sql_protocol::dql_encoder::{ColumnType, DQLOptions};
-use sql_protocol::dql_encoder::{DQLDataSource, MsgpackEncode};
+use sql_protocol::dql::{DecodedDqlCacheMissPacket, DecodedDqlPacket, VTablesMetadata};
+use sql_protocol::dql_encoder::{ColumnType, DQLOptions, MsgpackEncode};
 use sql_protocol::error::ProtocolError;
 use sql_protocol::iterators::{MsgpackMapIterator, TupleIterator};
 use std::collections::HashMap;
@@ -259,7 +258,7 @@ impl PlanInfo for ProtocolExecutionInfo<'_> {
 struct ProtocolCacheMissExecution<'b> {
     schema_info: SchemaInfo,
     plan_id: u64,
-    vtable_metadata: MsgpackMapIterator<'b, &'b str, Vec<(&'b str, ColumnType)>>,
+    vtable_metadata: VTablesMetadata<'b>,
     sql: &'b str,
 }
 
@@ -447,16 +446,15 @@ where
     })?;
 
     let buf = raw.0.as_slice();
-    let mut cache_miss_info = sql_protocol::dql::DQLCacheMissPayloadIterator::new(buf)?;
+    let cache_miss_info = DecodedDqlCacheMissPacket::decode(buf)?;
 
-    let table_schema_info = protocol_get!(cache_miss_info, DQLCacheMissResult::TableSchemaInfo);
-    let index_schema_info = protocol_get!(cache_miss_info, DQLCacheMissResult::IndexSchemaInfo);
-
-    let mut table_versions =
-        VersionMap::with_capacity_and_hasher(table_schema_info.len() as usize, RepeatableState);
+    let mut table_versions = VersionMap::with_capacity_and_hasher(
+        cache_miss_info.table_schema_info.len(),
+        RepeatableState,
+    );
     let mut index_versions =
-        HashMap::with_capacity_and_hasher(index_schema_info.len() as usize, RepeatableState);
-    for schema in table_schema_info {
+        HashMap::with_capacity_and_hasher(cache_miss_info.index_schema_info.len(), RepeatableState);
+    for schema in cache_miss_info.table_schema_info {
         let (table, version) = schema?;
         if version != get_table_version_by_id(table)? {
             return Err(SbroadError::OutdatedStorageSchema());
@@ -464,7 +462,7 @@ where
         table_versions.insert(table, version);
     }
 
-    for index_schema in index_schema_info {
+    for index_schema in cache_miss_info.index_schema_info {
         let (pk, version) = index_schema?;
         if version != get_index_version_by_pk(pk[0], pk[1])? {
             return Err(SbroadError::OutdatedStorageSchema());
@@ -481,14 +479,11 @@ where
 
         Ok(())
     } else {
-        let metadata = protocol_get!(cache_miss_info, DQLCacheMissResult::VtablesMetadata);
-        let sql = protocol_get!(cache_miss_info, DQLCacheMissResult::Sql);
-
         let miss_info = ProtocolCacheMissExecution {
             schema_info: SchemaInfo::new(table_versions, index_versions),
             plan_id,
-            vtable_metadata: metadata,
-            sql,
+            vtable_metadata: cache_miss_info.vtables_metadata,
+            sql: cache_miss_info.sql,
         };
 
         match sql_execute::<R>(runtime, info, &miss_info, port)? {
@@ -593,37 +588,34 @@ where
 pub(crate) fn dql_execute<'p, 'b, R: Vshard + QueryCache>(
     runtime: &R,
     request_id: &str,
-    mut info: DQLPacketPayloadIterator<'b>,
+    packet: DecodedDqlPacket<'b>,
     port: &mut impl Port<'p>,
     timeout: Duration,
 ) -> Result<(), SbroadError>
 where
     R::Cache: StorageCache<LockRef = TempTableLockRef>,
 {
-    let table_schema_info = protocol_get!(info, DQLResult::TableSchemaInfo);
-    let index_schema_info = protocol_get!(info, DQLResult::IndexSchemaInfo);
-
-    for schema in table_schema_info {
+    for schema in packet.table_schema_info {
         let (table, version) = schema?;
         if version != get_table_version_by_id(table)? {
             return Err(SbroadError::OutdatedStorageSchema());
         }
     }
 
-    for index_schema in index_schema_info {
+    for index_schema in packet.index_schema_info {
         let (pk, version) = index_schema?;
         if version != get_index_version_by_pk(pk[0], pk[1])? {
             return Err(SbroadError::OutdatedStorageSchema());
         }
     }
 
-    let plan_id = protocol_get!(info, DQLResult::PlanId);
-    let sender_id = protocol_get!(info, DQLResult::SenderId);
+    let plan_id = packet.plan_id;
+    let sender_id = packet.sender_id;
 
     let info = ProtocolExecutionInfo {
-        vtables: protocol_get!(info, DQLResult::Vtables),
-        options: protocol_get!(info, DQLResult::Options),
-        params: protocol_get!(info, DQLResult::Params),
+        vtables: packet.vtables,
+        options: packet.options,
+        params: packet.params,
     };
 
     let res = execute_dql_with_cache(
@@ -695,14 +687,14 @@ where
     res
 }
 
-fn validate_dql_source_schema(dql: &impl DQLDataSource) -> Result<(), SbroadError> {
-    for (table, version) in dql.get_table_schema_info() {
+fn validate_dql_source_schema(dql: &DqlProtocol) -> Result<(), SbroadError> {
+    for (table, version) in dql.table_schema_info() {
         if version != get_table_version_by_id(table)? {
             return Err(SbroadError::OutdatedStorageSchema());
         }
     }
 
-    for (pk, version) in dql.get_index_schema_info() {
+    for (pk, version) in dql.index_schema_info() {
         if version != get_index_version_by_pk(pk[0], pk[1])? {
             return Err(SbroadError::OutdatedStorageSchema());
         }

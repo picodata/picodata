@@ -39,7 +39,7 @@ use sql_ir::ir::value::{try_parse_datetime, Value};
 use sql_protocol::decode::{ProtocolMessage, ProtocolMessageType};
 use sql_protocol::dml::dml_type::DMLType;
 use sql_protocol::dml::insert::{write_insert_packet, InsertIterator, InsertResult};
-use sql_protocol::dql::{write_dql_packet, DQLPacketPayloadIterator, DQLResult};
+use sql_protocol::dql::DecodedDqlPacket;
 use sql_protocol::msgpack::ByteCounter;
 
 /// A router with the table of `benchmark/batched-inserts` as `t`, and a
@@ -199,10 +199,12 @@ fn dql_source(count: usize) -> DqlProtocol {
 
 /// The same two passes as in `encode_insert`.
 fn encode_dql(source: &DqlProtocol) -> Vec<u8> {
+    let request_id = source.request_id();
+    let packet = source.packet();
     let mut counter = ByteCounter::default();
-    write_dql_packet(&mut counter, source).unwrap();
+    packet.encode(&mut counter, request_id).unwrap();
     let mut buf = Vec::with_capacity(counter.bytes());
-    write_dql_packet(&mut buf, source).unwrap();
+    packet.encode(&mut buf, request_id).unwrap();
     buf
 }
 
@@ -231,35 +233,25 @@ fn decode_insert(bytes: &[u8]) -> usize {
 fn decode_dql(bytes: &[u8]) -> usize {
     let msg = ProtocolMessage::decode_from_bytes(bytes).unwrap();
     assert_eq!(msg.msg_type, ProtocolMessageType::Dql);
-    let iter = DQLPacketPayloadIterator::new(msg.payload).unwrap();
+    let packet = DecodedDqlPacket::decode(msg.payload).unwrap();
     let mut total = msg.request_id.len();
-    for field in iter {
-        match field.unwrap() {
-            DQLResult::TableSchemaInfo(map) => {
-                for entry in map {
-                    total += entry.unwrap().1 as usize;
-                }
-            }
-            DQLResult::IndexSchemaInfo(map) => {
-                for entry in map {
-                    total += entry.unwrap().1 as usize;
-                }
-            }
-            DQLResult::PlanId(id) => total += (id & 0xff) as usize,
-            DQLResult::SenderId(id) => total += id as usize,
-            DQLResult::Vtables(vtables) => {
-                for entry in vtables {
-                    let (name, tuples) = entry.unwrap();
-                    total += name.len();
-                    for tuple in tuples {
-                        total += tuple.unwrap().len();
-                    }
-                }
-            }
-            DQLResult::Options(options) => total += options.sql_motion_row_max as usize,
-            DQLResult::Params(params) => total += params.len(),
+    for entry in packet.table_schema_info {
+        total += entry.unwrap().1 as usize;
+    }
+    for entry in packet.index_schema_info {
+        total += entry.unwrap().1 as usize;
+    }
+    total += (packet.plan_id & 0xff) as usize;
+    total += packet.sender_id as usize;
+    for entry in packet.vtables {
+        let (name, tuples) = entry.unwrap();
+        total += name.len();
+        for tuple in tuples {
+            total += tuple.unwrap().len();
         }
     }
+    total += packet.options.sql_motion_row_max as usize;
+    total += packet.params.len();
     total
 }
 

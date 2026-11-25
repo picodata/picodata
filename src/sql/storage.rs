@@ -41,7 +41,7 @@ use sql::ir::node::NodeId;
 use sql::ir::tree::Snapshot;
 use sql::ir::value::Value;
 use sql_protocol::decode::{ProtocolMessage, ProtocolMessageType};
-use sql_protocol::dql::DQLPacketPayloadIterator;
+use sql_protocol::dql::DecodedDqlPacket;
 use sql_protocol::dql_encoder::ColumnType;
 use sql_protocol::error::ProtocolError;
 use sql_protocol::iterators::TupleIterator;
@@ -890,7 +890,7 @@ impl StorageRuntime {
     ) -> Result<(), SbroadError> {
         match package.msg_type {
             ProtocolMessageType::Dql => {
-                let info = DQLPacketPayloadIterator::new(package.payload)?;
+                let info = DecodedDqlPacket::decode(package.payload)?;
                 dql_execute(self, package.request_id, info, port, timeout)?;
             }
             ProtocolMessageType::Dml(_) | ProtocolMessageType::LocalDml(_) => {

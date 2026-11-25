@@ -50,37 +50,46 @@ pub struct DQLOptions {
     pub sql_vdbe_opcode_max: u64,
 }
 
-pub trait DQLDataSource {
-    fn get_table_schema_info(&self) -> impl ExactSizeIterator<Item = (u32, u64)>;
-
-    fn get_index_schema_info(&self) -> impl ExactSizeIterator<Item = ([u32; 2], u64)>;
-
-    fn get_plan_id(&self) -> u64;
-
-    fn get_sender_id(&self) -> u64;
-
-    fn get_request_id(&self) -> &str;
-
-    fn get_vtables(
-        &self,
-    ) -> impl ExactSizeIterator<Item = (&str, impl ExactSizeIterator<Item = impl MsgpackEncode>)>;
-
-    fn get_options(&self) -> DQLOptions;
-
-    fn get_params(&self) -> impl MsgpackEncode;
+/// A DQL request of the router to a storage.
+///
+/// The router gives iterators over its plan and virtual tables, the storage
+/// gets cursors over the received message, see
+/// [`crate::dql::DecodedDqlPacket`]. Only the maps and the rows are read
+/// lazily; `decode` reads the other fields at once.
+#[derive(Clone)]
+pub struct DqlPacket<T, I, V, P> {
+    /// Versions of the tables the statement reads, by table id.
+    pub table_schema_info: T,
+    /// Versions of the indexes the statement uses, by `[table id, index id]`.
+    pub index_schema_info: I,
+    pub plan_id: u64,
+    pub sender_id: u64,
+    /// Rows of the virtual tables, by the name of the temporary table.
+    pub vtables: V,
+    pub options: DQLOptions,
+    /// The parameters, a msgpack array.
+    pub params: P,
 }
 
-pub trait DQLCacheMissDataSource {
-    fn get_table_schema_info(&self) -> impl ExactSizeIterator<Item = (u32, u64)>;
-    fn get_index_schema_info(&self) -> impl ExactSizeIterator<Item = ([u32; 2], u64)>;
-    fn get_vtables_metadata(
-        &self,
-    ) -> impl ExactSizeIterator<Item = (&str, impl ExactSizeIterator<Item = (&str, ColumnType)>)>;
-    fn get_sql(&self) -> &str;
+/// The reply to a storage that does not have the statement in its cache.
+///
+/// Like [`DqlPacket`], it is generic over its maps: the router gives
+/// iterators over its plan, the storage gets cursors over the received
+/// message, see [`crate::dql::DecodedDqlCacheMissPacket`].
+#[derive(Clone)]
+pub struct DqlCacheMissPacket<'a, T, I, M> {
+    pub table_schema_info: T,
+    pub index_schema_info: I,
+    /// Column names and types of the virtual tables, by the name of the
+    /// temporary table.
+    pub vtables_metadata: M,
+    pub sql: &'a str,
 }
 
+#[cfg(test)]
 pub(crate) mod test {
     use super::*;
+    use crate::dql::DecodedDqlPacket;
     use std::collections::HashMap;
     use std::io::Write;
 
@@ -130,25 +139,21 @@ pub(crate) mod test {
         }
     }
 
-    #[allow(dead_code)]
     pub struct TestDQLEncoderBuilder {
         encoder: TestDQLDataSource,
     }
 
     impl TestDQLEncoderBuilder {
-        #[allow(dead_code)]
         pub fn new() -> Self {
             TestDQLEncoderBuilder {
                 encoder: TestDQLDataSource::default(),
             }
         }
 
-        #[allow(dead_code)]
         pub fn build(self) -> TestDQLDataSource {
             self.encoder
         }
 
-        #[allow(dead_code)]
         pub fn set_schema_info(
             mut self,
             schema_info: (HashMap<u32, u64>, HashMap<[u32; 2], u64>),
@@ -156,42 +161,34 @@ pub(crate) mod test {
             self.encoder.schema_info = schema_info;
             self
         }
-        #[allow(dead_code)]
         pub fn set_plan_id(mut self, plan_id: u64) -> Self {
             self.encoder.plan_id = plan_id;
             self
         }
-        #[allow(dead_code)]
         pub fn set_sender_id(mut self, sender_id: u64) -> Self {
             self.encoder.sender_id = sender_id;
             self
         }
-        #[allow(dead_code)]
         pub fn set_meta(mut self, meta: HashMap<String, Vec<(String, ColumnType)>>) -> Self {
             self.encoder.meta = meta;
             self
         }
-        #[allow(dead_code)]
         pub fn set_sql(mut self, sql: String) -> Self {
             self.encoder.sql = sql;
             self
         }
-        #[allow(dead_code)]
         pub fn set_request_id(mut self, request_id: String) -> Self {
             self.encoder.request_id = request_id;
             self
         }
-        #[allow(dead_code)]
         pub fn set_vtables(mut self, vtables: HashMap<String, Vec<Vec<u64>>>) -> Self {
             self.encoder.vtables = vtables;
             self
         }
-        #[allow(dead_code)]
         pub fn set_options(mut self, options: DQLOptions) -> Self {
             self.encoder.options = options;
             self
         }
-        #[allow(dead_code)]
         pub fn set_params(mut self, params: Vec<u64>) -> Self {
             self.encoder.params = params;
             self
@@ -211,67 +208,77 @@ pub(crate) mod test {
         pub params: Vec<u64>,
     }
 
-    impl DQLDataSource for TestDQLDataSource {
-        fn get_table_schema_info(&self) -> impl ExactSizeIterator<Item = (u32, u64)> {
-            self.schema_info.0.iter().map(|(k, v)| (*k, *v))
-        }
-
-        fn get_index_schema_info(&self) -> impl ExactSizeIterator<Item = ([u32; 2], u64)> {
-            self.schema_info.1.iter().map(|(k, v)| (*k, *v))
-        }
-
-        fn get_plan_id(&self) -> u64 {
-            self.plan_id
-        }
-
-        fn get_sender_id(&self) -> u64 {
-            self.sender_id
-        }
-
-        fn get_request_id(&self) -> &str {
-            self.request_id.as_str()
-        }
-
-        fn get_vtables(
+    impl TestDQLDataSource {
+        #[allow(clippy::type_complexity)]
+        pub fn packet(
             &self,
-        ) -> impl ExactSizeIterator<Item = (&str, impl ExactSizeIterator<Item = impl MsgpackEncode>)>
-        {
-            self.vtables.iter().map(|(k, v)| {
-                (
-                    k.as_str(),
-                    v.iter()
-                        .enumerate()
-                        .map(|(pk, tuple)| TestTupleEncoder::new(tuple, pk as u64)),
-                )
-            })
+        ) -> DqlPacket<
+            impl ExactSizeIterator<Item = (u32, u64)> + Clone + '_,
+            impl ExactSizeIterator<Item = ([u32; 2], u64)> + Clone + '_,
+            impl ExactSizeIterator<
+                    Item = (
+                        &str,
+                        impl ExactSizeIterator<Item = impl MsgpackEncode + '_> + '_,
+                    ),
+                > + Clone
+                + '_,
+            TestParamEncoder<'_>,
+        > {
+            DqlPacket {
+                table_schema_info: self.schema_info.0.iter().map(|(k, v)| (*k, *v)),
+                index_schema_info: self.schema_info.1.iter().map(|(k, v)| (*k, *v)),
+                plan_id: self.plan_id,
+                sender_id: self.sender_id,
+                vtables: self.vtables.iter().map(|(k, v)| {
+                    let rows = v.iter().enumerate();
+                    let rows = rows.map(|(pk, tuple)| TestTupleEncoder::new(tuple, pk as u64));
+                    (k.as_str(), rows)
+                }),
+                options: self.options,
+                params: TestParamEncoder::new(&self.params),
+            }
         }
 
-        fn get_options(&self) -> DQLOptions {
-            self.options
-        }
-
-        fn get_params(&self) -> impl MsgpackEncode {
-            TestParamEncoder::new(&self.params)
+        #[allow(clippy::type_complexity)]
+        pub fn cache_miss_packet(
+            &self,
+        ) -> DqlCacheMissPacket<
+            '_,
+            impl ExactSizeIterator<Item = (u32, u64)> + Clone + '_,
+            impl ExactSizeIterator<Item = ([u32; 2], u64)> + Clone + '_,
+            impl ExactSizeIterator<Item = (&str, impl ExactSizeIterator<Item = (&str, ColumnType)>)>
+                + Clone
+                + '_,
+        > {
+            DqlCacheMissPacket {
+                table_schema_info: self.schema_info.0.iter().map(|(k, v)| (*k, *v)),
+                index_schema_info: self.schema_info.1.iter().map(|(k, v)| (*k, *v)),
+                vtables_metadata: self
+                    .meta
+                    .iter()
+                    .map(|(k, v)| (k.as_str(), v.iter().map(|(k, t)| (k.as_str(), *t)))),
+                sql: &self.sql,
+            }
         }
     }
 
-    impl DQLCacheMissDataSource for TestDQLDataSource {
-        fn get_table_schema_info(&self) -> impl ExactSizeIterator<Item = (u32, u64)> {
-            self.schema_info.0.iter().map(|(k, v)| (*k, *v))
+    /// Checks a decoded packet against the data that the DML tests encode.
+    pub fn assert_test_dql_packet(packet: DecodedDqlPacket<'_>, plan_id: u64) {
+        let tables = packet.table_schema_info.map(Result::unwrap);
+        assert_eq!(tables.collect::<Vec<_>>(), [(12, 138)]);
+        let indexes = packet.index_schema_info.map(Result::unwrap);
+        assert_eq!(indexes.collect::<Vec<_>>(), [([12, 12], 138)]);
+        assert_eq!(packet.plan_id, plan_id);
+        assert_eq!(packet.sender_id, 42);
+        assert_eq!(packet.vtables.len(), 1);
+        for vtable in packet.vtables {
+            let (name, tuples) = vtable.unwrap();
+            assert_eq!(name, "_tmp_1302_");
+            let tuples = tuples.map(Result::unwrap).collect::<Vec<_>>();
+            assert_eq!(tuples, [[148, 1, 2, 3, 0], [148, 3, 2, 1, 1]]);
         }
-        fn get_index_schema_info(&self) -> impl ExactSizeIterator<Item = ([u32; 2], u64)> {
-            self.schema_info.1.iter().map(|(k, v)| (*k, *v))
-        }
-        fn get_vtables_metadata(
-            &self,
-        ) -> impl ExactSizeIterator<Item = (&str, impl ExactSizeIterator<Item = (&str, ColumnType)>)>
-        {
-            self.meta
-                .iter()
-                .map(|(k, v)| (k.as_str(), v.iter().map(|(k, t)| (k.as_str(), *t))))
-        }
-        fn get_sql(&self) -> &str {
-            &self.sql
-        }
+        assert_eq!(packet.options.sql_motion_row_max, 123);
+        assert_eq!(packet.options.sql_vdbe_opcode_max, 456);
+        assert_eq!(packet.params, vec![147, 204, 138, 123, 205, 1, 176]);
     }
 }

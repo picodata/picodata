@@ -54,8 +54,7 @@ use sql_protocol::decode::{execute_read_response, SqlExecute, TupleIter};
 use sql_protocol::dml::delete::{write_delete_filtered_packet, write_delete_full_packet};
 use sql_protocol::dml::insert::{write_insert_materialized_packet, write_insert_packet};
 use sql_protocol::dml::update::{write_update_packet, write_update_shared_key_packet};
-use sql_protocol::dql::write_dql_packet;
-use sql_protocol::dql_encoder::{DQLDataSource, DQLOptions};
+use sql_protocol::dql_encoder::{DQLOptions, MsgpackEncode};
 use sql_protocol::encode::write_metadata;
 use std::borrow::Cow;
 use std::cell::{Cell, LazyCell};
@@ -143,7 +142,7 @@ impl QueryMetaStorage {
     }
 
     fn put(&self, plan: DqlProtocol) -> Result<CacheGuard, SbroadError> {
-        let key = MetaKey::new(plan.get_request_id(), plan.get_plan_id());
+        let key = MetaKey::new(plan.request_id(), plan.plan_id());
         let mut metadata = self.query_meta.lock();
         let handle = match metadata.entry(key.clone()) {
             Entry::Vacant(e) => {
@@ -194,14 +193,18 @@ fn local_sender_id() -> SqlResult<u64> {
         .map(|node| node.raft_id)
 }
 
-fn encode_dql_tuple(data_source: &impl DQLDataSource) -> SqlResult<Tuple> {
+fn encode_dql_tuple(dql: &DqlProtocol) -> SqlResult<Tuple> {
+    let request_id = dql.request_id();
+    let packet = dql.packet();
     encode_tuple_with_reservation(
         |bc| {
-            write_dql_packet(bc, data_source)
+            packet
+                .encode(bc, request_id)
                 .map_err(|e| SbroadError::DispatchError(e.to_smolstr()))
         },
         |tb| {
-            write_dql_packet(tb, data_source)
+            packet
+                .encode(tb, request_id)
                 .map_err(|e| SbroadError::DispatchError(e.to_smolstr()))
         },
     )
@@ -1197,13 +1200,16 @@ pub(crate) fn build_cache_miss_dql_packet(request_id: &str, plan_id: u64) -> Sql
         .as_ref()
         .map_err(|e| SbroadError::DispatchError(e.to_smolstr()))?;
 
+    let packet = data_source.packet();
     encode_tuple_with_reservation(
         |bc| {
-            sql_protocol::dql::write_dql_cache_miss_packet(bc, data_source)
+            packet
+                .encode_into(bc)
                 .map_err(|e| SbroadError::DispatchError(e.to_smolstr()))
         },
         |tb| {
-            sql_protocol::dql::write_dql_cache_miss_packet(tb, data_source)
+            packet
+                .encode_into(tb)
                 .map_err(|e| SbroadError::DispatchError(e.to_smolstr()))
         },
     )
@@ -1231,7 +1237,7 @@ fn custom_plan_dispatch_dql<'p>(
         let data_source = build_dql_protocol_for_top(Rc::new(ex_plan), top_id, local_sender_id()?)?;
         let tuple = encode_dql_tuple(&data_source)?;
         first_args.insert(rs, tuple);
-        if Some(data_source.get_plan_id()) != extra_plan_id {
+        if Some(data_source.plan_id()) != extra_plan_id {
             exec_plan = Some(data_source);
         } else {
             extra_exec_plan = Some(data_source);
