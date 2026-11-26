@@ -510,9 +510,9 @@ cluster:
     i3 = cluster.add_instance(wait_online=False, tier="sync_tier")
     cluster.wait_online(WAIT_ONLINE_TIMEOUT * 2)
 
-    master_name = i1.replicaset_master_name()
-    master = next(i for i in [i1, i2, i3] if i.name == master_name)
-    replicas = [i for i in [i1, i2, i3] if i.name != master_name]
+    replicaset = i1.replicaset_name
+    assert replicaset
+    master, replicas = cluster.replicaset_instances(replicaset)
 
     # Create table and write initial data
     leader.sql('CREATE TABLE t (id INT NOT NULL, val TEXT, PRIMARY KEY (id)) DISTRIBUTED BY (id) IN TIER "sync_tier"')

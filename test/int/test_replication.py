@@ -14,6 +14,24 @@ from conftest import (
 )
 
 
+def make_config(storage_replication_factor: int) -> str:
+    """Returns config file contents in yaml format for a cluster with an arbiter
+    tier and a storage tier with a given replication factor.
+    """
+    return f"""
+cluster:
+    name: test
+    tier:
+        arbiter:
+            replication_factor: 1
+            can_vote: true
+            bucket_count: 0
+        storage:
+            replication_factor: {storage_replication_factor}
+            can_vote: false
+    """
+
+
 def wait_vclock(i: Instance, vclock_expected: dict[int, int]):
     def check_vclock():
         vclock_actual = i.eval("return box.info.vclock")
@@ -117,13 +135,16 @@ def test_replication_works(cluster: Cluster):
 
 
 def test_master_auto_switchover(cluster: Cluster):
-    # These guys are for quorum.
-    i1, i2, i3 = cluster.deploy(instance_count=3)
+    cluster.set_config_file(yaml=make_config(1))
+    leader = cluster.add_instance(wait_online=False, tier="arbiter")
     # These are being tested. The replication factor is 1, but the replicaset
     # has 3 members, so its synchro quorum is 2.
-    i4 = cluster.add_instance(wait_online=True, replicaset_name="r99")
-    i5 = cluster.add_instance(wait_online=True, replicaset_name="r99")
-    i6 = cluster.add_instance(wait_online=True, replicaset_name="r99")
+    replicaset = "r99"
+    cluster.add_instance(wait_online=False, replicaset_name=replicaset, tier="storage")
+    cluster.add_instance(wait_online=False, replicaset_name=replicaset, tier="storage")
+    cluster.add_instance(wait_online=False, replicaset_name=replicaset, tier="storage")
+    cluster.wait_online()
+    i4, [i5, i6] = cluster.replicaset_instances(replicaset)
 
     def check_synchro_quorum(*instances: Instance):
         for i in instances:
@@ -136,7 +157,7 @@ def test_master_auto_switchover(cluster: Cluster):
     def check_writable(i: Instance):
         assert not i.eval("return box.info.ro")
 
-    # i4 is master as the first member of the replicaset.
+    # i4 is master
     assert i4.replicaset_master_name() == i4.name
     Retriable().call(check_writable, i4)
     assert i5.eval("return box.info.ro")
@@ -154,7 +175,9 @@ def test_master_auto_switchover(cluster: Cluster):
     new_master.terminate()
     cluster.wait_has_states(new_master, "Offline", "Offline")
     cluster.wait_governor_status("idle")
-    assert i1.eval("return box.space._pico_replicaset:get(...).current_master_name", "r99") == new_master.name
+    assert leader.sql("SELECT current_master_name FROM _pico_replicaset WHERE name = ?", replicaset) == [
+        [new_master.name]
+    ]
     assert last_replica.eval("return box.info.ro")
 
     # Once the new master is back, the quorum is restored. The mastership is
@@ -194,7 +217,7 @@ def test_master_auto_switchover(cluster: Cluster):
     index, _ = cluster.cas(
         "update",
         "_pico_replicaset",
-        key=["r99"],
+        key=[replicaset],
         ops=[("=", "target_master_name", i4.name)],
     )
     cluster.raft_wait_index(index)
@@ -219,11 +242,14 @@ def get_vclock_without_local(i: Instance):
 
 
 def test_replication_sync_before_master_switchover(cluster: Cluster):
-    # These guys are for quorum.
-    i1, i2, i3 = cluster.deploy(instance_count=3)
+    cluster.set_config_file(yaml=make_config(1))
+    cluster.add_instance(wait_online=False, tier="arbiter")
     # These are being tested.
-    i4 = cluster.add_instance(wait_online=True, replicaset_name="r99")
-    i5 = cluster.add_instance(wait_online=True, replicaset_name="r99")
+    replicaset = "r99"
+    cluster.add_instance(wait_online=False, replicaset_name=replicaset, tier="storage")
+    cluster.add_instance(wait_online=False, replicaset_name=replicaset, tier="storage")
+    cluster.wait_online()
+    i4, [i5] = cluster.replicaset_instances(replicaset)
 
     # Make sure i5 will not be able to win the election
     i5.call("pico._inject_error", "TIMEOUT_WHEN_SYNCHING_BEFORE_PROMOTION_TO_MASTER", True)
@@ -239,14 +265,11 @@ def test_replication_sync_before_master_switchover(cluster: Cluster):
         """
     )
 
-    # Make sure i1 is leader.
-    cluster.wait_leader_elected()
-
     def switch_master_to(i: Instance):
         index, _ = cluster.cas(
             "update",
             "_pico_replicaset",
-            key=["r99"],
+            key=[replicaset],
             ops=[("=", "target_master_name", i.name)],
         )
         cluster.raft_wait_index(index)
@@ -337,27 +360,17 @@ def deploy_master_with_write_not_replicated_yet(cluster: Cluster) -> tuple[Insta
     and returns them. The master `i4` acknowledges `mytable[1]`, which the
     replicas don't receive: they are cut off from it, see `restore_replication`.
     """
-    cluster.set_config_file(
-        yaml="""
-cluster:
-    name: test
-    tier:
-        arbiter:
-            replication_factor: 1
-            can_vote: true
-            bucket_count: 0
-        storage:
-            replication_factor: 1
-            can_vote: false
-"""
-    )
+    cluster.set_config_file(yaml=make_config(1))
     # This guy is for raft quorum, it's always the raft leader.
     leader = cluster.add_instance(wait_online=True, tier="arbiter")
     # These are being tested. The replicaset has 3 members, so its synchro
     # quorum is 2: the replicas can elect one of them without the master.
-    i4 = cluster.add_instance(wait_online=True, tier="storage", replicaset_name="r99")
-    i5 = cluster.add_instance(wait_online=True, tier="storage", replicaset_name="r99")
-    i6 = cluster.add_instance(wait_online=True, tier="storage", replicaset_name="r99")
+    replicaset = "r99"
+    cluster.add_instance(wait_online=False, tier="storage", replicaset_name=replicaset)
+    cluster.add_instance(wait_online=False, tier="storage", replicaset_name=replicaset)
+    cluster.add_instance(wait_online=False, tier="storage", replicaset_name=replicaset)
+    cluster.wait_online()
+    i4, [i5, i6] = cluster.replicaset_instances(replicaset)
 
     def check_synchro_quorum(*instances: Instance):
         for i in instances:
@@ -406,6 +419,8 @@ cluster:
 
 def test_master_switchover_keeps_writes_not_replicated_yet(cluster: Cluster):
     leader, i4, i5, i6 = deploy_master_with_write_not_replicated_yet(cluster)
+    replicaset = i4.replicaset_name
+    assert replicaset
 
     def check_writable(i: Instance):
         assert not i.eval("return box.info.ro")
@@ -414,7 +429,7 @@ def test_master_switchover_keeps_writes_not_replicated_yet(cluster: Cluster):
     index, _ = cluster.cas(
         "update",
         "_pico_replicaset",
-        key=["r99"],
+        key=[replicaset],
         ops=[("=", "target_master_name", i5.name)],
     )
     cluster.raft_wait_index(index)
@@ -431,8 +446,7 @@ def test_master_switchover_keeps_writes_not_replicated_yet(cluster: Cluster):
 
     time.sleep(1)  # Give the governor a chance to promote i5 too early
     assert i5.eval("return box.info.ro")
-    [[current_master_name]] = leader.sql(""" SELECT current_master_name FROM _pico_replicaset WHERE name = 'r99' """)
-    assert current_master_name == i4.name
+    assert leader.sql("SELECT current_master_name FROM _pico_replicaset WHERE name = ?", replicaset) == [[i4.name]]
 
     restore_replication(i5)
     restore_replication(i6)
@@ -460,7 +474,7 @@ def test_master_switchover_keeps_writes_not_replicated_yet(cluster: Cluster):
     index, _ = cluster.cas(
         "update",
         "_pico_replicaset",
-        key=["r99"],
+        key=[replicaset],
         ops=[("=", "target_master_name", i4.name)],
     )
     cluster.raft_wait_index(index)
@@ -475,6 +489,8 @@ def test_master_switchover_keeps_writes_not_replicated_yet(cluster: Cluster):
 def test_master_dead_before_switchover_loses_writes_not_replicated_yet(cluster: Cluster):
     leader, i4, i5, i6 = deploy_master_with_write_not_replicated_yet(cluster)
     leader.sql("ALTER SYSTEM SET governor_auto_offline_timeout = 5")
+    replicaset = i4.replicaset_name
+    assert replicaset
 
     def check_writable(i: Instance):
         assert not i.eval("return box.info.ro")
@@ -487,7 +503,7 @@ def test_master_dead_before_switchover_loses_writes_not_replicated_yet(cluster: 
     index, _ = cluster.cas(
         "update",
         "_pico_replicaset",
-        key=["r99"],
+        key=[replicaset],
         ops=[("=", "target_master_name", i5.name)],
     )
     cluster.raft_wait_index(index)
@@ -550,29 +566,16 @@ def test_master_fenced_on_quorum_loss_promotes_itself_back(cluster: Cluster):
     # once it loses the connection to the majority of the replicaset. Once the
     # connection is back, the master promotes itself again: the replicas never
     # went Offline, so the governor has nothing to do.
-    cluster.set_config_file(
-        yaml="""
-cluster:
-    name: test
-    tier:
-        arbiter:
-            replication_factor: 1
-            can_vote: true
-            bucket_count: 0
-        storage:
-            replication_factor: 3
-            can_vote: false
-"""
-    )
+    cluster.set_config_file(yaml=make_config(3))
     leader = cluster.add_instance(wait_online=False, tier="arbiter")
     i1 = cluster.add_instance(wait_online=False, tier="storage")
     i2 = cluster.add_instance(wait_online=False, tier="storage")
     i3 = cluster.add_instance(wait_online=False, tier="storage")
     cluster.wait_online()
 
-    master_name = i1.replicaset_master_name()
-    master = next(i for i in [i1, i2, i3] if i.name == master_name)
-    replicas = [i for i in [i1, i2, i3] if i.name != master_name]
+    replicaset = i1.replicaset_name
+    assert replicaset
+    master, replicas = cluster.replicaset_instances(replicaset)
     master_id = master.eval("return box.info.id")
 
     def check_synchro_quorum(*instances: Instance):
@@ -665,20 +668,7 @@ def test_synchro_quorum_is_majority_of_replicaset_members(cluster: Cluster):
     # the replication factor of an async tier is. An offline member still
     # counts: it may be cut off rather than dead.
     cluster.set_service_password("secret")
-    cluster.set_config_file(
-        yaml="""
-cluster:
-    name: test
-    tier:
-        arbiter:
-            replication_factor: 1
-            can_vote: true
-            bucket_count: 0
-        storage:
-            replication_factor: 1
-            can_vote: false
-"""
-    )
+    cluster.set_config_file(yaml=make_config(1))
     cluster.add_instance(wait_online=True, tier="arbiter")
 
     i1 = cluster.add_instance(wait_online=True, tier="storage", replicaset_name="r1")
@@ -725,22 +715,10 @@ def test_joining_instance_does_not_count_in_synchro_quorum(cluster: Cluster):
     # replicaset for the synchro quorum. It can't vote before it's
     # replicating, and if it counted, any replication reconfiguration while
     # it's joining would fence the master.
-    cluster.set_config_file(
-        yaml="""
-cluster:
-    name: test
-    tier:
-        arbiter:
-            replication_factor: 1
-            can_vote: true
-            bucket_count: 0
-        storage:
-            replication_factor: 2
-            can_vote: false
-"""
-    )
-    leader = cluster.add_instance(wait_online=True, tier="arbiter")
-    i1 = cluster.add_instance(wait_online=True, tier="storage", replicaset_name="r1")
+    cluster.set_config_file(yaml=make_config(2))
+    leader = cluster.add_instance(wait_online=False, tier="arbiter")
+    i1 = cluster.add_instance(wait_online=False, tier="storage", replicaset_name="r1")
+    cluster.wait_online()
     Retriable().call(assert_synchro_quorum, 1, i1)
     Retriable().call(assert_election_leader, i1)
 
@@ -789,20 +767,7 @@ def test_restarted_instance_runs_elections_before_replication_is_configured(clus
     # from its local storage, before the governor configures the replication.
     # Otherwise it would start without elections, or with a quorum smaller
     # than the replicaset's, see `start_discover`.
-    cluster.set_config_file(
-        yaml="""
-cluster:
-    name: test
-    tier:
-        arbiter:
-            replication_factor: 1
-            can_vote: true
-            bucket_count: 0
-        storage:
-            replication_factor: 3
-            can_vote: false
-"""
-    )
+    cluster.set_config_file(yaml=make_config(3))
     leader = cluster.add_instance(wait_online=False, tier="arbiter")
     i1 = cluster.add_instance(wait_online=False, tier="storage")
     i2 = cluster.add_instance(wait_online=False, tier="storage")
@@ -810,9 +775,8 @@ cluster:
     cluster.wait_online()
     Retriable().call(assert_synchro_quorum, 2, i1, i2, i3)
 
-    master_name = i1.replicaset_master_name()
-    master = next(i for i in [i1, i2, i3] if i.name == master_name)
-    replica = next(i for i in [i1, i2, i3] if i.name != master_name)
+    assert i1.replicaset_name
+    master, [replica, *_] = cluster.replicaset_instances(i1.replicaset_name)
     Retriable().call(assert_election_leader, master)
 
     replica.terminate()
@@ -843,27 +807,16 @@ def test_master_failover_with_half_of_replicaset_offline(cluster: Cluster):
     # it's exactly half. The replicaset of 2 members is covered by e.g.
     # `test_master_switchover_during_ddl`, and more than half offline by
     # `test_master_auto_switchover`.
-    cluster.set_config_file(
-        yaml="""
-cluster:
-    name: test
-    tier:
-        arbiter:
-            replication_factor: 1
-            can_vote: true
-            bucket_count: 0
-        storage:
-            replication_factor: 1
-            can_vote: false
-"""
-    )
-    cluster.add_instance(wait_online=True, tier="arbiter")
-    members = [cluster.add_instance(wait_online=True, tier="storage", replicaset_name="r1") for _ in range(4)]
-    Retriable().call(assert_synchro_quorum, 3, *members)
+    cluster.set_config_file(yaml=make_config(1))
+    cluster.add_instance(wait_online=False, tier="arbiter")
+    replicaset = "r1"
+    for _ in range(4):
+        cluster.add_instance(wait_online=False, tier="storage", replicaset_name=replicaset)
+    cluster.wait_online()
 
-    master_name = members[0].replicaset_master_name()
-    old_master = next(i for i in members if i.name == master_name)
-    replica = next(i for i in members if i.name != master_name)
+    old_master, [replica, *live] = cluster.replicaset_instances(replicaset)
+    members = [old_master, replica, *live]
+    Retriable().call(assert_synchro_quorum, 3, *members)
     Retriable().call(assert_election_leader, old_master)
 
     # Take exactly half of the replicaset down, the master included. The
@@ -873,8 +826,6 @@ cluster:
     cluster.wait_governor_status("idle")
     old_master.terminate()
     cluster.wait_has_states(old_master, "Offline", "Offline")
-
-    live = [i for i in members if i not in (old_master, replica)]
 
     def check_master_changed():
         assert live[0].replicaset_master_name() != old_master.name
@@ -921,21 +872,22 @@ cluster:
 def test_expel_blocked_by_replicaset_master_switchover_to_online_replica(
     cluster: Cluster,
 ):
-    # These guys are for quorum.
-    i1, i2, i3 = cluster.deploy(instance_count=3)
+    cluster.set_config_file(yaml=make_config(1))
+    cluster.add_instance(wait_online=False, tier="arbiter")
     # These are being tested.
-    i4 = cluster.add_instance(wait_online=True, replicaset_name="r99")
-    i5 = cluster.add_instance(wait_online=True, replicaset_name="r99")
+    tier = "storage"
+    replicaset = "r99"
+    cluster.add_instance(wait_online=False, replicaset_name=replicaset, tier=tier)
+    cluster.add_instance(wait_online=False, replicaset_name=replicaset, tier=tier)
+    cluster.wait_online()
+    i4, [i5] = cluster.replicaset_instances(replicaset)
 
     # Make sure i5 will not be able to synchronize before promoting
     i5.call("pico._inject_error", "TIMEOUT_WHEN_SYNCHING_BEFORE_PROMOTION_TO_MASTER", True)
 
     # Do some storage modifications, which will need to be replicated.
-    i4.sql(""" CREATE TABLE mytable (id UNSIGNED PRIMARY KEY, value STRING) DISTRIBUTED BY (id) """)
+    i4.sql(f"CREATE TABLE mytable (id UNSIGNED PRIMARY KEY, value STRING) DISTRIBUTED BY (id) IN TIER {tier}")
     i4.sql(""" INSERT INTO mytable VALUES (0, 'foo'), (1, 'bar'), (2, 'baz') """)
-
-    # Make sure i1 is leader.
-    cluster.wait_leader_elected()
 
     # Initiate master switchover by expelling i4.
     with pytest.raises(CommandFailed) as e:
@@ -981,13 +933,17 @@ def test_expel_blocked_by_replicaset_master_switchover_to_offline_replica(
     # a replica is offline, so keep the stock governor rpc timeouts instead of
     # the CI-tuned ones.
     cluster.tune_timeouts = False
-    # These guys are for quorum.
-    i1, i2, i3 = cluster.deploy(instance_count=3, init_replication_factor=3)
+    cluster.set_config_file(yaml=make_config(2))
+    leader = cluster.add_instance(wait_online=False, tier="arbiter")
     # These are being tested.
-    i4 = cluster.add_instance(wait_online=True, replicaset_name="r99")
-    i5 = cluster.add_instance(wait_online=True, replicaset_name="r99")
+    tier = "storage"
+    replicaset = "r99"
+    cluster.add_instance(wait_online=False, replicaset_name=replicaset, tier=tier)
+    cluster.add_instance(wait_online=False, replicaset_name=replicaset, tier=tier)
+    cluster.wait_online()
+    i4, [i5] = cluster.replicaset_instances(replicaset)
 
-    # i4 is the replicaset master because it was added first
+    # i4 is the replicaset master
     [[master_name]] = i4.sql(
         """ SELECT current_master_name FROM _pico_replicaset WHERE name = ? """,
         i4.replicaset_name,
@@ -999,12 +955,9 @@ def test_expel_blocked_by_replicaset_master_switchover_to_offline_replica(
 
     # Do some storage modifications, which will need to be replicated.
     i4.sql(
-        """ CREATE TABLE mytable (id UNSIGNED PRIMARY KEY, value STRING) DISTRIBUTED BY (id) WAIT APPLIED LOCALLY """
+        f"CREATE TABLE mytable (id UNSIGNED PRIMARY KEY, value STRING) DISTRIBUTED BY (id) IN TIER {tier} WAIT APPLIED LOCALLY"
     )
     i4.sql(""" INSERT INTO mytable VALUES (0, 'foo'), (1, 'bar'), (2, 'baz') """)
-
-    # Make sure i1 is leader.
-    cluster.wait_leader_elected()
 
     # Initiate master switchover by expelling i4.
     with pytest.raises(CommandFailed) as e:
@@ -1015,7 +968,7 @@ def test_expel_blocked_by_replicaset_master_switchover_to_offline_replica(
     # promote i5 while it's offline. i4 has writes i5 doesn't, so it's not
     # expelled until then.
     def check_master_retargeted():
-        [[target_master_name]] = i1.sql(
+        [[target_master_name]] = leader.sql(
             """ SELECT target_master_name FROM _pico_replicaset WHERE name = ? """,
             i4.replicaset_name,
         )
@@ -1051,20 +1004,8 @@ def test_expel_blocked_by_replicaset_master_switchover_to_offline_replica(
 
 
 def test_offline_replicaset(cluster: Cluster):
-    cluster.set_config_file(
-        yaml="""
-cluster:
-    name: test
-    tier:
-        raft:
-            replication_factor: 1
-            can_vote: true
-        storage:
-            replication_factor: 2
-            can_vote: false
-"""
-    )
-    leader = cluster.add_instance(wait_online=False, tier="raft")
+    cluster.set_config_file(yaml=make_config(2))
+    leader = cluster.add_instance(wait_online=False, tier="arbiter")
     storage1 = cluster.add_instance(wait_online=False, tier="storage")
     storage2 = cluster.add_instance(wait_online=False, tier="storage")
     cluster.wait_online()
@@ -1275,8 +1216,11 @@ def test_stale_governor_replication_requests(cluster: Cluster):
 
 
 def test_fixing_broken_replication(cluster: Cluster):
-    i1 = cluster.add_instance(replicaset_name="default_1", wait_online=True)
-    i2 = cluster.add_instance(replicaset_name="default_1", wait_online=True)
+    replicaset = "default_1"
+    cluster.add_instance(replicaset_name=replicaset, wait_online=False)
+    cluster.add_instance(replicaset_name=replicaset, wait_online=False)
+    cluster.wait_online()
+    i1, [i2] = cluster.replicaset_instances(replicaset)
 
     assert not i1.eval("return box.info.ro"), "i1 should be master initially"
     assert i2.eval("return box.info.ro"), "i2 should be read-only initially"
@@ -1291,7 +1235,7 @@ def test_fixing_broken_replication(cluster: Cluster):
         i2.eval("box.schema.func.create('.my_func')")
 
     # repair replication
-    i1.sql("UPDATE _pico_replicaset SET target_config_version = target_config_version + 1 WHERE name = 'default_1'")
+    i1.sql("UPDATE _pico_replicaset SET target_config_version = target_config_version + 1 WHERE name = ?", replicaset)
     i2.raft_wait_index(i1.raft_get_index())
     cluster.wait_governor_status("idle")
 

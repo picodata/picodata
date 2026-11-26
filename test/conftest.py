@@ -3301,6 +3301,15 @@ class Cluster:
 
         return ret
 
+    def replicaset_instances(self, replicaset_name: str) -> tuple[Instance, list[Instance]]:
+        """Returns a pair of (replicaset master, list of other replicas) for a given replicaset."""
+        [[master_name]] = self.leader().sql(
+            "SELECT current_master_name FROM _pico_replicaset WHERE name = ?", replicaset_name
+        )
+        master = next(i for i in self.instances if i.name == master_name)
+        replicas = [i for i in self.instances if i.replicaset_name == replicaset_name and i.name != master_name]
+        return master, replicas
+
     def grant_box_privilege(self, user, privilege: str, object_type: str, object_name: Optional[str] = None):
         """
         Sometimes in our tests we go beyond picodata privilege model and need
