@@ -80,6 +80,7 @@ def test_no_wait_on_master_switchover(cluster: Cluster):
 
     # i1 is the current master of default_1
     assert i1.replicaset_master_name() == i1.name
+    v_master = cluster.master_change_counter("default_1")
 
     # i1 must not accept i2 as master
     vshard_block = "BLOCK_BEFORE_VSHARD_RECONFIGURATION"
@@ -95,6 +96,7 @@ def test_no_wait_on_master_switchover(cluster: Cluster):
     )
     cluster.raft_wait_index(index)
     i2.replicaset_master_name()  # wait for switchover to complete
+    assert cluster.master_change_counter("default_1") == v_master + 1
 
     lc_vshard.wait_matched()
 

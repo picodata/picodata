@@ -3328,6 +3328,13 @@ class Cluster:
         replicas = [i for i in self.instances if i.replicaset_name == replicaset_name and i.name != master_name]
         return master, replicas
 
+    def master_change_counter(self, replicaset_name: str) -> int:
+        """Returns _pico_replicaset.master_change_counter for the given replicaset."""
+        [[v_master]] = self.leader().sql(
+            "SELECT master_change_counter FROM _pico_replicaset WHERE name = ?", replicaset_name
+        )
+        return v_master
+
     def grant_box_privilege(self, user, privilege: str, object_type: str, object_name: Optional[str] = None):
         """
         Sometimes in our tests we go beyond picodata privilege model and need

@@ -47,6 +47,8 @@ def test_2_of_3_writable(cluster: Cluster):
     i1, i2, i3 = sorted(cluster.deploy(instance_count=3, init_replication_factor=3),
                         key=lambda i: i.name or "")
 
+    replicaset = i1.replicaset_name
+    assert replicaset
     master_name = i1.replicaset_master_name()
     assert i2.replicaset_master_name() == master_name
     assert i3.replicaset_master_name() == master_name
@@ -77,6 +79,8 @@ def test_2_of_3_writable(cluster: Cluster):
     wait_vclock(i3, rl_vclock)
     assert i3.eval("return box.space.test_space:select()") == [[1]]
 
+    v_master = cluster.master_change_counter(replicaset)
+
     master.terminate()
 
     old_master_name = master_name
@@ -88,6 +92,7 @@ def test_2_of_3_writable(cluster: Cluster):
 
     Retriable().call(check_master_changed)
     assert i3.replicaset_master_name() == master_name
+    assert cluster.master_change_counter(replicaset) == v_master + 1
 
     old_leader = master
     master = i2
@@ -163,12 +168,15 @@ def test_master_auto_switchover(cluster: Cluster):
     assert i5.eval("return box.info.ro")
     assert i6.eval("return box.info.ro")
 
+    v_master = cluster.master_change_counter(replicaset)
+
     # Terminate master to force switchover to one of the replicas.
     i4.terminate()
     new_master_name = i5.replicaset_master_name()
     assert new_master_name in (i5.name, i6.name)
     new_master, last_replica = (i5, i6) if new_master_name == i5.name else (i6, i5)
     Retriable().call(check_writable, new_master)
+    assert cluster.master_change_counter(replicaset) == v_master + 1
 
     # Terminate the new master too. The mastership is retargeted to the last
     # replica, but it's below the quorum, so it can't be elected.
@@ -179,6 +187,7 @@ def test_master_auto_switchover(cluster: Cluster):
         [new_master.name]
     ]
     assert last_replica.eval("return box.info.ro")
+    assert cluster.master_change_counter(replicaset) == v_master + 1
 
     # Once the new master is back, the quorum is restored. The mastership is
     # retargeted to the last replica, but a candidate only gets the vote of a
@@ -212,6 +221,7 @@ def test_master_auto_switchover(cluster: Cluster):
     master_vclock = master.eval("return box.info.vclock")
     del master_vclock[0]
     wait_vclock(i4, master_vclock)
+    assert cluster.master_change_counter(replicaset) == v_master + 2
 
     # Manually change master back to i4
     index, _ = cluster.cas(
@@ -228,6 +238,7 @@ def test_master_auto_switchover(cluster: Cluster):
     # The others are deposed when they receive i4's PROMOTE, which is
     # replicated after the promotion.
     Retriable().call(check_read_only, i5, i6)
+    assert cluster.master_change_counter(replicaset) == v_master + 3
 
 
 def get_vclock_without_local(i: Instance):
@@ -280,6 +291,8 @@ def test_replication_sync_before_master_switchover(cluster: Cluster):
     def check_writable(i: Instance):
         assert i.eval("return box.info.ro") is False
 
+    v_master = cluster.master_change_counter(replicaset)
+
     # Initiate master switchover.
     switch_master_to(i5)
 
@@ -292,6 +305,7 @@ def test_replication_sync_before_master_switchover(cluster: Cluster):
     # doesn't have. The new one isn't writable until it wins the election.
     Retriable().call(check_read_only, i4)
     assert i5.eval("return box.info.ro") is True
+    assert cluster.master_change_counter(replicaset) == v_master
 
     # The switchover is abandoned, and the mastership returns to the old
     # master. Nobody else has been promoted, so it's still the election
@@ -301,6 +315,7 @@ def test_replication_sync_before_master_switchover(cluster: Cluster):
 
     Retriable().call(check_writable, i4)
     assert i4.eval("return box.info.election.state") == "leader"
+    assert cluster.master_change_counter(replicaset) == v_master
     i4.eval("box.space.mytable:insert{4, 'after abandoned switchover'}")
     assert i5.eval("return box.info.ro") is True
 
@@ -317,6 +332,7 @@ def test_replication_sync_before_master_switchover(cluster: Cluster):
     # Wait until governor finishes with all the needed changes.
     assert i5.replicaset_master_name() == i5.name
     cluster.wait_governor_status("idle")
+    assert cluster.master_change_counter(replicaset) == v_master + 1
 
     # i5 has everything the old master had, the write made after the
     # abandoned switchover included.
@@ -425,6 +441,8 @@ def test_master_switchover_keeps_writes_not_replicated_yet(cluster: Cluster):
     def check_writable(i: Instance):
         assert not i.eval("return box.info.ro")
 
+    v_master = cluster.master_change_counter(replicaset)
+
     # Initiate master switchover. The replicas could elect i5 on their own.
     index, _ = cluster.cas(
         "update",
@@ -447,6 +465,7 @@ def test_master_switchover_keeps_writes_not_replicated_yet(cluster: Cluster):
     time.sleep(1)  # Give the governor a chance to promote i5 too early
     assert i5.eval("return box.info.ro")
     assert leader.sql("SELECT current_master_name FROM _pico_replicaset WHERE name = ?", replicaset) == [[i4.name]]
+    assert cluster.master_change_counter(replicaset) == v_master
 
     restore_replication(i5)
     restore_replication(i6)
@@ -949,6 +968,7 @@ def test_expel_blocked_by_replicaset_master_switchover_to_offline_replica(
         i4.replicaset_name,
     )
     assert master_name == i4.name
+    v_master = cluster.master_change_counter(replicaset)
 
     # Shutdown i5 so it's offline and can't become replicaset master.
     i5.terminate()
@@ -979,6 +999,7 @@ def test_expel_blocked_by_replicaset_master_switchover_to_offline_replica(
 
     # i4 does not become expelled until the switchover if finalized
     cluster.wait_has_states(i4, "Online", "Expelled")
+    assert cluster.master_change_counter(replicaset) == v_master
 
     # Restart i5 so it's able to become the new master.
     i5.start()
@@ -998,6 +1019,7 @@ def test_expel_blocked_by_replicaset_master_switchover_to_offline_replica(
         assert i5.eval("return box.info.ro") is False
 
     Retriable().call(check_writable)
+    assert cluster.master_change_counter(replicaset) == v_master + 1
     # i5 is also synchronized
     rows = i5.sql(""" SELECT * FROM mytable ORDER BY id """)
     assert rows == [[0, "foo"], [1, "bar"], [2, "baz"]]
@@ -1013,6 +1035,8 @@ def test_offline_replicaset(cluster: Cluster):
     counter = cluster.wait_governor_status("idle")
 
     assert storage1.replicaset_name == storage2.replicaset_name
+    replicaset1 = storage1.replicaset_name
+    assert replicaset1
 
     # Terminate the whole replicaset
     # NOTE: order of instance termination is reversed just to win some time
@@ -1060,9 +1084,10 @@ def test_offline_replicaset(cluster: Cluster):
     cluster.wait_has_states(storage2, "Offline", "Offline")
 
     [[current_master, target_master]] = leader.sql(
-        "SELECT current_master_name, target_master_name FROM _pico_replicaset WHERE name = ?", storage1.replicaset_name
+        "SELECT current_master_name, target_master_name FROM _pico_replicaset WHERE name = ?", replicaset1
     )
     assert current_master == target_master
+    v_master = cluster.master_change_counter(replicaset1)
 
     counter = cluster.wait_governor_status("idle")
 
@@ -1078,7 +1103,7 @@ def test_offline_replicaset(cluster: Cluster):
             WHERE i.name != target_master_name AND r.name = ?
         )
         """,
-        storage1.replicaset_name,
+        replicaset1,
     )
 
     # Bump a vshard config version to force governor do perform a step
@@ -1086,9 +1111,11 @@ def test_offline_replicaset(cluster: Cluster):
     cluster.wait_governor_status("idle", old_progress=counter)
 
     [[current_master, target_master]] = leader.sql(
-        "SELECT current_master_name, target_master_name FROM _pico_replicaset WHERE name = ?", storage1.replicaset_name
+        "SELECT current_master_name, target_master_name FROM _pico_replicaset WHERE name = ?", replicaset1
     )
+    # The switchover still hasn't finished, because everybody is Offline
     assert current_master != target_master
+    assert cluster.master_change_counter(replicaset1) == v_master
 
 
 def test_replication_rpc_protection_from_old_governor(cluster: Cluster):
@@ -1151,6 +1178,8 @@ def test_replication_promote_protection_from_old_governor(cluster: Cluster):
         "TermMismatch: operation request from different term",
     )
 
+    v_master = cluster.master_change_counter("r1")
+
     # update the replicaset configuration to set i2 as the new target master
     i1.sql("UPDATE _pico_replicaset SET target_master_name = ? WHERE name = 'r1'", i2.name)
 
@@ -1180,6 +1209,8 @@ def test_replication_promote_protection_from_old_governor(cluster: Cluster):
         assert not i2.eval("return box.info.ro"), "i2 should become master"
 
     Retriable().call(check_replication)
+    # the switchover the old governor started never got to the catalog, only the new one's did
+    assert cluster.master_change_counter("r1") == v_master + 1
 
 
 def test_stale_governor_replication_requests(cluster: Cluster):

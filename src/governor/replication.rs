@@ -355,6 +355,10 @@ pub fn handle_replicaset_master_election_promote<'i>(
             column_name!(Replicaset, current_master_name),
             &new_master_name,
         )?;
+        replicaset_dml.assign(
+            column_name!(Replicaset, master_change_counter),
+            replicaset.master_change_counter + 1,
+        )?;
 
         let mut bump_dml = vec![];
 
@@ -521,6 +525,10 @@ pub fn handle_replicaset_master_switchover<'i>(
         replicaset_dml.assign(
             column_name!(Replicaset, current_master_name),
             &new_master_name,
+        )?;
+        replicaset_dml.assign(
+            column_name!(Replicaset, master_change_counter),
+            replicaset.master_change_counter + 1,
         )?;
 
         let mut bump_dml = vec![];

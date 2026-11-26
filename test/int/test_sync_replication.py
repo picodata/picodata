@@ -517,6 +517,7 @@ cluster:
     # Create table and write initial data
     leader.sql('CREATE TABLE t (id INT NOT NULL, val TEXT, PRIMARY KEY (id)) DISTRIBUTED BY (id) IN TIER "sync_tier"')
     master.sql("INSERT INTO t VALUES (1, 'initial')")
+    v_master = cluster.master_change_counter(replicaset)
 
     # Terminate master
     master.terminate()
@@ -529,6 +530,7 @@ cluster:
     # new master becomes writable.
     new_master = Retriable().call(get_master_instance, *replicas)
     new_master.sql("INSERT INTO t VALUES (2, 'still_ok')")
+    assert cluster.master_change_counter(replicaset) == v_master + 1
 
     # Check RO, limbo owner and length
     assert not new_master.eval("return box.info.ro")
@@ -557,6 +559,8 @@ cluster:
         assert last_replica.eval("return box.info.synchro.queue.len") == 0
 
     Retriable().call(check_replica_box_info)
+    # Being retargeted to is not becoming the master: no promotion, no bump.
+    assert cluster.master_change_counter(replicaset) == v_master + 1
 
     # Writes are rejected: the replicaset is below synchro quorum.
     with pytest.raises(TarantoolError):
@@ -575,6 +579,9 @@ cluster:
     master.start_and_wait()
     new_master.start_and_wait()
     cluster.wait_governor_status("idle")
+    # The replica the mastership was retargeted to is promoted now that the
+    # quorum is back.
+    assert cluster.master_change_counter(replicaset) == v_master + 2
 
     # Writes are unblocked
     last_replica.sql("INSERT INTO t VALUES (4, 'final_ok')")
@@ -1449,6 +1456,8 @@ cluster:
 
     # Initiate manual master switchover
     replicaset_name = i1.replicaset_name
+    assert replicaset_name
+    v_master = cluster.master_change_counter(replicaset_name)
     index, _ = cluster.cas(
         "update",
         "_pico_replicaset",
@@ -1467,6 +1476,8 @@ cluster:
     # target wins. The target is still a read-only follower.
     assert master.eval("return box.info.ro") is False
     assert new_master.eval("return box.info.ro") is True
+    # and the counter is not bumped until the election is won
+    assert cluster.master_change_counter(replicaset_name) == v_master
 
     # Unblock the promotion
     new_master.call("pico._inject_error", "TIMEOUT_WHEN_SYNCHING_BEFORE_PROMOTION_TO_MASTER", False)
@@ -1478,6 +1489,7 @@ cluster:
     assert not new_master.eval("return box.info.ro")
     new_master_id = new_master.eval("return box.info.id")
     assert new_master.eval("return box.info.synchro.queue.owner") == new_master_id
+    assert cluster.master_change_counter(replicaset_name) == v_master + 1
 
     # The old master was deposed by the election and is read-only now.
     assert master.eval("return box.info.ro") is True
@@ -1542,15 +1554,19 @@ cluster:
     for i in instances:
         assert vshard_master_view(i) == [master.name, i is master]
 
+    replicaset_name = i1.replicaset_name
+    assert replicaset_name
+    v_master = cluster.master_change_counter(replicaset_name)
     index, _ = cluster.cas(
         "update",
         "_pico_replicaset",
-        key=[i1.replicaset_name],
+        key=[replicaset_name],
         ops=[("=", "target_master_name", new_master.name)],
     )
     cluster.raft_wait_index(index)
     assert i1.replicaset_master_name() == new_master.name
     cluster.wait_governor_status("idle")
+    assert cluster.master_change_counter(replicaset_name) == v_master + 1
 
     assert new_master.eval("return box.info.ro") is False
     assert master.eval("return box.info.ro") is True
@@ -1604,6 +1620,8 @@ cluster:
     # Voluntary switchover: retarget the master; the governor promotes the
     # target through an election, which deposes the incumbent.
     replicaset_name = i1.replicaset_name
+    assert replicaset_name
+    v_master = cluster.master_change_counter(replicaset_name)
     index, _ = cluster.cas(
         "update",
         "_pico_replicaset",
@@ -1615,6 +1633,7 @@ cluster:
 
     assert replica.eval("return box.info.ro") is False
     assert master.eval("return box.info.ro") is True
+    assert cluster.master_change_counter(replicaset_name) == v_master + 1
 
     # The unlogged table is not replicated, so the new master has no data.
     [[count]] = replica.sql("SELECT COUNT(*) FROM u")
@@ -1639,6 +1658,7 @@ cluster:
     cluster.wait_governor_status("idle")
 
     assert master.eval("return box.info.ro") is False
+    assert cluster.master_change_counter(replicaset_name) == v_master + 2
     [[count]] = master.sql("SELECT COUNT(*) FROM u")
     assert count == 0
 
@@ -2556,7 +2576,9 @@ cluster:
     cluster.wait_online(WAIT_ONLINE_TIMEOUT * 2)
 
     replicaset_name = i1.replicaset_name
+    assert replicaset_name
     master_name = i1.replicaset_master_name()
+    v_master = cluster.master_change_counter(replicaset_name)
     master = next(i for i in [i1, i2, i3] if i.name == master_name)
     # `loser` is the replica the governor will retarget mastership to once the
     # master dies (it is the only survivor at that point), and its promotion is
@@ -2610,6 +2632,8 @@ cluster:
 
     Retriable().call(retargeted_to_the_only_survivor)
     assert loser.eval("return box.info.ro")
+    # Retargeting the mastership is not changing the master yet
+    assert cluster.master_change_counter(replicaset_name) == v_master
 
     # The election leader the losing promotion reports back is the dead master
     # (nothing has bumped the term since it died), which is not an eligible
@@ -2645,6 +2669,9 @@ cluster:
         assert fallback.eval("return box.space.t:count()") == 1
 
     Retriable().call(fallback_promoted)
+    # One master change, even though the first promotion lost its election and
+    # the replicaset had to be retargeted.
+    assert cluster.master_change_counter(replicaset_name) == v_master + 1
 
     # The target which lost the election never became writable.
     assert loser.eval("return box.info.ro")
@@ -2700,7 +2727,9 @@ cluster:
     cluster.wait_online()
 
     replicaset_name = i1.replicaset_name
+    assert replicaset_name
     master_name = i1.replicaset_master_name()
+    v_master = cluster.master_change_counter(replicaset_name)
     master = next(i for i in [i1, i2] if i.name == master_name)
     # The only replica: the governor retargets mastership here once the master
     # is expelled, and this is the promotion which loses the election.
@@ -2750,6 +2779,8 @@ cluster:
         assert target_master == loser.name
 
     Retriable().call(stuck_mid_switchover)
+    # However many promotions lose the election, the master doesn't change
+    assert cluster.master_change_counter(replicaset_name) == v_master
 
     # The target which keeps losing never becomes writable, and since it never
     # actually wins an election, the instance on its way out is never deposed
@@ -2781,6 +2812,7 @@ cluster:
         assert loser.eval("return box.space.t:count()") == 1
 
     Retriable().call(survivor_is_the_master)
+    assert cluster.master_change_counter(replicaset_name) == v_master + 1
 
     # Writes still do not work: the survivor alone does not meet the synchro
     # quorum of the RF=2 tier.
