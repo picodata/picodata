@@ -366,15 +366,15 @@ def run_sqlancer(cmd: List[str], out: Path, timeout: int) -> tuple[int, Optional
         # SQLancer writes logs/ relative to its working directory.
         fuzzer = subprocess.Popen(cmd, cwd=out, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         assert fuzzer.stdout is not None
-        for line in fuzzer.stdout:
-            # The jar carries several logging backends, and slf4j says so on
-            # every run; keep it in the file, out of the console.
-            if not line.startswith("SLF4J: "):
-                sys.stdout.write(line)
-                sys.stdout.flush()
-            log.write(line)
-            progress = PROGRESS.search(line) or progress
         try:
+            for line in fuzzer.stdout:
+                # The jar carries several logging backends, and slf4j says so on
+                # every run; keep it in the file, out of the console.
+                if not line.startswith("SLF4J: "):
+                    sys.stdout.write(line)
+                    sys.stdout.flush()
+                log.write(line)
+                progress = PROGRESS.search(line) or progress
             # SQLancer bounds itself with --timeout-seconds; this only catches a
             # run that stops respecting it.
             return fuzzer.wait(timeout=timeout), progress
