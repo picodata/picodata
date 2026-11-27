@@ -476,90 +476,80 @@ impl Plan {
         top_id: NodeId,
         stop: Stage,
     ) -> Result<PlanningState, SbroadError> {
-        // Each `stage!` returns the state right before its pass would run if
-        // that pass is the stop point. The order of these lines *is* the
-        // pipeline order. `state` is passed as an ident arg so the return
-        // value binds to this function's local (macro hygiene).
-        let plan = self;
         let mut state = PlanningState::default();
+        self.run_passes_before(top_id, stop, &mut state)?;
+        Ok(state)
+    }
+
+    /// The passes of [`Plan::optimize_before`]. The state is returned once, by
+    /// the caller: a debug build gives each early `return` of it a stack slot
+    /// of its own, and the frame must stay small for the fiber stack.
+    fn run_passes_before(
+        &mut self,
+        top_id: NodeId,
+        stop: Stage,
+        state: &mut PlanningState,
+    ) -> Result<(), SbroadError> {
+        // Each `stage!` stops right before its pass if that pass is the stop
+        // point. The order of these lines *is* the pipeline order.
+        let plan = self;
         macro_rules! stage {
-            ($state:ident, $s:expr, $call:expr) => {
+            ($s:expr, $call:expr) => {
                 if stop == $s {
-                    return Ok($state);
+                    return Ok(());
                 }
                 $call;
             };
         }
 
         stage!(
-            state,
             Stage::ReplaceInOperator,
             plan.replace_in_operator_in_subtree(top_id)?
         );
-        stage!(
-            state,
-            Stage::PushDownNot,
-            plan.push_down_not_in_subtree(top_id)?
-        );
+        stage!(Stage::PushDownNot, plan.push_down_not_in_subtree(top_id)?);
         // In the case if the query was not fully parameterized
         // and contains some constants, lets apply constant folding.
-        stage!(state, Stage::CastConstants, plan.cast_constants()?);
-        stage!(state, Stage::FoldBooleanTree, plan.fold_boolean_tree()?);
-        stage!(
-            state,
-            Stage::SplitColumns,
-            plan.split_columns_in_subtree(top_id)?
-        );
+        stage!(Stage::CastConstants, plan.cast_constants()?);
+        stage!(Stage::FoldBooleanTree, plan.fold_boolean_tree()?);
+        stage!(Stage::SplitColumns, plan.split_columns_in_subtree(top_id)?);
         // Build per-node restrictions over the raw boolean tree (before DNF blow-up).
-        stage!(state, Stage::Restrictions, {
+        stage!(Stage::Restrictions, {
             #[cfg(feature = "enrich_restrictions")]
             plan.split_between_conjuncts_in_subtree(top_id)?;
-            plan.analyze_restrictions_in_subtree(top_id, &mut state)?
+            plan.analyze_restrictions_in_subtree(top_id, state)?
         });
         stage!(
-            state,
             Stage::EqualityFacts,
-            plan.analyze_equality_facts_in_subtree(top_id, &mut state)?
+            plan.analyze_equality_facts_in_subtree(top_id, state)?
         );
         // Derive what the equality classes imply back onto Plan
         #[cfg(feature = "enrich_restrictions")]
         {
             stage!(
-                state,
                 Stage::EnrichRestrictions,
-                plan.enrich_restrictions_from_facts(top_id, &mut state)?
+                plan.enrich_restrictions_from_facts(top_id, state)?
             );
             // Move the conjuncts enrichment left in place to the deepest node
             // that can evaluate them.
             stage!(
-                state,
                 Stage::PushDownRestrictions,
-                plan.push_down_restrictions(top_id, &mut state)?
+                plan.push_down_restrictions(top_id, state)?
             );
         }
         // Motions go in before DNF and MergeTuples: the bucket proofs of
         // `AddMotions` read the filters as they are, and conditions it builds
         // are normalized together with the rest.
         stage!(
-            state,
             Stage::AddMotions,
-            plan.add_motions_to_subtree(top_id, &mut state)?
+            plan.add_motions_to_subtree(top_id, state)?
         );
-        stage!(state, Stage::Dnf, plan.set_dnf_in_subtree(top_id)?);
-        stage!(
-            state,
-            Stage::MergeTuples,
-            plan.merge_tuples_in_subtree(top_id)?
-        );
-        stage!(state, Stage::UpdateSubstring, plan.update_substring()?);
+        stage!(Stage::Dnf, plan.set_dnf_in_subtree(top_id)?);
+        stage!(Stage::MergeTuples, plan.merge_tuples_in_subtree(top_id)?);
+        stage!(Stage::UpdateSubstring, plan.update_substring()?);
         // After all transformations we can finally determine what parameters are unique.
-        stage!(
-            state,
-            Stage::MarkUniqueParameters,
-            plan.mark_unique_parameters()?
-        );
+        stage!(Stage::MarkUniqueParameters, plan.mark_unique_parameters()?);
 
-        Ok(state)
+        Ok(())
     }
 
     pub fn optimize_subtree(&mut self, top_id: NodeId) -> Result<&mut Self, SbroadError> {
