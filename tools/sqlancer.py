@@ -8,6 +8,10 @@ the fuzzer logs (the failing database's log replays as a repro), the instance's
 data directory with its log, snap and xlog files, and run-info.txt with the
 versions and the command line.
 
+With --reference-picodata, it also deploys an instance of that binary as a
+reference, and the driver repeats every write on it so that an oracle can
+compare the results of the two builds.
+
 Exit codes: 0 nothing found, 1 a finding, a crash or a hang, 2 the run never got
 off the ground (no binary, build failed, instance did not come up).
 """
@@ -25,7 +29,7 @@ import time
 
 import yaml
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import List, Optional, Set, Tuple
 
 ROOT = Path(__file__).resolve().parent.parent
 # Everything the fuzzer needs and produces, beside the build it tests.
@@ -39,7 +43,7 @@ from framework.port_distributor import PortDistributor  # noqa: E402
 from framework.util import BASE_HOST  # noqa: E402
 from framework.util.build import Executable  # noqa: E402
 from framework.util.git import project_git_version  # noqa: E402
-from framework.util.version import VersionAlias  # noqa: E402
+from framework.util.version import VersionAlias, parse_version_exc  # noqa: E402
 
 SQLANCER_SSH_REPO = "git@git.picodata.io:core/sqlancer.git"
 SQLANCER_HTTPS_REPO = "https://git.picodata.io/core/sqlancer.git"
@@ -68,6 +72,9 @@ BROKEN_FUZZER = re.compile(r"NoClassDefFoundError|ClassNotFoundException|NoSuchM
 # Set once the artifact directory exists, so every exit path can point at it.
 ARTIFACTS: Optional[Path] = None
 PG_PORT = 4327
+REFERENCE_PG_PORT: Optional[int] = None
+# The number of instances that main() terminates on exit, for the message on an interrupt.
+INSTANCES = 0
 
 
 CATALOGUE = Path(__file__).with_name("sqlancer-errors.yaml")
@@ -202,21 +209,33 @@ def claim_output_dir(out: Path) -> None:
     lock.write_text(f"{os.getpid()}\n")
 
 
-def check_port_free(port: int) -> None:
+def check_port_free(port: int, option: str = "--pg-port") -> None:
     """pgproto's port is fixed rather than allocated, so a stale instance blocks it."""
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
         probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             probe.bind((BASE_HOST, port))
         except OSError as e:
-            raise SetupError(f"port {port} is busy ({e}); another fuzz run, or pass --pg-port") from e
+            raise SetupError(f"port {port} is busy ({e}); another fuzz run, or pass {option}") from e
 
 
-def make_cluster(data_dir: Path, args: argparse.Namespace) -> Cluster:
+def next_free_port(port: int, taken: Set[int]) -> int:
+    for candidate in range(port + 1, port + 100):
+        if candidate in taken:
+            continue
+        try:
+            check_port_free(candidate)
+            return candidate
+        except SetupError:
+            continue
+    raise SetupError(f"no free port after {port}; pass --reference-pg-port")
+
+
+def make_cluster(data_dir: Path, base_port: int, name: str = "sqlancer") -> Cluster:
     data_dir.mkdir(parents=True, exist_ok=True)
-    ports = PortDistributor(start=args.base_port, end=args.base_port + 100)
+    ports = PortDistributor(start=base_port, end=base_port + 100)
     cluster = Cluster(
-        name="sqlancer",
+        name=name,
         data_dir=str(data_dir),
         base_host=BASE_HOST,
         port_distributor=ports,
@@ -225,15 +244,14 @@ def make_cluster(data_dir: Path, args: argparse.Namespace) -> Cluster:
     return cluster
 
 
-def deploy_instance(cluster: Cluster, picodata: Path, args: argparse.Namespace) -> Instance:
-    """Deploy one instance with pgproto listening on --pg-port."""
+def deploy_instance(cluster: Cluster, executable: Executable, pg_port: int, args: argparse.Namespace) -> Instance:
+    """Deploy one instance with pgproto listening on pg_port."""
     data_dir = Path(cluster.data_dir)
-    executable = Executable(project_git_version(), VersionAlias.CURRENT, picodata)
     # The instance's log reaches the artifact tree either way; on the console it
     # buries the fuzzer's own output.
     instance = cluster.add_instance(
         wait_online=False,
-        pg_port=args.pg_port,
+        pg_port=pg_port,
         executable=executable,
         log_to_console=args.verbose,
         log_to_file=True,
@@ -246,6 +264,42 @@ def deploy_instance(cluster: Cluster, picodata: Path, args: argparse.Namespace) 
     return instance
 
 
+def deploy_reference(cluster: Cluster, picodata: Path, args: argparse.Namespace) -> Instance:
+    """
+    Deploy the reference with pgproto on --reference-pg-port. Its output goes to
+    reference-console.log: the relay threads of an instance write to the sys.stdout and
+    sys.stderr of the moment it starts.
+    """
+    # The reference, such as the base of a merge request, can be of any version, so the
+    # version comes from the binary and not from this checkout.
+    # "picodata 26.3.0-879-g52ee59b8c, static, debug"
+    line = picodata_version(picodata)
+    try:
+        executable = Executable(parse_version_exc(line.split()[1].rstrip(",")), None, picodata)
+    except (IndexError, ValueError) as e:
+        raise SetupError(f"cannot parse the version of {picodata} from '{line}': {e}") from e
+    # The port was free at startup, but the build of SQLancer takes minutes, and another
+    # run can take the port in that time.
+    check_port_free(args.reference_pg_port, "--reference-pg-port")
+    stdout, stderr = sys.stdout, sys.stderr
+    console = args.out / "reference-console.log"
+    sys.stdout = Tee(sys.__stdout__, console, echo_instance=args.verbose)
+    sys.stderr = Tee(sys.__stderr__, console, echo_instance=args.verbose)
+    try:
+        return deploy_instance(cluster, executable, args.reference_pg_port, args)
+    except Exception as e:
+        raise SetupError(f"the reference did not start: {e}") from e
+    finally:
+        sys.stdout, sys.stderr = stdout, stderr
+
+
+def died(instance: Instance, what: str) -> bool:
+    if instance.process is None or instance.process.poll() is None:
+        return False
+    print(f"{what} died during the run (exit {instance.process.returncode})", file=sys.stderr)
+    return True
+
+
 def create_sqlancer_user(instance: Instance) -> None:
     instance.create_user(with_name=USER, with_password=PASSWORD, with_auth="md5")
     for grant in GRANTS:
@@ -253,10 +307,13 @@ def create_sqlancer_user(instance: Instance) -> None:
         instance.sql(f'GRANT {grant} TO "{USER}"', sudo=True)
 
 
+def picodata_version(picodata: Path) -> str:
+    return subprocess.check_output([str(picodata), "--version"], text=True).splitlines()[0]
+
+
 def is_debug_build(picodata: Path) -> bool:
     """`picodata --version` ends with the build profile, e.g. `static, debug`."""
-    version = subprocess.check_output([str(picodata), "--version"], text=True).splitlines()[0]
-    return version.strip().endswith("debug")
+    return picodata_version(picodata).strip().endswith("debug")
 
 
 def sqlancer_command(jar: Path, args: argparse.Namespace, debug_build: bool = False) -> List[str]:
@@ -289,6 +346,8 @@ def sqlancer_command(jar: Path, args: argparse.Namespace, debug_build: bool = Fa
     cmd.append("picodata")
     for oracle in args.oracle.split():
         cmd += ["--oracle", oracle]
+    if args.reference_picodata:
+        cmd += ["--reference-port", str(args.reference_pg_port)]
     # Before --driver-args, so that a developer can point a single run at another catalogue: for a
     # single-valued option JCommander keeps the last one given.
     cmd += ["--allowed-errors", str(args.errors)]
@@ -386,12 +445,26 @@ def describe_checkout(path: Path) -> str:
     return f"{repo}@{head} ({branch}{', uncommitted changes' if dirty else ''})"
 
 
-def write_run_info(out: Path, picodata: Path, src: Path, cmd: List[str], ref: Optional[str]) -> None:
-    version = subprocess.check_output([str(picodata), "--version"], text=True).splitlines()[0]
+def describe_reference(args: argparse.Namespace, indent: str) -> str:
+    """The version, the binary and the pgproto port of the reference, one on each line."""
+    return (
+        f"{picodata_version(args.reference_picodata)}\n"
+        f"{indent}{args.reference_picodata}\n"
+        f"{indent}pgproto port {args.reference_pg_port}"
+    )
+
+
+def write_run_info(
+    out: Path, picodata: Path, src: Path, cmd: List[str], ref: Optional[str], args: argparse.Namespace
+) -> None:
     info = out / "run-info.txt"
+    reference = ""
+    if args.reference_picodata:
+        reference = f"reference: {describe_reference(args, ' ' * 11)}\n"
     info.write_text(
-        f"picodata: {version}\n"
+        f"picodata: {picodata_version(picodata)}\n"
         f"binary:   {picodata}\n"
+        f"{reference}"
         f"sqlancer: {describe_checkout(src)}{f' as {ref}' if ref else ''}\n"
         f"command:  {' '.join(cmd)}\n"
     )
@@ -415,13 +488,20 @@ def count_statements(out: Path) -> int:
 
 
 def find_cause(out: Path) -> Optional[str]:
-    """The error SQLancer reported, as its database log records it."""
+    """
+    The error SQLancer reported, as its database log records it. A wrong result has no error
+    under it, so the cause is the first line of the log: the assertion of the oracle or the
+    difference between the two builds.
+    """
     for log in sorted(out.glob("logs/picodata/database*.log")):
         if log.name.endswith("-cur.log"):
             continue
-        for line in log.read_text(errors="replace").splitlines():
+        lines = log.read_text(errors="replace").splitlines()
+        for line in lines:
             if "Caused by:" in line:
                 return line.lstrip("-").strip()
+        if lines:
+            return lines[0].lstrip("-").strip()
     return None
 
 
@@ -445,18 +525,19 @@ def summarize(
     status: int,
     seconds: float,
     progress: Optional[re.Match],
-    crashed: bool,
+    dead: List[str],
     out: Path,
     cause: Optional[str],
     catalogue: Tuple[Path, int, int],
+    reference: Optional[str],
 ) -> str:
     """One verdict line and the run's numbers, for the console and run-info.txt."""
     if status == 0:
         lines = [f"PASSED: no findings in {seconds:.0f}s"]
     elif status == EXIT_SETUP:
         lines = [f"BROKEN: SQLancer itself failed after {seconds:.0f}s; this is not a picodata finding"]
-    elif crashed:
-        lines = [f"FAILED: picodata died after {seconds:.0f}s"]
+    elif dead:
+        lines = [f"FAILED: {' and '.join(dead)} died after {seconds:.0f}s"]
     else:
         lines = [f"FAILED: SQLancer reported a finding after {seconds:.0f}s"]
 
@@ -476,6 +557,8 @@ def summarize(
     # What the run was allowed to ignore, so that a green run says what it covered.
     path, patterns, suppressions = catalogue
     lines.append(f"  catalogue:     {path} ({patterns} errors allowed, {suppressions} patterns suppressed)")
+    if reference:
+        lines.append(f"  reference:     {reference}")
 
     if cause:
         label = "error" if status == EXIT_SETUP else "finding"
@@ -507,6 +590,10 @@ def report_artifacts() -> None:
         # The framework symlinks the instance's name to its port directory.
         if not log.parent.is_symlink():
             describe(log, "instance log, beside its snap and xlog files")
+    describe(out / "reference-console.log", "what the reference instance printed")
+    for log in sorted(out.glob("reference/*/picodata.log")):
+        if not log.parent.is_symlink():
+            describe(log, "reference instance log")
 
     if found:
         print(
@@ -514,6 +601,12 @@ def report_artifacts() -> None:
             f"  PGPASSWORD='{PASSWORD}' psql -h {BASE_HOST} -p {PG_PORT} -U {USER} -d {USER} -f {found[0]}",
             flush=True,
         )
+        if REFERENCE_PG_PORT:
+            print(
+                "and on the reference, to compare:\n"
+                f"  PGPASSWORD='{PASSWORD}' psql -h {BASE_HOST} -p {REFERENCE_PG_PORT} -U {USER} -d {USER} -f {found[0]}",
+                flush=True,
+            )
 
 
 def parse_args() -> argparse.Namespace:
@@ -566,7 +659,21 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--pg-port", type=int, default=int(env("SQLANCER_PG_PORT", "4327")))
     parser.add_argument(
-        "--base-port", type=int, default=int(env("SQLANCER_BASE_PORT", "3300")), help="iproto port pool"
+        "--base-port",
+        type=int,
+        default=int(env("SQLANCER_BASE_PORT", "3300")),
+        help="iproto port pool; the reference takes the 100 ports after it",
+    )
+    parser.add_argument(
+        "--reference-picodata",
+        default=env("SQLANCER_REFERENCE_PICODATA"),
+        help="compare with this binary, e.g. the base of a merge request, as a reference instance",
+    )
+    parser.add_argument(
+        "--reference-pg-port",
+        type=int,
+        default=env("SQLANCER_REFERENCE_PG_PORT"),
+        help="pgproto port of the reference; default: the first free port after --pg-port",
     )
     parser.add_argument(
         "--verbose",
@@ -591,11 +698,28 @@ def main() -> int:
         args.src = args.src.resolve()
 
     picodata = find_picodata(args.picodata, args.target)
+    if args.reference_picodata:
+        # Never built: only the binary under test comes from --target.
+        args.reference_picodata = find_picodata(args.reference_picodata, args.target)
     check_port_free(args.pg_port)
+    if args.reference_picodata:
+        # Nothing is bound yet, so the probe does not see --pg-port or the iproto ports
+        # that make_cluster() gives to the two instances.
+        taken = {args.pg_port, *range(args.base_port, args.base_port + 200)}
+        if args.reference_pg_port is None:
+            args.reference_pg_port = next_free_port(args.pg_port, taken)
+        elif args.reference_pg_port in taken:
+            raise SetupError(
+                f"--reference-pg-port {args.reference_pg_port} is --pg-port or an iproto port "
+                f"from {args.base_port} to {args.base_port + 199}"
+            )
+        check_port_free(args.reference_pg_port, "--reference-pg-port")
     claim_output_dir(args.out)
-    global ARTIFACTS, PG_PORT
+    global ARTIFACTS, PG_PORT, REFERENCE_PG_PORT
     ARTIFACTS = args.out
     PG_PORT = args.pg_port
+    if args.reference_picodata:
+        REFERENCE_PG_PORT = args.reference_pg_port
     # The framework relays the instance's stdout and stderr to ours, and that is
     # where a panic or a fault report appears, so keep a copy in the artifacts.
     sys.stdout = Tee(sys.stdout, args.out / "instance-console.log", echo_instance=args.verbose)
@@ -622,15 +746,30 @@ def main() -> int:
     jar = pin_jar(jar, args.out)
 
     log_section("sqlancer-deploy", "Deploying a single instance ...")
-    cluster = make_cluster(args.out / "cluster", args)
+    cluster = make_cluster(args.out / "cluster", args.base_port)
+    clusters = [cluster]
+    reference = None
+    if args.reference_picodata:
+        reference = make_cluster(args.out / "reference", args.base_port + 100, "reference")
+        clusters.append(reference)
+    global INSTANCES
+    INSTANCES = len(clusters)
     try:
-        instance = deploy_instance(cluster, picodata, args)
+        executable = Executable(project_git_version(), VersionAlias.CURRENT, picodata)
+        instance = deploy_instance(cluster, executable, args.pg_port, args)
         log_section("sqlancer-deploy")
         create_sqlancer_user(instance)
+        reference_instance = None
+        if reference:
+            log_section("sqlancer-deploy-reference", f"Deploying the reference: {args.reference_picodata} ...")
+            reference_instance = deploy_reference(reference, args.reference_picodata, args)
+            log_section("sqlancer-deploy-reference")
+            create_sqlancer_user(reference_instance)
 
         patterns, suppressions = read_catalogue(args.errors)
-        cmd = sqlancer_command(jar, args, is_debug_build(picodata))
-        write_run_info(args.out, picodata, src, cmd, args.ref if fetched else None)
+        debug_build = is_debug_build(picodata) or bool(reference and is_debug_build(args.reference_picodata))
+        cmd = sqlancer_command(jar, args, debug_build)
+        write_run_info(args.out, picodata, src, cmd, args.ref if fetched else None, args)
 
         log_section("sqlancer-run", f"Fuzzing for {args.duration}s ...")
         started = time.monotonic()
@@ -640,24 +779,37 @@ def main() -> int:
         status = EXIT_FINDING if returncode else 0
         log_section("sqlancer-run")
 
-        crashed = instance.process is not None and instance.process.poll() is not None
-        if crashed:
-            print(f"picodata died during the run (exit {instance.process.returncode})", file=sys.stderr)
+        dead = []
+        if died(instance, "picodata"):
+            dead.append("picodata")
+        if reference_instance and died(reference_instance, "the reference picodata"):
+            dead.append("the reference")
+        if dead:
             status = EXIT_FINDING
     finally:
-        # The instance runs in its own process group, so Ctrl-C does not reach
-        # it: only this terminate stands between an interrupt and a stray
+        # The instances run in their own process group, so Ctrl-C does not reach
+        # them: only this terminate stands between an interrupt and a stray
         # instance holding the ports.
-        cluster.terminate()
+        for c in clusters:
+            c.terminate()
 
     cause = None
     if status:
         cause = find_cause(args.out) or find_fuzzer_error(args.out)
         # No database log to report a finding from, or the JVM gave up: the
         # fuzzer is broken, which is a different failure from a picodata bug.
-        if not crashed and (not findings(args.out) or BROKEN_FUZZER.search(cause or "")):
+        if not dead and (not findings(args.out) or BROKEN_FUZZER.search(cause or "")):
             status = EXIT_SETUP
-    summary = summarize(status, seconds, progress, crashed, args.out, cause, (args.errors, patterns, suppressions))
+    summary = summarize(
+        status,
+        seconds,
+        progress,
+        dead,
+        args.out,
+        cause,
+        (args.errors, patterns, suppressions),
+        describe_reference(args, " " * 17) if reference else None,
+    )
     with open(args.out / "run-info.txt", "a") as info:
         info.write(f"exit:     {status}\n{summary}\n")
     print(f"\n{summary}", flush=True)
@@ -669,7 +821,8 @@ if __name__ == "__main__":
     try:
         sys.exit(main())
     except KeyboardInterrupt:
-        print("\ninterrupted; the instance was terminated", file=sys.stderr)
+        terminated = {0: "", 1: "; the instance was terminated"}.get(INSTANCES, "; the instances were terminated")
+        print(f"\ninterrupted{terminated}", file=sys.stderr)
         report_artifacts()
         sys.exit(EXIT_INTERRUPTED)
     except SetupError as e:

@@ -65,6 +65,53 @@ culprit of a crash.
 are not, they stop within seconds on wrong results we already know about, so run them by hand and
 read the finding rather than the verdict.
 
+### Diff mode
+
+Diff mode compares two builds, for example a merge request against its base. With
+`--reference-picodata`, the tool also deploys one instance of that binary as a reference, and the
+driver gets its pgproto port with `--reference-port`. Each write that succeeds on the instance under
+test runs on the reference too, so the two hold the same rows. Each query of each oracle runs on
+both instances, and the two results must be the same.
+
+```shell
+# the merge request under test, its base as the reference
+uv run tools/sqlancer.py --oracle "WHERE NOREC FUZZER" --picodata target/release/picodata \
+    --reference-picodata ~/base/target/release/picodata
+```
+
+The reference has its own directory, `reference/`, and its own ports: pgproto on
+`--reference-pg-port` (by default, the first free port after `--pg-port`) and the 100 ports after
+the `--base-port` pool of the instance under test.
+
+A run in diff mode reports:
+
+- a difference: other rows, or an error on one side only;
+- an error that the catalogue does not allow, also if the reference fails with the same error;
+- a failed check of an oracle, if one of its queries was not compared. `EXPLAIN` queries are
+  never compared, because a plan depends on the build.
+
+When the check of `WHERE` or `NOREC` fails but each of its queries gave the same result on the
+reference, the base has the same bug. The run skips that check and continues. A run without
+`--reference-picodata` reports such bugs.
+
+A difference is a finding as usual, `FAILED: SQLancer reported a finding`, with the first line of
+the database log as the `finding:` line. The head of `databaseN.log` shows the query and the two
+results:
+
+```
+--sqlancer.picodata.PicodataResultComparison$Difference: The instance under test and the reference instance return different results.
+---- query: SELECT ...;
+---- under test, 1 rows:
+----   [1]
+---- reference, 2 rows:
+----   [1]
+----   [1]
+```
+
+Replay it on each side with psql: the tool prints both commands. If the reference dies, the
+verdict says so (`FAILED: the reference died after 47s`), and its console output is in
+`reference-console.log`.
+
 ### Reading the result
 
 A run ends with a verdict, the numbers behind it, and the files it wrote:
@@ -113,6 +160,8 @@ target/sqlancer/artifacts/
   logs/picodata/database0.log      the statements that built the schema, then the failing query
   logs/picodata/database0-cur.log  every statement as executed; the last one killed a crashed instance
   cluster/<port>/                  instance dir: picodata.log, *.snap, *.xlog, backtraces
+  reference/<port>/                in diff mode, the same for the reference instance
+  reference-console.log            in diff mode, what the reference instance printed
 ```
 
 `databaseN.log` is the repro: SQLancer writes its stack trace as `--` comments, so psql skips it
