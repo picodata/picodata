@@ -111,6 +111,12 @@ SELECT to_date('1768316645', '%s')::text, to_char(to_date('1768316645', '%s'), '
 -- EXPECTED:
 '1970-01-01T00:00:00Z', ''
 
+-- TEST: to-date-strptime-negative-year
+-- SQL:
+SELECT to_date('-0100-06-01', '%Y-%m-%d')::text, to_date('-0201-06-01', '%Y-%m-%d')::text;
+-- EXPECTED:
+'-100-06-01T00:00:00Z', '-201-06-01T00:00:00Z'
+
 -- TEST: to-date-strptime-leap-day
 -- SQL:
 SELECT to_date('29/02/2000', '%d/%m/%Y')::text, to_char(to_date('29/02/2000', '%d/%m/%Y'), '%Z');
