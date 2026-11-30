@@ -5,7 +5,7 @@ use crate::error::ProtocolError;
 use crate::iterators::{MsgpackMapIterator, TupleIterator};
 use crate::message_type::write_request_header;
 use crate::message_type::MessageType::DQL;
-use crate::msgpack::{skip_value, ByteCounter};
+use crate::msgpack::{shift_pos, skip_value, ByteCounter};
 use rmp::decode::{read_array_len, read_int, read_map_len, read_str_len};
 use rmp::encode::{write_array_len, write_map_len, write_str, write_uint};
 use std::fmt;
@@ -560,12 +560,7 @@ impl<'a> DQLCacheMissPayloadIterator<'a> {
 
     fn get_sql(&mut self) -> Result<&'a str, ProtocolError> {
         debug_assert_eq!(self.state, DQLCacheMissState::Sql);
-        let l = read_str_len(&mut self.raw_payload)?;
-        let start = self.raw_payload.position() as usize;
-        let end = start + l as usize;
-        let sql = from_utf8(&self.raw_payload.get_ref()[start..end])
-            .map_err(|err| ProtocolError::DecodeError(err.to_string()))?;
-        self.raw_payload.set_position(end as u64);
+        let sql = read_str(&mut self.raw_payload)?;
         self.state = DQLCacheMissState::End;
         Ok(sql)
     }
@@ -602,6 +597,15 @@ impl<'a> Iterator for DQLCacheMissPayloadIterator<'a> {
         let size = DQL_CACHE_MISS_PACKET_FIELD_COUNT.saturating_sub(self.state as usize);
         (size, Some(size))
     }
+}
+
+fn read_str<'a>(raw_payload: &mut Cursor<&'a [u8]>) -> Result<&'a str, ProtocolError> {
+    let l = read_str_len(raw_payload)?;
+    let start = raw_payload.position() as usize;
+    shift_pos(raw_payload, l as u64).map_err(|err| ProtocolError::DecodeError(err.to_string()))?;
+    let end = raw_payload.position() as usize;
+    from_utf8(&raw_payload.get_ref()[start..end])
+        .map_err(|err| ProtocolError::DecodeError(err.to_string()))
 }
 
 #[cfg(test)]
@@ -763,5 +767,23 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn test_dql_cache_miss_broken_reply() {
+        let data: &[u8] = b"\x94\x81\x0c\xcc\x8a\x81\x92\x0c\x0c\xcc\x8a\x81\xaa_tmp_1302_\x92\x92\xa1a\x05\x92\xa1b\x05\xb9select * from _tmp_1302_;";
+
+        // Cut inside the table name, the first column name and the SQL.
+        for len in [15, 26, 40] {
+            let package = DQLCacheMissPayloadIterator::new(&data[..len]).unwrap();
+            assert!(package.collect::<Result<Vec<_>, _>>().is_err(), "{len}");
+        }
+
+        // The column count says 2^32 - 1, the message has two columns.
+        let mut forged = data[..23].to_vec();
+        forged.extend_from_slice(b"\xdd\xff\xff\xff\xff");
+        forged.extend_from_slice(&data[24..]);
+        let package = DQLCacheMissPayloadIterator::new(&forged).unwrap();
+        assert!(package.collect::<Result<Vec<_>, _>>().is_err());
     }
 }
