@@ -304,7 +304,7 @@ pub fn make_system_spaces_sync() -> Result<()> {
             r#"
               local sys = {'_space','_index','_user','_priv','_func',
                            '_schema','_collation','_sequence','_sequence_data',
-                           '_truncate','_trigger'}
+                           '_truncate','_trigger','_bucket'}
               for _, name in ipairs(sys) do
                   local s = box.space[name]
                   if s and not s.is_sync then s:alter({is_sync = true}) end

@@ -37,6 +37,16 @@ use tarantool::tuple::Tuple;
 use tlua::LuaTable;
 use tlua::PushGuard;
 
+/// Makes the `_bucket` system space "sync" if it's not already so.
+pub fn make_bucket_space_sync() -> Result<()> {
+    // `pico._make_bucket_space_sync` is defined in `src/vshard_helpers.lua`
+    let f: tlua::LuaFunction<_> = lua_function("_make_bucket_space_sync")?;
+    f.into_call::<()>()
+        .map_err(|e| Error::Other(format!("pico._make_bucket_space_sync() failed: {e}").into()))?;
+
+    Ok(())
+}
+
 /// Returns `true` if `vshard.storage.cfg` hasn't been called on this instance,
 /// which means the whole `vshard.storage.*` API is unusable here: it raises a
 /// `STORAGE_IS_DISABLED` lua error instead of doing anything.

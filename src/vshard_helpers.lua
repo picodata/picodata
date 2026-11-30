@@ -92,6 +92,10 @@ function pico._sharding_bootstrap(tier_name)
     return true
 end
 
+function pico._make_bucket_space_sync()
+    box.space._bucket:alter{ is_sync = true }
+end
+
 function pico._replicaset_priority_list(tier, replicaset_uuid)
     local router = get_router_for_tier(tier)
     local replicaset = router.replicasets[replicaset_uuid]

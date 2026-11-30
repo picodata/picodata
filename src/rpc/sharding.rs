@@ -1,7 +1,6 @@
 use crate::config::PicodataConfig;
 use crate::governor::plan::get_first_ready_replicaset_in_tier;
 use crate::resharder::ReshardingStatus;
-use crate::storage::space_by_name;
 use crate::storage::ToEntryIter;
 use crate::storage::TABLE_ID_BUCKET;
 use crate::tlog;
@@ -166,12 +165,15 @@ crate::define_rpc_request! {
                     )
                     .map_err(tlua::LuaError::from)?;
 
-                    // `_bucket` may still be missing here, see above. The
-                    // next call creates it. We explicitly pass TABLE_ID_BUCKET
-                    // as id of space _bucket in the `config` above, but just to
-                    // make it explicit here we add an assert.
-                    if let Ok(space) = space_by_name("_bucket") {
-                        assert_eq!(space.id(), TABLE_ID_BUCKET);
+                    // `_bucket` may still be missing here, see above. The next call creates it.
+                    if let Some(sys_bucket) = Space::find("_bucket") {
+                        //  We explicitly pass TABLE_ID_BUCKET as id of space
+                        //  _bucket in the `config` above, but just to
+                        // make it explicit here we add an assert.
+                        assert_eq!(sys_bucket.id(), TABLE_ID_BUCKET);
+                        if !space_is_sync(sys_bucket)? {
+                            crate::vshard::make_bucket_space_sync()?;
+                        }
                     }
                 }
             }
@@ -230,6 +232,19 @@ crate::define_rpc_request! {
     ///
     /// [`sharding::Request`]: Request
     pub struct Response {}
+}
+
+fn space_is_sync(space: Space) -> Result<bool> {
+    let metadata = space.meta()?;
+    let Some(v) = metadata.flags.get("is_sync") else {
+        return Ok(false);
+    };
+
+    let tarantool::util::Value::Bool(v) = v else {
+        unreachable!("is_sync is always bool");
+    };
+
+    Ok(*v)
 }
 
 pub mod bootstrap {
