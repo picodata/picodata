@@ -1972,8 +1972,9 @@ class Instance:
 
         Raises:
             AssertionError: if doesn't succeed within timeout
-            ReplicationBroken: if instance is Offline due to replication
-                conflicts (e.g., issue #2701 - master switchover during DDL)
+            ReplicationBroken: if instance is still Offline due to replication
+                conflicts when the timeout expires (e.g., issue #2701 - master
+                switchover during DDL)
         """
 
         log.info(f"Instance.wait_online({self})")
@@ -1987,8 +1988,11 @@ class Instance:
         retry_interval = 0.05
         max_retry_interval = 2.0
         last_state = None
+        replication_broken = None
         while True:
             now = time.monotonic()
+            if replication_broken is not None and now >= deadline:
+                raise replication_broken
             assert now < deadline, "timeout"
 
             # Throttling with exponential backoff
@@ -2020,6 +2024,9 @@ class Instance:
                     target_state_reason = self._get_target_state_reason(timeout=DEFAULT_RPC_TIMEOUT)
                     if target_state_reason and "Replication broken" in target_state_reason:
                         raise ReplicationBroken(f"Instance '{self.name}' has replication broken: {target_state_reason}")
+                # Not Offline because of replication anymore: a timeout from now
+                # on must not report a ReplicationBroken seen earlier.
+                replication_broken = None
 
                 # Check state
                 assert state == "Online"
@@ -2033,6 +2040,12 @@ class Instance:
 
             except ProcessDead as e:
                 raise e from e
+            except ReplicationBroken as e:
+                # The reason can be left from an earlier incarnation: after a
+                # restart, the instance listens before it requests Online. So
+                # try again until the deadline. Then raise this exact type,
+                # because callers catch it (e.g. to xfail on issue #2701).
+                replication_broken = e
             except Exception as e:
                 match e.args:
                     case (ErrorCode.Loading, _) if time.monotonic() > start + timeout * 6:
