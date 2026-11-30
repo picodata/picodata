@@ -366,6 +366,18 @@ impl Strategy {
         self.children_policy.insert(child_id, (policy, program));
     }
 
+    /// Add the policy that one comparison needs for subquery `sq_id`. One
+    /// subquery can sit in several comparisons, as `x IN (v1, v2)` becomes
+    /// `x = v1 OR x = v2` with the same `x`, and its rows must suit them all:
+    /// two different policies give `Full`, which suits any comparison.
+    fn require_sq_policy(&mut self, sq_id: NodeId, policy: MotionPolicy) {
+        let policy = match self.children_policy.get(&sq_id) {
+            Some((old, _)) if *old != policy => MotionPolicy::Full,
+            _ => policy,
+        };
+        self.upsert_child(sq_id, policy, Program::default());
+    }
+
     /// Leave the children without motions.
     fn keep_in_place(&mut self, children: &AHashSet<NodeId>) {
         for child_id in children {
@@ -1718,11 +1730,12 @@ impl Plan {
                 // check is exact and Full would only add a redundant motion.
                 let override_with_full = not_nodes_children.contains(bool_node)
                     && !matches!(self.rel_distr_ref(id)?, Distribution::Global);
-                if override_with_full {
-                    strategy.upsert_child(id, MotionPolicy::Full, Program::default());
+                let policy = if override_with_full {
+                    MotionPolicy::Full
                 } else {
-                    strategy.upsert_child(id, policy, Program::default());
-                }
+                    policy
+                };
+                strategy.require_sq_policy(id, policy);
             }
         }
 
@@ -1730,7 +1743,7 @@ impl Plan {
         for unary_node in &unary_nodes {
             let unary_strategy = self.get_sq_node_strategy_for_unary_op(rel_id, *unary_node)?;
             if let Some((id, policy)) = unary_strategy {
-                strategy.upsert_child(id, policy, Program::default());
+                strategy.require_sq_policy(id, policy);
             }
         }
 

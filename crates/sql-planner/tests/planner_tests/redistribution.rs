@@ -1873,6 +1873,71 @@ fn join_on_sq_reads_outer() {
     "#);
 }
 
+/// The expansion of `IN` puts one subquery into `sq = b - 2 OR sq = a`. The
+/// key comparison alone would take a segment motion, but rows with
+/// `b - 2 = sq` are on any node, so the subquery is copied to all of them.
+#[test]
+fn sq_in_list_expanded_takes_full() {
+    let input = r#"explain (logical) SELECT a FROM t5
+    WHERE (SELECT b FROM t5 WHERE a = 3) IN (b - 2, a)"#;
+    let plan = sql_to_optimized_ir(input, vec![]);
+
+    insta::assert_snapshot!(explain_logical(&plan).unwrap(), @r#"
+    projection (t5.a::int -> a)
+      selection (ROW($0) in ROW(t5.b::int - 2::int, t5.a::int))
+        scan t5
+    subquery $0:
+      motion [policy: full, program: ReshardIfNeeded]
+        scan
+          projection (t5.b::int -> b)
+            selection (t5.a::int = 3::int)
+              scan t5
+    "#);
+}
+
+/// A subquery compared with the sharding key alone keeps its segment motion.
+#[test]
+fn sq_in_list_of_key_takes_segment() {
+    let input = r#"explain (logical) SELECT a FROM t5
+    WHERE (SELECT b FROM t5 WHERE a = 3) IN (a)"#;
+    let plan = sql_to_optimized_ir(input, vec![]);
+
+    insta::assert_snapshot!(explain_logical(&plan).unwrap(), @r#"
+    projection (t5.a::int -> a)
+      selection (ROW($0) in ROW(t5.a::int))
+        scan t5
+    subquery $0:
+      motion [policy: segment([ref(b)]), program: ReshardIfNeeded]
+        scan
+          projection (t5.b::int -> b)
+            selection (t5.a::int = 3::int)
+              scan t5
+    "#);
+}
+
+/// Both equalities of the expansion take the same segment motion, by the
+/// keys of the joined tables, which the join puts on one node.
+#[test]
+fn sq_in_list_of_joined_keys_takes_segment() {
+    let input = r#"explain (logical) SELECT t1.a FROM t5 t1 JOIN t5 t2 ON t1.a = t2.a
+    WHERE (SELECT b FROM t5 WHERE a = 3) IN (t1.a, t2.a)"#;
+    let plan = sql_to_optimized_ir(input, vec![]);
+
+    insta::assert_snapshot!(explain_logical(&plan).unwrap(), @r#"
+    projection (t1.a::int -> a)
+      selection (ROW($0) in ROW(t1.a::int, t2.a::int))
+        join on (t1.a::int = t2.a::int)
+          scan t5 -> t1
+          scan t5 -> t2
+    subquery $0:
+      motion [policy: segment([ref(b)]), program: ReshardIfNeeded]
+        scan
+          projection (t5.b::int -> b)
+            selection (t5.a::int = 3::int)
+              scan t5
+    "#);
+}
+
 /// The inner child is resharded by the join key, and the subquery matches it
 /// by that key, so the subquery needs no motion.
 #[test]
