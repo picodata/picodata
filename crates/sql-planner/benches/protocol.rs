@@ -6,7 +6,7 @@
 //!
 //! Run: cargo bench -p sql-planner --bench protocol
 //!
-//! Count the events of one case, `<encode|decode>/<insert|dql>/<rows>`, run
+//! Count the events of one case, `<encode|decode>/<message>/<rows>`, run
 //! `n` times; `--no-run` prints the binary. Subtract a run with
 //! `PROTOCOL_COUNT=0`, which is the cost of the preparation:
 //!
@@ -21,22 +21,29 @@ use std::rc::Rc;
 use criterion::{black_box, criterion_group, BenchmarkId, Criterion, Throughput};
 use smol_str::SmolStr;
 use sql_executor::executor::engine::helpers::{
-    init_insert_tuple_builder, materialize_constant_values, vtable_columns,
+    init_delete_tuple_builder, init_insert_tuple_builder, materialize_constant_values,
+    vtable_columns,
 };
 use sql_executor::executor::engine::mock::{PortMocked, RouterRuntimeMock};
 use sql_executor::executor::engine::protocol::{
-    build_dql_protocol_for_top, DqlProtocol, InsertCoreData, TupleInsertData,
+    build_dql_protocol_for_top, DeleteCoreData, DqlProtocol, FilteredDeleteData, FullDeleteData,
+    InsertCoreData, TupleInsertData,
 };
 use sql_executor::executor::engine::VersionMap;
+use sql_executor::executor::ir::ExecutionPlan;
 use sql_executor::executor::vtable::VirtualTable;
 use sql_executor::executor::ExecutingQuery;
 use sql_executor::test_helpers::ExecutingQueryExt;
 use sql_ir::ir::node::relational::Relational;
-use sql_ir::ir::node::{Insert, Values};
+use sql_ir::ir::node::{Delete, Insert, NodeId, Values};
 use sql_ir::ir::relation::{Column, ColumnRole, SpaceEngine, Table};
 use sql_ir::ir::types::{DerivedType, UnrestrictedType};
 use sql_ir::ir::value::{try_parse_datetime, Value};
 use sql_protocol::decode::{ProtocolMessage, ProtocolMessageType};
+use sql_protocol::dml::delete::{
+    write_delete_filtered_packet, write_delete_full_packet, DeleteFilteredIterator,
+    DeleteFilteredResult, DeleteFullIterator, DeleteFullResult,
+};
 use sql_protocol::dml::dml_type::DMLType;
 use sql_protocol::dml::insert::{write_insert_packet, InsertIterator, InsertResult};
 use sql_protocol::dql::DecodedDqlPacket;
@@ -90,6 +97,20 @@ fn rows(count: usize) -> impl Iterator<Item = [Value; 3]> {
             Value::Datetime(date),
             Value::String("x".repeat(84)),
         ]
+    })
+}
+
+/// The rows of `rows` for a vtable with `columns`: each column takes the
+/// value of its type.
+fn vtable_rows(columns: &[Column], count: usize) -> impl Iterator<Item = Vec<Value>> + '_ {
+    rows(count).map(move |[key, date, text]| {
+        let value = |column: &Column| match column.r#type.get() {
+            Some(UnrestrictedType::Integer) => key.clone(),
+            Some(UnrestrictedType::Datetime) => date.clone(),
+            Some(UnrestrictedType::String) => text.clone(),
+            ty => panic!("no value for a column of type {ty:?}"),
+        };
+        columns.iter().map(value).collect()
     })
 }
 
@@ -159,29 +180,27 @@ fn encode_insert(data: &TupleInsertData) -> Vec<u8> {
     buf
 }
 
-/// A query with one motion, as the router sends it to all the buckets: the
-/// subquery `q` comes as a vtable of `count` rows. After
-/// `materialize_subtree` come the steps of `ExecutingQuery::dispatch` and
-/// `single_plan_dispatch_dql`; `normalize_for_dispatch` does nothing for
-/// `Buckets::All`.
-fn dql_source(count: usize) -> DqlProtocol {
+/// The plan of a query with one motion to the router after
+/// `materialize_subtree`: the motion comes as a vtable of `count` rows. Then come the steps of
+/// `ExecutingQuery::dispatch` up to the protocol data; `normalize_for_dispatch`
+/// does nothing for `Buckets::All`.
+fn materialized_plan(sql: &str, params: Vec<Value>, count: usize) -> ExecutionPlan {
     let router = router();
-    let sql = "SELECT t.a FROM t JOIN (SELECT a, b, c FROM s) AS q ON t.c = q.c WHERE t.a > ?";
-    let mut query =
-        ExecutingQuery::from_text_and_params(&router, sql, vec![Value::Integer(42)]).unwrap();
+    let mut query = ExecutingQuery::from_text_and_params(&router, sql, params).unwrap();
     set_schema_versions(&mut query);
     let ir = query.get_exec_plan().get_ir_plan();
-    let [slice] = ir.slices().slices() else {
-        panic!("one slice expected");
-    };
+    // A DML has one more slice with the local motion under the DML, which
+    // the storage materializes.
+    let slice = &ir.slices().slices()[0];
     let [motion] = slice.positions() else {
         panic!("one motion expected");
     };
     let motion = *motion;
     let subtree = ir.get_motion_subtree_root(motion).unwrap();
-    let mut vtable = VirtualTable::with_columns(vtable_columns(ir, subtree).unwrap());
-    for row in rows(count) {
-        vtable.add_tuple(row.to_vec());
+    let columns = vtable_columns(ir, subtree).unwrap();
+    let mut vtable = VirtualTable::with_columns(columns.clone());
+    for row in vtable_rows(&columns, count) {
+        vtable.add_tuple(row);
     }
     router.add_virtual_table(motion, vtable);
     let slices = query.get_exec_plan().get_ir_plan().clone_slices();
@@ -190,11 +209,73 @@ fn dql_source(count: usize) -> DqlProtocol {
         .unwrap();
 
     let mut exec_plan = query.get_exec_plan().clone();
-    let top = exec_plan.get_ir_plan().get_top().unwrap();
     if let Some(target) = exec_plan.get_plan_id_target().unwrap() {
         exec_plan.set_plan_id(target).unwrap();
     }
+    exec_plan
+}
+
+/// A query with one motion, as the router sends it to all the buckets: the
+/// subquery `q` comes as a vtable of `count` rows, see `materialized_plan`.
+/// The rest is `single_plan_dispatch_dql`.
+fn dql_source(count: usize) -> DqlProtocol {
+    let sql = "SELECT t.a FROM t JOIN (SELECT a, b, c FROM s) AS q ON t.c = q.c WHERE t.a > ?";
+    let exec_plan = materialized_plan(sql, vec![Value::Integer(42)], count);
+    let top = exec_plan.get_ir_plan().get_top().unwrap();
     build_dql_protocol_for_top(Rc::new(exec_plan), top, 1).unwrap()
+}
+
+/// The core data of the delete at the top of `exec_plan`, as
+/// `build_dml_request` makes it.
+fn delete_core(exec_plan: &ExecutionPlan) -> (DeleteCoreData, Option<NodeId>) {
+    let ir = exec_plan.get_ir_plan();
+    let top = ir.get_top().unwrap();
+    let Relational::Delete(Delete {
+        relation, child, ..
+    }) = ir.get_relation_node(top).unwrap()
+    else {
+        panic!("not a delete");
+    };
+    let table = ir.relations.get(relation).unwrap();
+    let core = DeleteCoreData {
+        request_id: SmolStr::new(exec_plan.get_request_id()),
+        space_id: table.id,
+        space_version: ir.table_version_map[&table.id],
+    };
+    (core, *child)
+}
+
+/// `DELETE FROM t`: the storage deletes all rows with a cached statement,
+/// so the message has no rows.
+fn delete_full_data() -> FullDeleteData {
+    let router = router();
+    let mut query = ExecutingQuery::from_text_and_params(&router, "DELETE FROM t", vec![]).unwrap();
+    set_schema_versions(&mut query);
+    let mut exec_plan = query.get_exec_plan().clone();
+    let target = exec_plan.get_plan_id_target().unwrap().unwrap();
+    exec_plan.set_plan_id(target).unwrap();
+
+    let (core, child) = delete_core(&exec_plan);
+    assert!(child.is_none(), "a delete without a filter expected");
+    let ir = exec_plan.get_ir_plan();
+    let options = ir.effective_options.to_protocol_options();
+    FullDeleteData::new(core, exec_plan.get_plan_id().unwrap(), options)
+}
+
+/// A delete with a filter: the subquery comes as a vtable of `count` rows,
+/// see `materialized_plan`, and the router sends the DQL of the filter.
+/// The DQL is leaked: the delete data borrows it for the whole run.
+fn delete_filtered_data(count: usize) -> FilteredDeleteData<'static> {
+    let sql = "DELETE FROM t WHERE c IN (SELECT c FROM s)";
+    let exec_plan = materialized_plan(sql, vec![], count);
+    let (core, child) = delete_core(&exec_plan);
+    let child = child.expect("a delete with a filter expected");
+    let ir = exec_plan.get_ir_plan();
+    let top = ir.get_top().unwrap();
+    let types = vtable_columns(ir, child).unwrap();
+    let pattern = init_delete_tuple_builder(ir, top).unwrap();
+    let dql = build_dql_protocol_for_top(Rc::new(exec_plan), top, 1).unwrap();
+    FilteredDeleteData::new(core, types, pattern, Box::leak(Box::new(dql)))
 }
 
 /// The same two passes as in `encode_insert`.
@@ -205,6 +286,24 @@ fn encode_dql(source: &DqlProtocol) -> Vec<u8> {
     packet.encode(&mut counter, request_id).unwrap();
     let mut buf = Vec::with_capacity(counter.bytes());
     packet.encode(&mut buf, request_id).unwrap();
+    buf
+}
+
+/// The same two passes as in `encode_insert`.
+fn encode_delete_full(data: &FullDeleteData) -> Vec<u8> {
+    let mut counter = ByteCounter::default();
+    write_delete_full_packet(&mut counter, data).unwrap();
+    let mut buf = Vec::with_capacity(counter.bytes());
+    write_delete_full_packet(&mut buf, data).unwrap();
+    buf
+}
+
+/// The same two passes as in `encode_insert`.
+fn encode_delete(data: &FilteredDeleteData) -> Vec<u8> {
+    let mut counter = ByteCounter::default();
+    write_delete_filtered_packet(&mut counter, data).unwrap();
+    let mut buf = Vec::with_capacity(counter.bytes());
+    write_delete_filtered_packet(&mut buf, data).unwrap();
     buf
 }
 
@@ -234,7 +333,12 @@ fn decode_dql(bytes: &[u8]) -> usize {
     let msg = ProtocolMessage::decode_from_bytes(bytes).unwrap();
     assert_eq!(msg.msg_type, ProtocolMessageType::Dql);
     let packet = DecodedDqlPacket::decode(msg.payload).unwrap();
-    let mut total = msg.request_id.len();
+    msg.request_id.len() + visit_dql(packet)
+}
+
+/// Read each field of a DQL packet and visit each row of each virtual table.
+fn visit_dql(packet: DecodedDqlPacket) -> usize {
+    let mut total = 0;
     for entry in packet.table_schema_info {
         total += entry.unwrap().1 as usize;
     }
@@ -255,6 +359,46 @@ fn decode_dql(bytes: &[u8]) -> usize {
     total
 }
 
+/// Read each field of a full delete message.
+fn decode_delete_full(bytes: &[u8]) -> usize {
+    let msg = ProtocolMessage::decode_from_bytes(bytes).unwrap();
+    assert_eq!(msg.msg_type, ProtocolMessageType::Dml(DMLType::Delete));
+    let iter = DeleteFullIterator::new(msg.payload).unwrap();
+    let mut total = msg.request_id.len();
+    for field in iter {
+        match field.unwrap() {
+            DeleteFullResult::TableId(id) => total += id as usize,
+            DeleteFullResult::TableVersion(version) => total += version as usize,
+            DeleteFullResult::PlanId(plan_id) => total += (plan_id & 0xff) as usize,
+            DeleteFullResult::Options(options) => total += options.sql_motion_row_max as usize,
+        }
+    }
+    total
+}
+
+/// Read each field of a filtered delete message and visit each row of its
+/// DQL.
+fn decode_delete(bytes: &[u8]) -> usize {
+    let msg = ProtocolMessage::decode_from_bytes(bytes).unwrap();
+    assert_eq!(msg.msg_type, ProtocolMessageType::LocalDml(DMLType::Delete));
+    let iter = DeleteFilteredIterator::new(msg.payload).unwrap();
+    let mut total = msg.request_id.len();
+    for field in iter {
+        match field.unwrap() {
+            DeleteFilteredResult::TableId(id) => total += id as usize,
+            DeleteFilteredResult::TableVersion(version) => total += version as usize,
+            DeleteFilteredResult::Columns(columns) => {
+                for ty in columns {
+                    total += ty.unwrap() as usize;
+                }
+            }
+            DeleteFilteredResult::Builder(builder) => total += builder.len(),
+            DeleteFilteredResult::DqlInfo(packet) => total += visit_dql(packet),
+        }
+    }
+    total
+}
+
 fn bench(c: &mut Criterion) {
     let mut group = c.benchmark_group("encode");
     for rows in [1, 64, 1000] {
@@ -269,6 +413,18 @@ fn bench(c: &mut Criterion) {
         group.throughput(Throughput::Elements(rows.max(1) as u64));
         group.bench_function(BenchmarkId::new("dql", rows), |b| {
             b.iter(|| black_box(encode_dql(black_box(&source))));
+        });
+    }
+    let data = delete_full_data();
+    group.throughput(Throughput::Elements(1));
+    group.bench_function(BenchmarkId::new("delete_full", 0), |b| {
+        b.iter(|| black_box(encode_delete_full(black_box(&data))));
+    });
+    for rows in [0, 200, 2000] {
+        let data = delete_filtered_data(rows);
+        group.throughput(Throughput::Elements(rows.max(1) as u64));
+        group.bench_function(BenchmarkId::new("delete", rows), |b| {
+            b.iter(|| black_box(encode_delete(black_box(&data))));
         });
     }
     group.finish();
@@ -286,6 +442,18 @@ fn bench(c: &mut Criterion) {
         group.throughput(Throughput::Elements(rows.max(1) as u64));
         group.bench_function(BenchmarkId::new("dql", rows), |b| {
             b.iter(|| black_box(decode_dql(black_box(&bytes))));
+        });
+    }
+    let bytes = encode_delete_full(&delete_full_data());
+    group.throughput(Throughput::Elements(1));
+    group.bench_function(BenchmarkId::new("delete_full", 0), |b| {
+        b.iter(|| black_box(decode_delete_full(black_box(&bytes))));
+    });
+    for rows in [0, 200, 2000] {
+        let bytes = encode_delete(&delete_filtered_data(rows));
+        group.throughput(Throughput::Elements(rows.max(1) as u64));
+        group.bench_function(BenchmarkId::new("delete", rows), |b| {
+            b.iter(|| black_box(decode_delete(black_box(&bytes))));
         });
     }
     group.finish();
@@ -336,6 +504,30 @@ fn main() {
             let bytes = encode_dql(&dql_source(rows));
             for _ in 0..count {
                 black_box(decode_dql(black_box(&bytes)));
+            }
+        }
+        "encode/delete_full" => {
+            let data = delete_full_data();
+            for _ in 0..count {
+                black_box(encode_delete_full(black_box(&data)));
+            }
+        }
+        "encode/delete" => {
+            let data = delete_filtered_data(rows);
+            for _ in 0..count {
+                black_box(encode_delete(black_box(&data)));
+            }
+        }
+        "decode/delete_full" => {
+            let bytes = encode_delete_full(&delete_full_data());
+            for _ in 0..count {
+                black_box(decode_delete_full(black_box(&bytes)));
+            }
+        }
+        "decode/delete" => {
+            let bytes = encode_delete(&delete_filtered_data(rows));
+            for _ in 0..count {
+                black_box(decode_delete(black_box(&bytes)));
             }
         }
         _ => panic!("unknown case `{id}`"),
