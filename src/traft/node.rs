@@ -322,7 +322,7 @@ impl Node {
         let resharder_loop = if for_tests {
             ResharderLoop::for_tests()
         } else {
-            ResharderLoop::start()
+            ResharderLoop::start(catalog_cache.clone())
         };
 
         let mut cas_test_override = None;

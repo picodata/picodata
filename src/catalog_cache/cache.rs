@@ -321,6 +321,14 @@ impl CatalogCache {
         self.get().replicaset_by_uuid(uuid).cloned()
     }
 
+    pub fn i_am_replicaset_master(&self) -> bool {
+        self.get()
+            .this_replicaset()
+            .effective_master_name()
+            .map(|x| &**x)
+            == Some(self.my_instance_name())
+    }
+
     /// Updates the cached records to reflect a committed DML entry.
     ///
     /// This function should only be called from [`NodeImpl::handle_dml_entry`].

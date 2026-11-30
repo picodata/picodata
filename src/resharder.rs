@@ -1,8 +1,10 @@
 use crate::cas;
+use crate::catalog_cache::CatalogCache;
 use crate::resharder::action::ReshardingActionKind;
 use crate::schema::ADMIN_ID;
 use crate::simulation::platform::Platform;
 use crate::tlog;
+use crate::tlog_ratelimited;
 use crate::traft::error::Error;
 use crate::traft::node;
 use crate::traft::op::Dml;
@@ -15,6 +17,7 @@ use std::rc::Rc;
 use std::time::Duration;
 use tarantool::error::BoxError;
 use tarantool::error::IntoBoxError;
+use tarantool::error::TarantoolErrorCode;
 use tarantool::fiber;
 use tarantool::fiber::r#async::timeout::IntoTimeout;
 use tarantool::time::Instant;
@@ -56,6 +59,8 @@ pub struct ResharderLoop {
     /// Mutable long-living state of the resharder which is observable
     /// from other fibers.
     pub state: Rc<NoYieldsRefCell<ResharderLoopState>>,
+
+    catalog_cache: Rc<CatalogCache>,
 }
 
 /// [`resharder_loop`] sleeps for this many seconds when it encounters an
@@ -67,7 +72,7 @@ pub const RESHARDER_LONG_SLEEP: Duration = Duration::from_secs(10);
 const RESHARDER_BACKOFF_BASE_DURATION: Duration = Duration::from_secs(1);
 
 impl ResharderLoop {
-    pub fn start() -> Self {
+    pub fn start(catalog_cache: Rc<CatalogCache>) -> Self {
         let (requested_status_tx, requested_status_rx) =
             watch::channel((ReshardingStatus::Idle, 0));
         let (actual_status_tx, actual_status_rx) = watch::channel((ReshardingStatus::Idle, 0));
@@ -133,6 +138,7 @@ impl ResharderLoop {
             requested_status: requested_status_tx,
             actual_status: actual_status_rx,
             state,
+            catalog_cache,
         }
     }
 
@@ -145,6 +151,13 @@ impl ResharderLoop {
         let waiting_for_version = self.request_action(request_status);
 
         loop {
+            if !self.catalog_cache.i_am_replicaset_master() {
+                tlog_ratelimited!(Warning, "rejecting resharding request to a non-master");
+                return Err(
+                    BoxError::new(TarantoolErrorCode::Readonly, "resharder has moved").into(),
+                );
+            }
+
             let (status, current_version) = self.actual_status.get();
             tlog!(Debug, "resharding status: {status:?}:{current_version}");
             if current_version >= waiting_for_version && status == ReshardingStatus::Idle {
@@ -202,6 +215,7 @@ impl ResharderLoop {
             requested_status,
             actual_status,
             state: Default::default(),
+            catalog_cache: Rc::new(CatalogCache::for_tests()),
         }
     }
 }

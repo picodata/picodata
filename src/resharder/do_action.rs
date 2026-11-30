@@ -45,13 +45,6 @@ pub async fn do_action(
 
     type Action = ReshardingAction;
     match action {
-        Action::WaitUntilMaster(WaitUntilMaster { timeout }) => {
-            actual_status.send_modify(|(status, _)| *status = ReshardingStatus::ReshardingEnqueued);
-            tlog!(Debug, "resharder_status = '{action_kind}' ({timeout:?})");
-
-            _ = platform.wait_until_master(timeout);
-        }
-
         Action::SleepDueToBackoff(SleepDueToBackoff { timeout }) => {
             actual_status.send_modify(|(status, _)| *status = ReshardingStatus::ReshardingEnqueued);
             tlog!(Debug, "resharder_status = '{action_kind}' ({timeout:?})");

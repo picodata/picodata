@@ -30,10 +30,6 @@ crate::define_ReshardingAction! {
         pub did_something: bool,
     }
 
-    pub struct WaitUntilMaster {
-        pub timeout: Duration,
-    }
-
     pub struct SleepDueToBackoff {
         pub timeout: Duration,
     }

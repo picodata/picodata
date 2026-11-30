@@ -87,11 +87,6 @@ pub trait Platform {
     /// Real implementation redirects to [`resharder::do_cas_requests`].
     fn do_cas(&self, applied: RaftIndex, dmls: Vec<Dml>, timeout: Duration) -> Result<()>;
 
-    /// Wait until current instance becomes the replicaset master.
-    ///
-    /// Real implementation redirects to [`node::Node::wait_index_change`].
-    fn wait_until_master(&self, timeout: Duration) -> Result<RaftIndex>;
-
     //
     // backoff
     //
@@ -275,10 +270,6 @@ impl Platform for node::Node {
 
     fn do_cas(&self, applied: RaftIndex, dmls: Vec<Dml>, timeout: Duration) -> Result<()> {
         resharder::do_cas_requests(applied, dmls, timeout)
-    }
-
-    fn wait_until_master(&self, timeout: Duration) -> Result<RaftIndex> {
-        self.wait_index_change(timeout)
     }
 
     fn sleep(&self, duration: Duration) -> Result<()> {

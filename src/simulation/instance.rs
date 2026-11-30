@@ -276,7 +276,7 @@ impl PretendInstance {
     /// `needed`. The caller picks which state to register.
     pub fn wait_index(&self, needed: RaftIndex, state: FiberState) -> Result<()> {
         assert!(
-            matches!(state, FiberState::WaitAppliedIndex { needed: n, .. } | FiberState::WaitUntilMaster { next_index: n, .. } if n == needed),
+            matches!(state, FiberState::WaitAppliedIndex { needed: n, .. } if n == needed),
             "simulation: wait_index({needed}, {state:?}) - the state's own `needed` must match"
         );
 
@@ -528,18 +528,6 @@ impl Platform for PretendInstance {
                 timeout,
             },
         )
-    }
-
-    fn wait_until_master(&self, timeout: Duration) -> Result<RaftIndex> {
-        let next_index = self.applied_index.get() + 1;
-        self.wait_index(
-            next_index,
-            FiberState::WaitUntilMaster {
-                next_index,
-                timeout,
-            },
-        )?;
-        Ok(self.applied_index.get())
     }
 
     fn sleep(&self, timeout: Duration) -> Result<()> {

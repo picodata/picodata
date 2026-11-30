@@ -11,7 +11,6 @@ use crate::resharder::sharded_tables::ShardedTableInfo;
 use crate::resharder::ResharderLoopState;
 use crate::resharder::ReshardingStatus;
 use crate::resharder::RESHARDER_BACKOFF_BASE_DURATION;
-use crate::resharder::RESHARDER_LONG_SLEEP;
 use crate::simulation::platform::Platform;
 use crate::tlog;
 use crate::util::NoYieldsRefCell;
@@ -50,16 +49,9 @@ pub fn plan_resharding_action(
     }
 
     let catalog_cache = platform.catalog_cache();
-    let my_instance_name = catalog_cache.my_instance_name();
     let topology_ref = catalog_cache.get();
     let this_replicaset = topology_ref.this_replicaset();
-    let i_am_replicaset_master = catalog_cache.with(|topology_ref| {
-        topology_ref
-            .this_replicaset()
-            .effective_master_name()
-            .map(|n| &**n)
-            == Some(my_instance_name)
-    });
+    let i_am_replicaset_master = catalog_cache.i_am_replicaset_master();
 
     // resharder_loop is only running on replicaset master
     if !i_am_replicaset_master {
@@ -67,8 +59,8 @@ pub fn plan_resharding_action(
             return Ok(ReleaseVshardMoveLock {}.into());
         }
 
-        return Ok(WaitUntilMaster {
-            timeout: RESHARDER_LONG_SLEEP,
+        return Ok(GoIdle {
+            did_something: false,
         }
         .into());
     }

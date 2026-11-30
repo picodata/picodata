@@ -290,16 +290,6 @@ pub enum FiberState {
         timeout: Duration,
     },
 
-    /// Same as `WaitAppliedIndex`, but in a different context.
-    /// This is only used when a replica is waiting idly to become a master.
-    ///
-    /// It needs to be a separate state so that the simulation engine can detect
-    /// this as an idle wait.
-    WaitUntilMaster {
-        next_index: RaftIndex,
-        timeout: Duration,
-    },
-
     /// Parked until a corresponding [`PretendAction::CommitWalWrite`] is handled
     /// in [`do_action`].
     ///
@@ -343,17 +333,13 @@ impl FiberState {
             self,
             FiberState::WaitAppliedIndex { .. }
                 | FiberState::WaitCasOutcome { .. }
-                | FiberState::WaitUntilMaster { .. }
                 | FiberState::WaitStorageRefsDrained { .. }
                 | FiberState::WaitBucketGeneration { .. }
         )
     }
 
     pub fn is_idle_wait(&self) -> bool {
-        matches!(
-            self,
-            FiberState::WaitIdle | FiberState::WaitUntilMaster { .. }
-        )
+        matches!(self, FiberState::WaitIdle)
     }
 
     /// Make a copy of the state to put into the trace.
@@ -469,10 +455,9 @@ pub fn is_wait_satisfiable(instance: &PretendInstance, state: &FiberState) -> bo
             let (_, curr_version) = instance.actual_status_rx.borrow().get();
             want_status != ReshardingStatus::Idle && next_version != curr_version
         }
-        FiberState::WaitAppliedIndex { needed: index, .. }
-        | FiberState::WaitUntilMaster {
-            next_index: index, ..
-        } => instance.applied_index.get() >= *index,
+        FiberState::WaitAppliedIndex { needed: index, .. } => {
+            instance.applied_index.get() >= *index
+        }
         FiberState::WaitCasOutcome { outcome, .. } => outcome.get().is_some(),
         FiberState::WaitWalWrite { outcome } => outcome.get().is_some(),
         FiberState::WaitStorageRefsDrained { .. } => instance.storage_refs.get() == 0,
