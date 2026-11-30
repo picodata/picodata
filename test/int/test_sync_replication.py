@@ -1134,11 +1134,22 @@ cluster:
     replica.kill()
     cluster.wait_has_states(master, "Offline", "Offline")
     cluster.wait_has_states(replica, "Offline", "Offline")
+
+    # Restore the default auto-offline timeout now that both deaths have been
+    # detected. The aggressive value above is only needed to notice them
+    # quickly. If it stays in effect, it also spuriously auto-offlines the new
+    # master while its applied index stalls after the restart. The new master
+    # then loses its quorum and resigns, the governor promotes the other
+    # instance, and the master switches under the checks below.
+    leader.sql("ALTER SYSTEM SET governor_auto_offline_timeout = 30")
     cluster.wait_governor_status("idle")
 
-    # Writes don't complete, because read_only=true. Note that the router keeps
-    # the query until the whole replicaset returns, so the row is written later,
-    # even though the client has already given up on it.
+    # Writes don't complete, because read_only=true. The client gives up after
+    # 1s, but the router goes on with the query: it retries to route the row's
+    # bucket while the replicaset is unreachable, then writes to the master
+    # once, with no retry. So the row is written only if the master is already
+    # promoted at that moment. If it is still read-only, the row is never
+    # written.
     with pytest.raises(TimeoutError):
         leader.sql("INSERT INTO t VALUES (42, 'deferred')", timeout=1)
 
@@ -1153,36 +1164,41 @@ cluster:
     cluster.wait_online()
     cluster.wait_governor_status("idle")
 
-    new_master_name = i1.replicaset_master_name()
-    new_master = next(i for i in [i1, i2] if i.name == new_master_name)
-    new_replica = next(i for i in [i1, i2] if i.name != new_master_name)
-    new_master_id = new_master.eval("return box.info.id")
+    # The master may still be switched while the replicaset converges, so the
+    # checks below re-read it on every attempt instead of fixing it once.
+    def current_master_and_replica() -> tuple[Instance, Instance]:
+        master_name = i1.replicaset_master_name()
+        master = next(i for i in [i1, i2] if i.name == master_name)
+        replica = next(i for i in [i1, i2] if i.name != master_name)
+        return master, replica
 
-    def new_master_promoted():
-        assert new_replica.eval("return box.info.ro")
-        assert not new_master.eval("return box.info.ro")
-
-    Retriable().call(new_master_promoted)
-
-    # The limbo state is replicated after the promotion, so the replica's view
-    # of the queue owner converges a moment later. The write deferred while the
-    # replicaset was down is applied by then, so there are 2 rows, not 1.
-    def limbo_converged():
-        for i in [new_master, new_replica]:
-            assert i.eval("return box.space.t:count()") == 2
-            assert i.eval("return box.info.synchro.queue.owner") == new_master_id
+    def ids_converged(expected: set[int]) -> Instance:
+        master, replica = current_master_and_replica()
+        assert replica.eval("return box.info.ro")
+        assert not master.eval("return box.info.ro")
+        master_id = master.eval("return box.info.id")
+        ids_by_instance = []
+        for i in [master, replica]:
+            # The limbo state is replicated after the promotion, so the
+            # replica's view of the queue owner converges a moment later.
+            assert i.eval("return box.info.synchro.queue.owner") == master_id
             assert i.eval("return box.info.synchro.queue.len") == 0
+            ids_by_instance.append({row[0] for row in i.eval("return box.space.t:select()")})
+        master_ids, replica_ids = ids_by_instance
+        assert master_ids == replica_ids
+        # The deferred write is either applied on both instances or on none.
+        assert master_ids - {42} == expected
+        return master
 
-    Retriable().call(limbo_converged)
-
+    new_master = Retriable().call(ids_converged, {1})
     sql_insert_retried(new_master, "INSERT INTO t VALUES (2, 'ok')")
 
     # The t2 DDL was stuck in the raft log while the whole replicaset was down;
     # it is applied after the promotion, so box.space.t2 may not exist yet on
     # the first attempts.
     def write_and_ddl_converged():
-        for i in [new_master, new_replica]:
-            assert i.eval("return box.space.t:count()") == 3
+        ids_converged({1, 2})
+        for i in [i1, i2]:
             assert i.eval("return box.space.t2:count()") == 0
 
     Retriable().call(write_and_ddl_converged)
