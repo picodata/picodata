@@ -1,4 +1,4 @@
-from conftest import Cluster, Instance, TarantoolError, make_config
+from conftest import TIMEOUT_SCALE, Cluster, Instance, TarantoolError, make_config
 from framework.log import log
 from framework.thread import spawn_thread
 import pytest
@@ -302,6 +302,13 @@ def do_test_global_dml_contention_load(
         follower = cluster.add_instance(wait_online=False)
         followers.append(follower)
 
+    # At the default verbose level every instance logs ~10 lines per update,
+    # i.e. hundreds of thousands of lines per run. pytest captures all of them
+    # into the test report, which on failure overflows the CI job log limit
+    # and hides the actual error.
+    for instance in [leader, *followers]:
+        instance.env["PICODATA_LOG_LEVEL"] = "info"
+
     cluster.wait_online()
     cluster.wait_leader_elected()
 
@@ -471,6 +478,10 @@ def get_global_dml_metrics(metrics):
     return total, retries
 
 
+# Under contention the CAS retry backoff makes the run time vary a lot: debug
+# builds usually finish in ~50s, but on a loaded CI runner they sometimes take
+# more than the default 120s timeout.
+@pytest.mark.timeout(int(300 * TIMEOUT_SCALE))
 def test_global_dml_contention_load(cluster: Cluster):
     # (instance_count, worker_count, update_count, raft_wal_count_max)
     parameters = [
