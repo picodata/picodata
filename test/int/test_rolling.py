@@ -1234,19 +1234,39 @@ cluster:
     to_executable = registry.get(to_version)
     assert to_executable is not None
 
+    # In 26.2 the post-join of an instance migrates its HTTP address to
+    # _pico_peer_address, and may still be doing it once the instance is
+    # Online. The instance exits if the CaS of the migration fails with
+    # anything but a conflict, e.g. if the raft leader shuts down meanwhile.
+    # So the upgrade must not start before every post-join is done, and the
+    # post-join logs one of these after the migration.
+    def postjoin_done(i: Instance) -> log_crawler:
+        return log_crawler(
+            i,
+            "self-activated successfully|didn't receive confirmation of self activation in time",
+            use_regex=True,
+        )
+
     a1 = cluster.add_instance(wait_online=False, tier="arbiter", executable=from_executable)
     s1 = cluster.add_instance(wait_online=False, tier="storage", executable=from_executable)
+    postjoins = [postjoin_done(a1), postjoin_done(s1)]
     cluster.wait_online()
     # More members than the replication factor.
     s2 = cluster.add_instance(
-        wait_online=True, tier="storage", replicaset_name=s1.replicaset_name, executable=from_executable
+        wait_online=False, tier="storage", replicaset_name=s1.replicaset_name, executable=from_executable
     )
+    postjoins.append(postjoin_done(s2))
+    s2.start()
+    s2.wait_online()
 
     def check_quorum(i: Instance, quorum: int):
         assert i.eval("return box.cfg.replication_synchro_quorum") == quorum
 
     for i in [s1, s2]:
         check_quorum(i, 1)
+
+    for lc in postjoins:
+        lc.wait_matched()
 
     cluster.change_executable(to_executable)
 
