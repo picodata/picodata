@@ -1895,6 +1895,48 @@ fn sq_in_list_expanded_takes_full() {
     "#);
 }
 
+/// Folding of `X = true` lifts the inner `IN` as written. Its list is not a row
+/// to compare with the subquery: a segment motion by the position of the key
+/// in the list asked for column 1 of a subquery with one column.
+#[test]
+fn sq_in_list_as_written_takes_full() {
+    let input = r#"explain (logical) SELECT a FROM t5
+    WHERE ((SELECT b FROM t5 WHERE a = 3) IN (b - 2, a)) IN (true)"#;
+    let plan = sql_to_optimized_ir(input, vec![]);
+
+    insta::assert_snapshot!(explain_logical(&plan).unwrap(), @r#"
+    projection (t5.a::int -> a)
+      selection (ROW($0) in ROW(t5.b::int - 2::int, t5.a::int))
+        scan t5
+    subquery $0:
+      motion [policy: full, program: ReshardIfNeeded]
+        scan
+          projection (t5.b::int -> b)
+            selection (t5.a::int = 3::int)
+              scan t5
+    "#);
+}
+
+/// A subquery of a global table is on every node already: a list kept as
+/// written needs no motion for it.
+#[test]
+fn sq_global_in_list_as_written_takes_none() {
+    let input = r#"explain (logical) SELECT a FROM t5
+    WHERE ((SELECT b FROM global_t WHERE a = 3) IN (b - 2, a)) IN (true)"#;
+    let plan = sql_to_optimized_ir(input, vec![]);
+
+    insta::assert_snapshot!(explain_logical(&plan).unwrap(), @r#"
+    projection (t5.a::int -> a)
+      selection (ROW($0) in ROW(t5.b::int - 2::int, t5.a::int))
+        scan t5
+    subquery $0:
+      scan
+        projection (global_t.b::int -> b)
+          selection (global_t.a::int = 3::int)
+            scan global_t
+    "#);
+}
+
 /// A subquery compared with the sharding key alone keeps its segment motion.
 #[test]
 fn sq_in_list_of_key_takes_segment() {

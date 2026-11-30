@@ -1436,6 +1436,27 @@ impl Plan {
         let left = self.get_sq_from_rel(rel_id, bool_op.left)?;
         let right = self.get_sq_from_rel(rel_id, bool_op.right)?;
 
+        // `sq IN (v1, v2)` is `sq = v1 OR sq = v2`, not an equality of rows:
+        // the positions of the list tell nothing about the columns of `sq`.
+        // Its rows are needed wherever any of the values can match, and so are
+        // those of a subquery among the values.
+        if let Some(left_sq) = left {
+            let is_list = matches!(
+                self.get_expression_node(bool_op.right)?,
+                Expression::Row(row) if row.list().len() > 1
+            );
+            if bool_op.op == Bool::In && is_list {
+                for sq in [Some(left_sq), right].into_iter().flatten() {
+                    let policy = match self.rel_distr_ref(sq)? {
+                        Distribution::Global => MotionPolicy::None,
+                        _ => MotionPolicy::Full,
+                    };
+                    strategies.push((sq, policy));
+                }
+                return Ok(strategies);
+            }
+        }
+
         // If we eq/in where both rows contain bucket_id in same position
         // we don't need Motion nodes.
         if (left.is_some() || right.is_some())
