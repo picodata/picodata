@@ -49,9 +49,19 @@ artifact tree, and the test framework's own deploy steps are silenced; `--verbos
 back on the console, which is what you want when the instance itself misbehaves — it prints
 hundreds of thousands of lines a minute, so pipe it somewhere.
 
-A run fuzzes with one worker, which is what makes it stop at the first finding with the instance
-still in the state that produced it, and leaves a single `-cur.log` whose last statement is the
-culprit of a crash.
+A run fuzzes with one worker, which stops at the first finding with the instance still in the
+state that produced it, and leaves a `-cur.log` whose last statement is the culprit of a crash.
+`--max-findings N` lets the run continue to the Nth finding, each on a new database, for example
+in diff mode, where the base of a merge request can differ from it in the place that the merge
+request fixes:
+
+```shell
+uv run tools/sqlancer.py --oracle "WHERE NOREC FUZZER" --duration 1200 --max-findings 20 \
+    --reference-picodata ~/base/target/release/picodata
+```
+
+A crash ends the run all the same: the later databases fail to connect to the dead instance, so
+the verdict gives the findings up to the crash and not these databases.
 
 ### Oracles
 
@@ -133,6 +143,7 @@ A failure names what happened instead:
 
 ```
 FAILED: SQLancer reported a finding after 2s
+FAILED: SQLancer reported 3 findings in 38s
 FAILED: picodata died after 47s
 BROKEN: SQLancer itself failed after 0s; this is not a picodata finding
 ```

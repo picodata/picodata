@@ -321,13 +321,12 @@ def sqlancer_command(jar: Path, args: argparse.Namespace, debug_build: bool = Fa
         "java",
         "-jar",
         str(jar),
-        # --num-tries is the number of workers, each stopping at its own first
-        # finding, so one worker makes the run stop at the first one overall,
-        # with the instance still in the state that produced it.
+        # One worker, which stops after --num-tries findings. With one finding,
+        # the instance stays in the state that produced it.
         "--num-threads",
         "1",
         "--num-tries",
-        "1",
+        str(args.max_findings),
         "--timeout-seconds",
         str(args.duration),
         "--host",
@@ -487,22 +486,19 @@ def count_statements(out: Path) -> int:
     return total
 
 
-def find_cause(out: Path) -> Optional[str]:
+def find_causes(logs: List[Path]) -> List[str]:
     """
-    The error SQLancer reported, as its database log records it. A wrong result has no error
+    The error of each finding, as its database log records it. A wrong result has no error
     under it, so the cause is the first line of the log: the assertion of the oracle or the
     difference between the two builds.
     """
-    for log in sorted(out.glob("logs/picodata/database*.log")):
-        if log.name.endswith("-cur.log"):
-            continue
+    causes = []
+    for log in logs:
         lines = log.read_text(errors="replace").splitlines()
-        for line in lines:
-            if "Caused by:" in line:
-                return line.lstrip("-").strip()
-        if lines:
-            return lines[0].lstrip("-").strip()
-    return None
+        cause = next((line for line in lines if "Caused by:" in line), lines[0] if lines else None)
+        if cause:
+            causes.append(cause.lstrip("-").strip())
+    return causes
 
 
 def find_fuzzer_error(out: Path) -> Optional[str]:
@@ -516,9 +512,27 @@ def find_fuzzer_error(out: Path) -> Optional[str]:
     return None
 
 
+def find_broken_fuzzer(out: Path) -> Optional[str]:
+    """
+    The JVM error in the fuzzer's output. The database log of the try that the JVM error
+    stopped starts with an assertion and does not name this error.
+    """
+    log = out / "sqlancer.out"
+    if not log.exists():
+        return None
+    return next(
+        (line.strip() for line in log.read_text(errors="replace").splitlines() if BROKEN_FUZZER.search(line)), None
+    )
+
+
+def database_logs(out: Path, pattern: str) -> List[Path]:
+    """Sorted by the number of the database: database10.log comes after database9.log."""
+    return sorted(out.glob(f"logs/picodata/{pattern}"), key=lambda log: int(re.search(r"\d+", log.name).group()))
+
+
 def findings(out: Path) -> List[Path]:
     """The database logs SQLancer writes when it finds something."""
-    return [log for log in sorted(out.glob("logs/picodata/database*.log")) if not log.name.endswith("-cur.log")]
+    return [log for log in database_logs(out, "database*.log") if not log.name.endswith("-cur.log")]
 
 
 def summarize(
@@ -527,7 +541,7 @@ def summarize(
     progress: Optional[re.Match],
     dead: List[str],
     out: Path,
-    cause: Optional[str],
+    causes: List[str],
     catalogue: Tuple[Path, int, int],
     reference: Optional[str],
 ) -> str:
@@ -538,6 +552,8 @@ def summarize(
         lines = [f"BROKEN: SQLancer itself failed after {seconds:.0f}s; this is not a picodata finding"]
     elif dead:
         lines = [f"FAILED: {' and '.join(dead)} died after {seconds:.0f}s"]
+    elif len(causes) > 1:
+        lines = [f"FAILED: SQLancer reported {len(causes)} findings in {seconds:.0f}s"]
     else:
         lines = [f"FAILED: SQLancer reported a finding after {seconds:.0f}s"]
 
@@ -560,8 +576,8 @@ def summarize(
     if reference:
         lines.append(f"  reference:     {reference}")
 
-    if cause:
-        label = "error" if status == EXIT_SETUP else "finding"
+    label = "error" if status == EXIT_SETUP else "finding"
+    for cause in causes:
         lines.append(f"  {label + ':':<14} {cause}")
     return "\n".join(lines)
 
@@ -583,7 +599,7 @@ def report_artifacts() -> None:
     describe(out / "sqlancer.out", "the fuzzer's output")
     for log in found:
         describe(log, "the schema, then the failing query; replays with psql")
-    for log in sorted(out.glob("logs/picodata/database*-cur.log")):
+    for log in database_logs(out, "database*-cur.log"):
         describe(log, "every statement as executed; after a crash, the last is the culprit")
     describe(out / "instance-console.log", "what the instance printed, including a panic or abort")
     for log in sorted(out.glob("cluster/*/picodata.log")):
@@ -607,6 +623,14 @@ def report_artifacts() -> None:
                 f"  PGPASSWORD='{PASSWORD}' psql -h {BASE_HOST} -p {REFERENCE_PG_PORT} -U {USER} -d {USER} -f {found[0]}",
                 flush=True,
             )
+
+
+def positive_int(text: str) -> int:
+    value = int(text)
+    if value < 1:
+        # SQLancer runs no try with --num-tries 0 and reports no finding.
+        raise argparse.ArgumentTypeError(f"{value} is less than 1")
+    return value
 
 
 def parse_args() -> argparse.Namespace:
@@ -634,6 +658,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--ref", default=env("SQLANCER_REF", "picodata"), help="commit or branch to fuzz with")
     parser.add_argument("--oracle", default=env("SQLANCER_ORACLE", "FUZZER"), help="space-separated oracle names")
     parser.add_argument("--duration", type=int, default=int(env("SQLANCER_DURATION", "300")), help="seconds to fuzz")
+    parser.add_argument(
+        "--max-findings",
+        type=positive_int,
+        default=env("SQLANCER_MAX_FINDINGS", "1"),
+        help="stop after this many findings; each one starts a new database",
+    )
     parser.add_argument(
         "--seed", default=env("SQLANCER_SEED"), help="replay a run; raft timing is not seeded, so best-effort"
     )
@@ -793,20 +823,32 @@ def main() -> int:
         for c in clusters:
             c.terminate()
 
-    cause = None
+    causes: List[str] = []
     if status:
-        cause = find_cause(args.out) or find_fuzzer_error(args.out)
+        logs = findings(args.out)
+        if dead:
+            # Each try after the crash fails to connect to the dead instance, before its
+            # first statement, so it has no statement log.
+            logs = [log for log in logs if log.with_name(f"{log.stem}-cur.log").exists()] or logs[:1]
+        causes = find_causes(logs)
+        if not causes:
+            error = find_fuzzer_error(args.out)
+            causes = [error] if error else []
         # No database log to report a finding from, or the JVM gave up: the
         # fuzzer is broken, which is a different failure from a picodata bug.
-        if not dead and (not findings(args.out) or BROKEN_FUZZER.search(cause or "")):
-            status = EXIT_SETUP
+        if not dead:
+            broken = find_broken_fuzzer(args.out)
+            if broken:
+                causes = [broken]
+            if not findings(args.out) or broken or any(BROKEN_FUZZER.search(c) for c in causes):
+                status = EXIT_SETUP
     summary = summarize(
         status,
         seconds,
         progress,
         dead,
         args.out,
-        cause,
+        causes,
         (args.errors, patterns, suppressions),
         describe_reference(args, " " * 17) if reference else None,
     )
