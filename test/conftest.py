@@ -1936,6 +1936,9 @@ class Instance:
         assert isinstance(info["replicaset_uuid"], str)
         target._replicaset_uuid = info["replicaset_uuid"]
 
+        assert isinstance(info["tier"], str)
+        target.tier = info["tier"]
+
         assert isinstance(info["cluster_name"], str)
         target.cluster_name = info["cluster_name"]
 
@@ -3166,6 +3169,10 @@ class Cluster:
         # Resolve each tier's expected per-instance bucket count.
         bucket_info = {}
         for name, bucket_count, replicaset_count, vshard_bootstrapped in tier_info:
+            if bucket_count == 0:
+                # Bucketless tiers don't need rebalancing
+                continue
+
             if bucket_count % replicaset_count != 0:
                 error = f"tier {name} cannot spread buckets that are not evenly divisible"
                 hint = f"{bucket_count} buckets across {replicaset_count} replicasets"
@@ -3177,7 +3184,12 @@ class Cluster:
         for instance in self.instances:
             if exclude is None or instance not in exclude:
                 tier = instance_mapping[instance.name]
-                buckets, vshard_bootstrapped = bucket_info[tier]
+                info = bucket_info.get(tier)
+                if not info:
+                    # Bucketless tier
+                    continue
+
+                buckets, vshard_bootstrapped = info
 
                 if not vshard_bootstrapped:
                     if ignore_if_not_ready:
@@ -3198,10 +3210,16 @@ class Cluster:
         attempt = 1
         deadline = time.time() + timeout
         previous_active = None
+
+        rows = self.leader().sql("SELECT name, bucket_count FROM _pico_tier")
+        bucket_count_by_tier = {tier: bucket_count for tier, bucket_count in rows}
+
         while True:
             instances_with_rebalancer = []
             for j in self.instances:
                 if not j.process:
+                    continue
+                if bucket_count_by_tier[j.tier] == 0:
                     continue
                 has_rebalancer = j.eval(
                     """
