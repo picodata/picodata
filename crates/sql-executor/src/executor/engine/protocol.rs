@@ -1,6 +1,8 @@
 use crate::backend::sql::tree::{OrderedSyntaxNodes, SyntaxPlan};
 use crate::errors::{Entity, SbroadError};
-use crate::executor::engine::helpers::{table_name, write_insert_args, TupleBuilderPattern};
+use crate::executor::engine::helpers::{
+    table_name, write_insert_args, TupleBuilderCommand, TupleBuilderPattern,
+};
 use crate::executor::engine::VersionMap;
 use crate::executor::ir::ExecutionPlan;
 use crate::executor::vtable::{VTableTuple, VirtualTable, VirtualTableTupleEncoder};
@@ -11,9 +13,7 @@ use crate::ir::tree::Snapshot;
 use crate::ir::value::Value;
 use rmp::encode::write_array_len;
 use smol_str::{format_smolstr, SmolStr};
-use sql_protocol::dml::delete::{
-    CoreDeleteDataSource, DeleteFilteredDataSource, DeleteFullDataSource,
-};
+use sql_protocol::dml::delete::DeleteFilteredPacket;
 use sql_protocol::dml::insert::ConflictPolicy;
 use sql_protocol::dml::insert::{
     CoreInsertDataSource, InsertDataSource, InsertMaterializedDataSource,
@@ -197,44 +197,6 @@ pub struct DeleteCoreData {
     pub space_version: u64,
 }
 
-pub struct FullDeleteData {
-    core: DeleteCoreData,
-    plan_id: u64,
-    options: DQLOptions,
-}
-
-impl FullDeleteData {
-    pub fn new(core: DeleteCoreData, plan_id: u64, options: DQLOptions) -> Self {
-        Self {
-            core,
-            plan_id,
-            options,
-        }
-    }
-}
-
-impl CoreDeleteDataSource for FullDeleteData {
-    fn get_request_id(&self) -> &str {
-        &self.core.request_id
-    }
-    fn get_target_table_id(&self) -> u32 {
-        self.core.space_id
-    }
-    fn get_target_table_version(&self) -> u64 {
-        self.core.space_version
-    }
-}
-
-impl DeleteFullDataSource for FullDeleteData {
-    fn get_plan_id(&self) -> u64 {
-        self.plan_id
-    }
-
-    fn get_options(&self) -> DQLOptions {
-        self.options
-    }
-}
-
 /// Protocol data for a delete whose target rows come from a DQL data source.
 pub struct FilteredDeleteData<'a> {
     core: DeleteCoreData,
@@ -258,33 +220,47 @@ impl<'a> FilteredDeleteData<'a> {
             dql_data,
         }
     }
-}
 
-impl CoreDeleteDataSource for FilteredDeleteData<'_> {
-    fn get_request_id(&self) -> &str {
+    pub fn request_id(&self) -> &str {
         &self.core.request_id
     }
-    fn get_target_table_id(&self) -> u32 {
-        self.core.space_id
-    }
-    fn get_target_table_version(&self) -> u64 {
-        self.core.space_version
+
+    /// The protocol message for this delete. It borrows the data, so the
+    /// message can be encoded more than one time.
+    pub fn packet(&self) -> DeleteFilteredProtocolPacket<'_> {
+        DeleteFilteredPacket {
+            table_id: self.core.space_id,
+            table_version: self.core.space_version,
+            column_types: ColumnTypes(self.types.iter()),
+            builder: ArrayMsgpackEncoder::new(self.pattern.as_slice()),
+            dql: self.dql_data.packet(),
+        }
     }
 }
 
-impl DeleteFilteredDataSource for FilteredDeleteData<'_> {
-    fn get_column_types(&self) -> impl ExactSizeIterator<Item = ColumnType> {
-        self.types.iter().map(|x| x.r#type.into())
+pub type DeleteFilteredProtocolPacket<'a> = DeleteFilteredPacket<
+    ColumnTypes<'a>,
+    ArrayMsgpackEncoder<'a, TupleBuilderCommand>,
+    DqlProtocolPacket<'a>,
+>;
+
+#[derive(Clone)]
+pub struct ColumnTypes<'a>(slice::Iter<'a, Column>);
+
+impl Iterator for ColumnTypes<'_> {
+    type Item = ColumnType;
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        self.0.next().map(|column| column.r#type.into())
     }
 
-    fn get_builder(&self) -> impl MsgpackEncode {
-        ArrayMsgpackEncoder::new(self.pattern.as_slice())
-    }
-
-    fn get_dql_packet(&self) -> impl MsgpackEncode {
-        self.dql_data.packet()
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.0.size_hint()
     }
 }
+
+impl ExactSizeIterator for ColumnTypes<'_> {}
 
 pub struct InsertCoreData {
     pub request_id: SmolStr,

@@ -42,9 +42,7 @@ use sql::ir::transformation::redistribution::{MotionKey, Target};
 use sql::ir::value::{EncodedValue, MsgPackValue, Value};
 use sql::utils::MutexLike;
 use sql_protocol::decode::{ProtocolMessage, ProtocolMessageType};
-use sql_protocol::dml::delete::{
-    DeleteFilteredIterator, DeleteFilteredResult, DeleteFullIterator, DeleteFullResult,
-};
+use sql_protocol::dml::delete::{DecodedDeleteFilteredPacket, DeleteFullPacket};
 use sql_protocol::dml::dml_type::DMLType;
 use sql_protocol::dml::insert::{
     ConflictPolicy, InsertIterator, InsertMaterializedIterator, InsertMaterializedResult,
@@ -53,6 +51,7 @@ use sql_protocol::dml::insert::{
 use sql_protocol::dml::update::{
     UpdateIterator, UpdateResult, UpdateSharedKeyIterator, UpdateSharedKeyResult,
 };
+use sql_protocol::dml::RawDmlPacket;
 use sql_protocol::dql::{DecodedDqlCacheMissPacket, DecodedDqlPacket, VTablesMetadata};
 use sql_protocol::dql_encoder::{ColumnType, DQLOptions, MsgpackEncode};
 use sql_protocol::error::ProtocolError;
@@ -203,7 +202,7 @@ where
             shared_update_from_proto(runtime, UpdateSharedKeyIterator::new(payload)?, port)?
         }
         ProtocolMessageType::Dml(DMLType::Delete) => {
-            full_delete_from_proto(runtime, DeleteFullIterator::new(payload)?, port)?
+            full_delete_from_proto(runtime, RawDmlPacket::decode(payload)?, port)?
         }
         ProtocolMessageType::LocalDml(DMLType::Insert) => {
             let iter = InsertMaterializedIterator::new(payload)?;
@@ -214,8 +213,8 @@ where
             materialized_update_from_proto(runtime, msg.request_id, iter, port, timeout)?
         }
         ProtocolMessageType::LocalDml(DMLType::Delete) => {
-            let iter = DeleteFilteredIterator::new(payload)?;
-            filtered_delete_from_proto(runtime, msg.request_id, iter, port, timeout)?
+            let raw = RawDmlPacket::decode(payload)?;
+            filtered_delete_from_proto(runtime, msg.request_id, raw, port, timeout)?
         }
         ProtocolMessageType::Dql | ProtocolMessageType::Block => {
             return Err(SbroadError::Invalid(
@@ -1672,27 +1671,24 @@ where
     Ok(())
 }
 
-fn filtered_delete_from_proto<'p, 'ip, R: Vshard + QueryCache>(
+fn filtered_delete_from_proto<'p, R: Vshard + QueryCache>(
     runtime: &R,
     request_id: &str,
-    mut iter: DeleteFilteredIterator<'ip>,
+    raw: RawDmlPacket<'_>,
     port: &mut impl Port<'p>,
     timeout: Duration,
 ) -> Result<(), SbroadError>
 where
     R::Cache: StorageCache<LockRef = TempTableLockRef>,
 {
-    let table_id = protocol_get!(iter, DeleteFilteredResult::TableId);
-    let version = protocol_get!(iter, DeleteFilteredResult::TableVersion);
-    let space = ensure_target_space(runtime, table_id, version)?;
-    let columns = protocol_get!(iter, DeleteFilteredResult::Columns);
-    let raw_builder = protocol_get!(iter, DeleteFilteredResult::Builder);
-    let builder: TupleBuilderPattern = msgpack::decode(raw_builder).map_err(|e| {
+    let space = ensure_target_space(runtime, raw.table_id, raw.table_version)?;
+    let packet = DecodedDeleteFilteredPacket::decode(raw)?;
+    let builder: TupleBuilderPattern = msgpack::decode(packet.builder).map_err(|e| {
         SbroadError::DispatchError(format_smolstr!("failed to decode tuple builder: {e}"))
     })?;
 
-    let dql = protocol_get!(iter, DeleteFilteredResult::DqlInfo);
-    let column_types = columns.collect::<Result<Vec<_>, _>>()?;
+    let dql = packet.dql;
+    let column_types = packet.column_types.collect::<Result<Vec<_>, _>>()?;
     let vtable = materialize_with_dql(runtime, &column_types, &builder, |pico_port| {
         dql_execute(runtime, request_id, dql, pico_port, timeout)
     })?;
@@ -1702,25 +1698,24 @@ where
     Ok(())
 }
 
-fn full_delete_from_proto<'p, 'ip, R: Vshard + QueryCache>(
+fn full_delete_from_proto<'p, R: Vshard + QueryCache>(
     runtime: &R,
-    mut iter: DeleteFullIterator<'ip>,
+    raw: RawDmlPacket<'_>,
     port: &mut impl Port<'p>,
 ) -> Result<(), SbroadError>
 where
     R::Cache: StorageCache<LockRef = TempTableLockRef>,
 {
-    let table_id = protocol_get!(iter, DeleteFullResult::TableId);
-    let version = protocol_get!(iter, DeleteFullResult::TableVersion);
-
+    let (table_id, version) = (raw.table_id, raw.table_version);
     let (table_name, current_version) = runtime.get_table_name_and_version(table_id)?;
 
     if current_version != version {
         return Err(SbroadError::OutdatedStorageSchema());
     }
 
-    let plan_id = protocol_get!(iter, DeleteFullResult::PlanId);
-    let options = protocol_get!(iter, DeleteFullResult::Options);
+    let DeleteFullPacket {
+        plan_id, options, ..
+    } = DeleteFullPacket::decode(raw)?;
 
     let versions = HashMap::from_iter([(table_id, version)]);
     let schema_info = SchemaInfo::new(versions, HashMap::<_, _, RepeatableState>::new());

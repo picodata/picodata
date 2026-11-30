@@ -26,8 +26,8 @@ use sql_executor::executor::engine::helpers::{
 };
 use sql_executor::executor::engine::mock::{PortMocked, RouterRuntimeMock};
 use sql_executor::executor::engine::protocol::{
-    build_dql_protocol_for_top, DeleteCoreData, DqlProtocol, FilteredDeleteData, FullDeleteData,
-    InsertCoreData, TupleInsertData,
+    build_dql_protocol_for_top, DeleteCoreData, DqlProtocol, FilteredDeleteData, InsertCoreData,
+    TupleInsertData,
 };
 use sql_executor::executor::engine::VersionMap;
 use sql_executor::executor::ir::ExecutionPlan;
@@ -40,12 +40,10 @@ use sql_ir::ir::relation::{Column, ColumnRole, SpaceEngine, Table};
 use sql_ir::ir::types::{DerivedType, UnrestrictedType};
 use sql_ir::ir::value::{try_parse_datetime, Value};
 use sql_protocol::decode::{ProtocolMessage, ProtocolMessageType};
-use sql_protocol::dml::delete::{
-    write_delete_filtered_packet, write_delete_full_packet, DeleteFilteredIterator,
-    DeleteFilteredResult, DeleteFullIterator, DeleteFullResult,
-};
+use sql_protocol::dml::delete::{DecodedDeleteFilteredPacket, DeleteFullPacket};
 use sql_protocol::dml::dml_type::DMLType;
 use sql_protocol::dml::insert::{write_insert_packet, InsertIterator, InsertResult};
+use sql_protocol::dml::RawDmlPacket;
 use sql_protocol::dql::DecodedDqlPacket;
 use sql_protocol::msgpack::ByteCounter;
 
@@ -247,7 +245,7 @@ fn delete_core(exec_plan: &ExecutionPlan) -> (DeleteCoreData, Option<NodeId>) {
 
 /// `DELETE FROM t`: the storage deletes all rows with a cached statement,
 /// so the message has no rows.
-fn delete_full_data() -> FullDeleteData {
+fn delete_full_data() -> (SmolStr, DeleteFullPacket) {
     let router = router();
     let mut query = ExecutingQuery::from_text_and_params(&router, "DELETE FROM t", vec![]).unwrap();
     set_schema_versions(&mut query);
@@ -259,7 +257,13 @@ fn delete_full_data() -> FullDeleteData {
     assert!(child.is_none(), "a delete without a filter expected");
     let ir = exec_plan.get_ir_plan();
     let options = ir.effective_options.to_protocol_options();
-    FullDeleteData::new(core, exec_plan.get_plan_id().unwrap(), options)
+    let packet = DeleteFullPacket {
+        table_id: core.space_id,
+        table_version: core.space_version,
+        plan_id: exec_plan.get_plan_id().unwrap(),
+        options,
+    };
+    (core.request_id, packet)
 }
 
 /// A delete with a filter: the subquery comes as a vtable of `count` rows,
@@ -290,20 +294,22 @@ fn encode_dql(source: &DqlProtocol) -> Vec<u8> {
 }
 
 /// The same two passes as in `encode_insert`.
-fn encode_delete_full(data: &FullDeleteData) -> Vec<u8> {
+fn encode_delete_full((request_id, packet): &(SmolStr, DeleteFullPacket)) -> Vec<u8> {
     let mut counter = ByteCounter::default();
-    write_delete_full_packet(&mut counter, data).unwrap();
+    packet.encode(&mut counter, request_id).unwrap();
     let mut buf = Vec::with_capacity(counter.bytes());
-    write_delete_full_packet(&mut buf, data).unwrap();
+    packet.encode(&mut buf, request_id).unwrap();
     buf
 }
 
 /// The same two passes as in `encode_insert`.
 fn encode_delete(data: &FilteredDeleteData) -> Vec<u8> {
     let mut counter = ByteCounter::default();
-    write_delete_filtered_packet(&mut counter, data).unwrap();
+    let request_id = data.request_id();
+    let packet = data.packet();
+    packet.encode(&mut counter, request_id).unwrap();
     let mut buf = Vec::with_capacity(counter.bytes());
-    write_delete_filtered_packet(&mut buf, data).unwrap();
+    packet.encode(&mut buf, request_id).unwrap();
     buf
 }
 
@@ -363,17 +369,13 @@ fn visit_dql(packet: DecodedDqlPacket) -> usize {
 fn decode_delete_full(bytes: &[u8]) -> usize {
     let msg = ProtocolMessage::decode_from_bytes(bytes).unwrap();
     assert_eq!(msg.msg_type, ProtocolMessageType::Dml(DMLType::Delete));
-    let iter = DeleteFullIterator::new(msg.payload).unwrap();
-    let mut total = msg.request_id.len();
-    for field in iter {
-        match field.unwrap() {
-            DeleteFullResult::TableId(id) => total += id as usize,
-            DeleteFullResult::TableVersion(version) => total += version as usize,
-            DeleteFullResult::PlanId(plan_id) => total += (plan_id & 0xff) as usize,
-            DeleteFullResult::Options(options) => total += options.sql_motion_row_max as usize,
-        }
-    }
-    total
+    let raw = RawDmlPacket::decode(msg.payload).unwrap();
+    let packet = DeleteFullPacket::decode(raw).unwrap();
+    msg.request_id.len()
+        + packet.table_id as usize
+        + packet.table_version as usize
+        + (packet.plan_id & 0xff) as usize
+        + packet.options.sql_motion_row_max as usize
 }
 
 /// Read each field of a filtered delete message and visit each row of its
@@ -381,22 +383,16 @@ fn decode_delete_full(bytes: &[u8]) -> usize {
 fn decode_delete(bytes: &[u8]) -> usize {
     let msg = ProtocolMessage::decode_from_bytes(bytes).unwrap();
     assert_eq!(msg.msg_type, ProtocolMessageType::LocalDml(DMLType::Delete));
-    let iter = DeleteFilteredIterator::new(msg.payload).unwrap();
+    let raw = RawDmlPacket::decode(msg.payload).unwrap();
+    let packet = DecodedDeleteFilteredPacket::decode(raw).unwrap();
     let mut total = msg.request_id.len();
-    for field in iter {
-        match field.unwrap() {
-            DeleteFilteredResult::TableId(id) => total += id as usize,
-            DeleteFilteredResult::TableVersion(version) => total += version as usize,
-            DeleteFilteredResult::Columns(columns) => {
-                for ty in columns {
-                    total += ty.unwrap() as usize;
-                }
-            }
-            DeleteFilteredResult::Builder(builder) => total += builder.len(),
-            DeleteFilteredResult::DqlInfo(packet) => total += visit_dql(packet),
-        }
+    total += packet.table_id as usize;
+    total += packet.table_version as usize;
+    for ty in packet.column_types {
+        total += ty.unwrap() as usize;
     }
-    total
+    total += packet.builder.len();
+    total + visit_dql(packet.dql)
 }
 
 fn bench(c: &mut Criterion) {

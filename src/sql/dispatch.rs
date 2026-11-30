@@ -31,8 +31,8 @@ use sql::executor::engine::helpers::{
 };
 use sql::executor::engine::protocol::{
     build_dql_protocol_for_top, DeleteCoreData, DqlProtocol, ExecutionCacheMissData,
-    FilteredDeleteData, FullDeleteData, InsertCoreData, LocalInsertData, LocalUpdateData,
-    SharedUpdateData, TupleInsertData, UpdateCoreData,
+    FilteredDeleteData, InsertCoreData, LocalInsertData, LocalUpdateData, SharedUpdateData,
+    TupleInsertData, UpdateCoreData,
 };
 use sql::executor::engine::{BlockExecData, QueryCache, Vshard};
 use sql::executor::ir::{ExecutionPlan, QueryType};
@@ -51,7 +51,7 @@ use sql::ir::Plan;
 use sql::utils::ByteCounter;
 use sql_protocol::block::write_block_packet;
 use sql_protocol::decode::{execute_read_response, SqlExecute, TupleIter};
-use sql_protocol::dml::delete::{write_delete_filtered_packet, write_delete_full_packet};
+use sql_protocol::dml::delete::DeleteFullPacket;
 use sql_protocol::dml::insert::{write_insert_materialized_packet, write_insert_packet};
 use sql_protocol::dml::update::{write_update_packet, write_update_shared_key_packet};
 use sql_protocol::dql_encoder::{DQLOptions, MsgpackEncode};
@@ -265,13 +265,17 @@ impl DmlRequest {
                 plan,
             } => {
                 let data = FilteredDeleteData::new(core, types, pattern, &plan);
+                let request_id = data.request_id();
+                let packet = data.packet();
                 let tuple = encode_tuple_with_reservation(
                     |bc| {
-                        write_delete_filtered_packet(bc, &data)
+                        packet
+                            .encode(bc, request_id)
                             .map_err(|e| SbroadError::DispatchError(e.to_smolstr()))
                     },
                     |tb| {
-                        write_delete_filtered_packet(tb, &data)
+                        packet
+                            .encode(tb, request_id)
                             .map_err(|e| SbroadError::DispatchError(e.to_smolstr()))
                     },
                 )?;
@@ -282,14 +286,21 @@ impl DmlRequest {
                 plan_id,
                 options,
             } => {
-                let data = FullDeleteData::new(core, plan_id, options);
+                let packet = DeleteFullPacket {
+                    table_id: core.space_id,
+                    table_version: core.space_version,
+                    plan_id,
+                    options,
+                };
                 let tuple = encode_tuple_with_reservation(
                     |bc| {
-                        write_delete_full_packet(bc, &data)
+                        packet
+                            .encode(bc, &core.request_id)
                             .map_err(|e| SbroadError::DispatchError(e.to_smolstr()))
                     },
                     |tb| {
-                        write_delete_full_packet(tb, &data)
+                        packet
+                            .encode(tb, &core.request_id)
                             .map_err(|e| SbroadError::DispatchError(e.to_smolstr()))
                     },
                 )?;
