@@ -1083,6 +1083,19 @@ cluster:
         check_metric(metrics, "pico_storage_cache_misses", None, query_type="dql", rpc_type="1st", miss_type="busy")
         check_metric(metrics, "pico_storage_cache_misses", None, query_type="dql", rpc_type="2nd", miss_type="busy")
 
+    # SQL metrics carry the tier and the replicaset of their own instance.
+    for instance, name in (
+        (router, "pico_sql_query"),
+        (storage_1, "pico_storage_cache_misses"),
+        (storage_2, "pico_storage_cache_misses"),
+    ):
+        info = instance.instance_info()
+        samples = instance.get_metrics()[name].samples
+        assert samples
+        for sample in samples:
+            assert sample.labels["tier"] == info["tier"]
+            assert sample.labels["replicaset"] == info["replicaset_name"]
+
 
 def test_local_sql_collisions_gl_2367(cluster: Cluster):
     i1 = cluster.add_instance(name="i1")

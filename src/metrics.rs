@@ -3,6 +3,7 @@ use crate::instance::StateVariant;
 use crate::tlog;
 use crate::traft::node;
 use crate::traft::op::{Acl, Ddl, Op};
+use prometheus::core::{MetricVec, MetricVecBuilder};
 use prometheus::{
     Gauge, GaugeVec, Histogram, HistogramOpts, HistogramVec, IntCounter, IntCounterVec, Opts,
     TextEncoder,
@@ -13,7 +14,7 @@ use smol_str::ToSmolStr;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsStr;
-use std::sync::{LazyLock, Mutex};
+use std::sync::{LazyLock, Mutex, OnceLock};
 use std::time::Duration;
 
 extern "C" {
@@ -507,122 +508,114 @@ pub static STORAGE_CACHE_MISSES_TOTAL: LazyLock<IntCounterVec> = LazyLock::new(|
 });
 
 pub fn report_storage_cache_hit(query_type: &str, rpc_type: &str) {
-    STORAGE_CACHE_HITS_TOTAL
-        .with_label_values(&[my_tier(), my_replicaset(), query_type, rpc_type])
-        .inc()
+    static SERIES: MySeries<IntCounterVec, 2, 6> =
+        MySeries::new(&STORAGE_CACHE_HITS_TOTAL, [CACHED_QUERY_TYPES, RPC_TYPES]);
+    SERIES.with([query_type, rpc_type], |c| c.inc());
 }
 
 pub fn record_sql_local_query_total(query_type: &str, result: &str) {
-    SQL_LOCAL_QUERY_TOTAL
-        .with_label_values(&[my_tier(), my_replicaset(), query_type, result])
-        .inc()
+    static SERIES: MySeries<IntCounterVec, 2, 4> =
+        MySeries::new(&SQL_LOCAL_QUERY_TOTAL, [LOCAL_QUERY_TYPES, QUERY_RESULTS]);
+    SERIES.with([query_type, result], |c| c.inc());
 }
 
 pub fn observe_sql_local_query_duration(query_type: &str, result: &str, duration: &Duration) {
-    SQL_LOCAL_QUERY_DURATION
-        .with_label_values(&[my_tier(), my_replicaset(), query_type, result])
-        .observe(duration.as_secs_f64())
+    static SERIES: MySeries<HistogramVec, 2, 4> = MySeries::new(
+        &SQL_LOCAL_QUERY_DURATION,
+        [LOCAL_QUERY_TYPES, QUERY_RESULTS],
+    );
+    SERIES.with([query_type, result], |h| h.observe(duration.as_secs_f64()));
 }
 
 pub fn observe_sql_storage_query_duration(query_type: &str, result: &str, duration: &Duration) {
-    SQL_STORAGE_QUERY_DURATION
-        .with_label_values(&[my_tier(), my_replicaset(), query_type, result])
-        .observe(duration.as_secs_f64())
+    static SERIES: MySeries<HistogramVec, 2, 6> = MySeries::new(
+        &SQL_STORAGE_QUERY_DURATION,
+        [STORAGE_QUERY_TYPES, QUERY_RESULTS],
+    );
+    SERIES.with([query_type, result], |h| h.observe(duration.as_secs_f64()));
 }
 
 pub fn report_storage_cache_miss(query_type: &str, rpc_type: &str, miss_type: &str) {
-    STORAGE_CACHE_MISSES_TOTAL
-        .with_label_values(&[my_tier(), my_replicaset(), query_type, rpc_type, miss_type])
-        .inc()
+    static SERIES: MySeries<IntCounterVec, 3, 18> = MySeries::new(
+        &STORAGE_CACHE_MISSES_TOTAL,
+        [CACHED_QUERY_TYPES, RPC_TYPES, &["true", "busy", "stale"]],
+    );
+    SERIES.with([query_type, rpc_type, miss_type], |c| c.inc());
 }
 
 pub fn record_router_cache_hit() {
-    ROUTER_CACHE_HITS_TOTAL
-        .with_label_values(&[my_tier(), my_replicaset()])
-        .inc();
+    static SERIES: MySeries<IntCounterVec, 0, 1> = MySeries::new(&ROUTER_CACHE_HITS_TOTAL, []);
+    SERIES.with([], |c| c.inc());
 }
 
 pub fn record_router_cache_miss() {
-    ROUTER_CACHE_MISSES_TOTAL
-        .with_label_values(&[my_tier(), my_replicaset()])
-        .inc();
+    static SERIES: MySeries<IntCounterVec, 0, 1> = MySeries::new(&ROUTER_CACHE_MISSES_TOTAL, []);
+    SERIES.with([], |c| c.inc());
 }
 
 pub fn record_router_cache_statement_added() {
-    let tier = my_tier();
-    let replicaset = my_replicaset();
-    ROUTER_CACHE_STATEMENTS_ADDED_TOTAL
-        .with_label_values(&[tier, replicaset])
-        .inc();
+    static SERIES: MySeries<IntCounterVec, 0, 1> =
+        MySeries::new(&ROUTER_CACHE_STATEMENTS_ADDED_TOTAL, []);
+    SERIES.with([], |c| c.inc());
     // Prime the evicted counter at 0 for the same labelset so dashboards can
     // freely write `added - evicted` without an `OR vector(0)` fallback.
-    ROUTER_CACHE_STATEMENTS_EVICTED_TOTAL
-        .with_label_values(&[tier, replicaset])
-        .inc_by(0);
+    MY_ROUTER_CACHE_STATEMENTS_EVICTED_TOTAL.with([], |c| c.inc_by(0));
 }
 
 pub fn record_router_cache_statement_evicted() {
-    ROUTER_CACHE_STATEMENTS_EVICTED_TOTAL
-        .with_label_values(&[my_tier(), my_replicaset()])
-        .inc();
+    MY_ROUTER_CACHE_STATEMENTS_EVICTED_TOTAL.with([], |c| c.inc());
 }
 
 pub fn record_router_block_pattern_cache_hit() {
-    ROUTER_BLOCK_PATTERN_CACHE_HITS_TOTAL
-        .with_label_values(&[my_tier(), my_replicaset()])
-        .inc();
+    static SERIES: MySeries<IntCounterVec, 0, 1> =
+        MySeries::new(&ROUTER_BLOCK_PATTERN_CACHE_HITS_TOTAL, []);
+    SERIES.with([], |c| c.inc());
 }
 
 pub fn record_router_block_pattern_cache_miss() {
-    ROUTER_BLOCK_PATTERN_CACHE_MISSES_TOTAL
-        .with_label_values(&[my_tier(), my_replicaset()])
-        .inc();
+    static SERIES: MySeries<IntCounterVec, 0, 1> =
+        MySeries::new(&ROUTER_BLOCK_PATTERN_CACHE_MISSES_TOTAL, []);
+    SERIES.with([], |c| c.inc());
 }
 
 pub fn record_router_block_pattern_cache_statement_added() {
-    let tier = my_tier();
-    let replicaset = my_replicaset();
-    ROUTER_BLOCK_PATTERN_CACHE_STATEMENTS_ADDED_TOTAL
-        .with_label_values(&[tier, replicaset])
-        .inc();
-    ROUTER_BLOCK_PATTERN_CACHE_STATEMENTS_EVICTED_TOTAL
-        .with_label_values(&[tier, replicaset])
-        .inc_by(0);
+    static SERIES: MySeries<IntCounterVec, 0, 1> =
+        MySeries::new(&ROUTER_BLOCK_PATTERN_CACHE_STATEMENTS_ADDED_TOTAL, []);
+    SERIES.with([], |c| c.inc());
+    // Prime the evicted counter at 0 for the same labelset so dashboards can
+    // freely write `added - evicted` without an `OR vector(0)` fallback.
+    MY_ROUTER_BLOCK_PATTERN_CACHE_STATEMENTS_EVICTED_TOTAL.with([], |c| c.inc_by(0));
 }
 
 pub fn record_router_block_pattern_cache_statement_evicted() {
-    ROUTER_BLOCK_PATTERN_CACHE_STATEMENTS_EVICTED_TOTAL
-        .with_label_values(&[my_tier(), my_replicaset()])
-        .inc();
+    MY_ROUTER_BLOCK_PATTERN_CACHE_STATEMENTS_EVICTED_TOTAL.with([], |c| c.inc());
 }
 
 pub fn record_storage_cache_statement_added() {
-    let tier = my_tier();
-    let replicaset = my_replicaset();
-    STORAGE_CACHE_STATEMENTS_ADDED_TOTAL
-        .with_label_values(&[tier, replicaset])
-        .inc();
-    STORAGE_CACHE_STATEMENTS_EVICTED_TOTAL
-        .with_label_values(&[tier, replicaset])
-        .inc_by(0);
+    static SERIES: MySeries<IntCounterVec, 0, 1> =
+        MySeries::new(&STORAGE_CACHE_STATEMENTS_ADDED_TOTAL, []);
+    SERIES.with([], |c| c.inc());
+    // Prime the evicted counter at 0 for the same labelset so dashboards can
+    // freely write `added - evicted` without an `OR vector(0)` fallback.
+    MY_STORAGE_CACHE_STATEMENTS_EVICTED_TOTAL.with([], |c| c.inc_by(0));
 }
 
 pub fn record_storage_cache_statement_evicted() {
-    STORAGE_CACHE_STATEMENTS_EVICTED_TOTAL
-        .with_label_values(&[my_tier(), my_replicaset()])
-        .inc();
+    MY_STORAGE_CACHE_STATEMENTS_EVICTED_TOTAL.with([], |c| c.inc());
 }
 
 pub fn record_storage_1st_request(query_type: &str, result: &str) {
-    STORAGE_1ST_REQUESTS_TOTAL
-        .with_label_values(&[my_tier(), my_replicaset(), query_type, result])
-        .inc();
+    static SERIES: MySeries<IntCounterVec, 2, 6> = MySeries::new(
+        &STORAGE_1ST_REQUESTS_TOTAL,
+        [STORAGE_QUERY_TYPES, QUERY_RESULTS],
+    );
+    SERIES.with([query_type, result], |c| c.inc());
 }
 
 pub fn record_storage_2nd_request(query_type: &str, result: &str) {
-    STORAGE_2ND_REQUESTS_TOTAL
-        .with_label_values(&[my_tier(), my_replicaset(), query_type, result])
-        .inc();
+    static SERIES: MySeries<IntCounterVec, 2, 2> =
+        MySeries::new(&STORAGE_2ND_REQUESTS_TOTAL, [&["dql"], QUERY_RESULTS]);
+    SERIES.with([query_type, result], |c| c.inc());
 }
 
 pub fn record_governor_change() {
@@ -630,32 +623,28 @@ pub fn record_governor_change() {
 }
 
 pub fn record_sql_tx_splits_total() {
-    SQL_TX_SPLITS_TOTAL
-        .with_label_values(&[my_tier(), my_replicaset()])
-        .inc();
+    static SERIES: MySeries<IntCounterVec, 0, 1> = MySeries::new(&SQL_TX_SPLITS_TOTAL, []);
+    SERIES.with([], |c| c.inc());
 }
 
 pub fn record_sql_yields_total() {
-    SQL_YIELDS_TOTAL
-        .with_label_values(&[my_tier(), my_replicaset()])
-        .inc();
+    static SERIES: MySeries<IntCounterVec, 0, 1> = MySeries::new(&SQL_YIELDS_TOTAL, []);
+    SERIES.with([], |c| c.inc());
 }
 
 pub fn record_sql_yield_sleep_duration(duration: &Duration) {
-    let seconds = duration.as_secs_f64();
-    SQL_YIELD_SLEEP_DURATION
-        .with_label_values(&[my_tier(), my_replicaset()])
-        .observe(seconds);
+    static SERIES: MySeries<HistogramVec, 0, 1> = MySeries::new(&SQL_YIELD_SLEEP_DURATION, []);
+    SERIES.with([], |h| h.observe(duration.as_secs_f64()));
 }
 
-pub fn record_sql_query_total(tier: &str, replicaset: &str) {
-    SQL_QUERY_TOTAL.with_label_values(&[tier, replicaset]).inc();
+pub fn record_sql_query_total() {
+    static SERIES: MySeries<IntCounterVec, 0, 1> = MySeries::new(&SQL_QUERY_TOTAL, []);
+    SERIES.with([], |c| c.inc());
 }
 
 pub fn record_sql_replicas_read_total() {
-    SQL_REPLICAS_READ_TOTAL
-        .with_label_values(&[my_tier(), my_replicaset()])
-        .inc();
+    static SERIES: MySeries<IntCounterVec, 0, 1> = MySeries::new(&SQL_REPLICAS_READ_TOTAL, []);
+    SERIES.with([], |c| c.inc());
 }
 
 pub fn record_sql_global_dml_query_total() {
@@ -666,17 +655,14 @@ pub fn record_sql_global_dml_query_retries_total() {
     SQL_GLOBAL_DML_QUERY_RETRIES_TOTAL.inc();
 }
 
-pub fn record_sql_query_errors_total(tier: &str, replicaset: &str) {
-    SQL_QUERY_ERRORS_TOTAL
-        .with_label_values(&[tier, replicaset])
-        .inc();
+pub fn record_sql_query_errors_total() {
+    static SERIES: MySeries<IntCounterVec, 0, 1> = MySeries::new(&SQL_QUERY_ERRORS_TOTAL, []);
+    SERIES.with([], |c| c.inc());
 }
 
-pub fn observe_sql_query_duration(tier: &str, replicaset: &str, duration: &Duration) {
-    let seconds = duration.as_secs_f64();
-    SQL_QUERY_DURATION
-        .with_label_values(&[tier, replicaset])
-        .observe(seconds);
+pub fn observe_sql_query_duration(duration: &Duration) {
+    static SERIES: MySeries<HistogramVec, 0, 1> = MySeries::new(&SQL_QUERY_DURATION, []);
+    SERIES.with([], |h| h.observe(duration.as_secs_f64()));
 }
 
 pub fn record_sql_temp_table_leases_total() {
@@ -1116,6 +1102,121 @@ pub fn get_op_type_and_table(op: &Op) -> Vec<(&str, SmolStr)> {
     operations
 }
 
+////////////////////////////////////////////////////////////////////////////////
+// series of this instance
+////////////////////////////////////////////////////////////////////////////////
+
+const QUERY_RESULTS: &[&str] = &["ok", "err"];
+const LOCAL_QUERY_TYPES: &[&str] = &["dql", "dml"];
+const STORAGE_QUERY_TYPES: &[&str] = &["dql", "dml", "block"];
+const CACHED_QUERY_TYPES: &[&str] = &["dql", "txn"];
+const RPC_TYPES: &[&str] = &["local", "1st", "2nd"];
+const MAX_OTHER_LABELS: usize = 3;
+
+static MY_ROUTER_CACHE_STATEMENTS_EVICTED_TOTAL: MySeries<IntCounterVec, 0, 1> =
+    MySeries::new(&ROUTER_CACHE_STATEMENTS_EVICTED_TOTAL, []);
+static MY_ROUTER_BLOCK_PATTERN_CACHE_STATEMENTS_EVICTED_TOTAL: MySeries<IntCounterVec, 0, 1> =
+    MySeries::new(&ROUTER_BLOCK_PATTERN_CACHE_STATEMENTS_EVICTED_TOTAL, []);
+static MY_STORAGE_CACHE_STATEMENTS_EVICTED_TOTAL: MySeries<IntCounterVec, 0, 1> =
+    MySeries::new(&STORAGE_CACHE_STATEMENTS_EVICTED_TOTAL, []);
+
+/// A metric vector, to get one of its series by the label values.
+trait LabeledVec {
+    type Metric: Send + Sync;
+
+    fn series(&self, labels: &[&str]) -> Self::Metric;
+}
+
+impl<B: MetricVecBuilder> LabeledVec for MetricVec<B> {
+    type Metric = B::M;
+
+    fn series(&self, labels: &[&str]) -> B::M {
+        self.with_label_values(labels)
+    }
+}
+
+/// The series of a metric vector whose first two labels are the tier and the
+/// replicaset of this instance: one series for each combination of the known
+/// values of the other `K` labels.
+///
+/// `with_label_values` hashes all the label values and locks the vector on
+/// each call, and an SQL query records several metrics. The tier and the
+/// replicaset of an instance do not change after they are known, so a series
+/// is kept from its first use. It is not made before: as with
+/// `with_label_values`, a series is in the output only after it is used.
+struct MySeries<V: LabeledVec + 'static, const K: usize, const N: usize> {
+    vec: &'static LazyLock<V>,
+    /// The known values of each of the other labels. Other values take the
+    /// slow path through `with_label_values`, and a debug build asserts on
+    /// them, so that the lists keep up with the callers.
+    values: [&'static [&'static str]; K],
+    series: [OnceLock<V::Metric>; N],
+}
+
+impl<V: LabeledVec + 'static, const K: usize, const N: usize> MySeries<V, K, N> {
+    const fn new(vec: &'static LazyLock<V>, values: [&'static [&'static str]; K]) -> Self {
+        assert!(K <= MAX_OTHER_LABELS);
+        let mut combinations = 1;
+        let mut i = 0;
+        while i < K {
+            combinations *= values[i].len();
+            i += 1;
+        }
+        assert!(
+            combinations == N,
+            "N must be the number of value combinations"
+        );
+        Self {
+            vec,
+            values,
+            series: [const { OnceLock::new() }; N],
+        }
+    }
+
+    fn slot(&self, labels: [&str; K]) -> Option<usize> {
+        let mut slot = 0;
+        for (known, value) in self.values.iter().zip(labels) {
+            let pos = known.iter().position(|known| *known == value)?;
+            slot = slot * known.len() + pos;
+        }
+        Some(slot)
+    }
+
+    /// Call `f` with the series of this instance and `labels`.
+    fn with(&self, labels: [&str; K], f: impl FnOnce(&V::Metric)) {
+        self.with_names(my_names, labels, f)
+    }
+
+    /// [`Self::with`] that gets the tier and the replicaset from `names`, only
+    /// when the series is not kept yet.
+    fn with_names<'n>(
+        &self,
+        names: impl FnOnce() -> Option<(&'n str, &'n str)>,
+        labels: [&str; K],
+        f: impl FnOnce(&V::Metric),
+    ) {
+        let slot = self.slot(labels);
+        debug_assert!(slot.is_some(), "add {labels:?} to the known label values");
+        if let Some(slot) = slot {
+            if let Some(series) = self.series[slot].get() {
+                return f(series);
+            }
+        }
+
+        let names = names();
+        let (tier, replicaset) = names.unwrap_or(("unknown", "unknown"));
+        let mut all = [tier; 2 + MAX_OTHER_LABELS];
+        all[1] = replicaset;
+        all[2..2 + K].copy_from_slice(&labels);
+        let series = self.vec.series(&all[..2 + K]);
+        match slot {
+            // The names are not known yet: do not keep the series of "unknown".
+            Some(slot) if names.is_some() => f(self.series[slot].get_or_init(|| series)),
+            _ => f(&series),
+        }
+    }
+}
+
 fn update_pico_info_uptime() {
     let uptime: f64 = unsafe { tarantool_uptime() };
 
@@ -1126,29 +1227,15 @@ fn update_pico_info_uptime() {
         .map(OsStr::to_string_lossy)
         .unwrap_or_else(|| Cow::Owned(String::from("unknown")));
 
+    let (tier, replicaset) = my_names().unwrap_or(("unknown", "unknown"));
     INFO_UPTIME
-        .with_label_values(&[
-            instance_dir_name.as_ref(),
-            my_replicaset(),
-            my_tier(),
-            my_cluster(),
-        ])
+        .with_label_values(&[instance_dir_name.as_ref(), replicaset, tier, my_cluster()])
         .set(uptime);
-}
-
-#[inline(always)]
-fn my_replicaset() -> &'static str {
-    my_names().map_or("unknown", |(_, replicaset)| replicaset)
-}
-
-#[inline(always)]
-fn my_tier() -> &'static str {
-    my_names().map_or("unknown", |(tier, _)| tier)
 }
 
 /// The tier and the replicaset of this instance, once the instance knows them.
 /// Reads the cells: their getters in the catalog cache panic before that.
-pub(crate) fn my_names() -> Option<(&'static str, &'static str)> {
+fn my_names() -> Option<(&'static str, &'static str)> {
     let cache = &node::global().ok()?.catalog_cache;
     Some((
         cache.my_tier_name.get()?.as_str(),
@@ -1163,4 +1250,53 @@ fn my_cluster() -> &'static str {
         cluster = node.catalog_cache.cluster_name;
     }
     cluster
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use prometheus::core::Collector;
+
+    static VEC: LazyLock<IntCounterVec> = LazyLock::new(|| {
+        IntCounterVec::new(Opts::new("test", "test"), &["tier", "replicaset", "a", "b"]).unwrap()
+    });
+
+    #[test]
+    fn my_series_slots() {
+        let series: MySeries<IntCounterVec, 2, 6> =
+            MySeries::new(&VEC, [&["x", "y"], &["1", "2", "3"]]);
+        let mut slots = Vec::new();
+        for a in ["x", "y"] {
+            for b in ["1", "2", "3"] {
+                slots.push(series.slot([a, b]).unwrap());
+            }
+        }
+        assert_eq!(slots, [0, 1, 2, 3, 4, 5]);
+        assert_eq!(series.slot(["z", "1"]), None);
+        assert_eq!(series.slot(["x", "4"]), None);
+
+        let series: MySeries<IntCounterVec, 0, 1> = MySeries::new(&VEC, []);
+        assert_eq!(series.slot([]), Some(0));
+    }
+
+    #[test]
+    fn my_series_keeps_known_names() {
+        static VEC: LazyLock<IntCounterVec> = LazyLock::new(|| {
+            IntCounterVec::new(Opts::new("test", "test"), &["tier", "replicaset", "a"]).unwrap()
+        });
+        let series: MySeries<IntCounterVec, 1, 2> = MySeries::new(&VEC, [&["x", "y"]]);
+
+        // The names are not known yet: the series of "unknown" is not kept.
+        series.with_names(|| None, ["x"], |c| c.inc());
+        assert!(series.series[0].get().is_none());
+
+        series.with_names(|| Some(("t", "r")), ["x"], |c| c.inc());
+        // The kept series does not ask for the names again.
+        series.with_names(|| panic!("asked for the names"), ["x"], |c| c.inc());
+
+        // "y" is not used, so its series is not made.
+        assert_eq!(VEC.collect()[0].get_metric().len(), 2);
+        assert_eq!(VEC.with_label_values(&["unknown", "unknown", "x"]).get(), 1);
+        assert_eq!(VEC.with_label_values(&["t", "r", "x"]).get(), 2);
+    }
 }

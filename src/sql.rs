@@ -747,15 +747,13 @@ pub fn dispatch_bound_statement<'p>(
         metadata,
     );
 
-    let (tier, replicaset_name) = metrics::my_names().unwrap_or(("unknown", "unknown"));
-
     if result.is_err() {
-        metrics::record_sql_query_errors_total(tier, replicaset_name);
+        metrics::record_sql_query_errors_total();
     }
 
     let duration = Instant::now_fiber().duration_since(start);
-    metrics::observe_sql_query_duration(tier, replicaset_name, &duration);
-    metrics::record_sql_query_total(tier, replicaset_name);
+    metrics::observe_sql_query_duration(&duration);
+    metrics::record_sql_query_total();
 
     result
 }
