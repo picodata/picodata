@@ -12,7 +12,7 @@ use crate::schema::ADMIN_ID;
 use crate::sql::lua::{
     bucket_into_rs, escape_bytes, lua_custom_plan_dispatch, lua_decode_rs_ibufs,
     lua_single_plan_dispatch, reference_add, reference_del, reference_use, sched_ref_end,
-    sql_lua_state, IbufTable,
+    sql_lua_state, LuaInputBuffer,
 };
 use crate::sql::router::catalog_cache;
 use crate::traft::node;
@@ -478,8 +478,9 @@ pub(crate) fn plan_dispatch<'p>(
         let shift = rand::random_range(0..groups.len());
         groups.rotate_left(shift);
     }
-    match &query_type {
+    match query_type {
         QueryType::DQL => {
+            let row_len = row_len(&ex_plan, top_id)?;
             let max_rows = ex_plan.get_sql_motion_row_max();
             // All custom plans must return the same metadata,
             // so we can use the original plan to write it to the port.
@@ -487,41 +488,195 @@ pub(crate) fn plan_dispatch<'p>(
             // For read_preference = 'replica' | 'any', we follow an optimistic scenario.
             // Plan will be routed to RO replica, so references from vshard will not help.
             let do_two_step = groups.len() != 1 && read_preference == ReadPreference::Leader;
-            if custom {
-                custom_plan_dispatch_dql(
-                    port,
-                    ex_plan,
-                    top_id,
-                    groups,
-                    max_rows,
-                    timeout,
-                    tier,
-                    read_preference,
-                    do_two_step,
-                )
-            } else {
-                single_plan_dispatch_dql(
-                    port,
-                    ex_plan,
-                    top_id,
-                    &replicasets_of(groups),
-                    max_rows,
-                    timeout,
-                    tier,
-                    read_preference,
-                    do_two_step,
-                )
-            }
+            let (targets, _guard, _extra_guard) = dql_requests(ex_plan, top_id, groups, custom)?;
+            let mut row_count = 0;
+            send(
+                &targets,
+                QueryType::DQL,
+                tier,
+                read_preference,
+                do_two_step,
+                timeout,
+                |rs, tuples| port_write_tuples(port, tuples, max_rows, &mut row_count, row_len, rs),
+            )?;
+            Ok(())
         }
         QueryType::DML => {
-            if custom {
-                custom_plan_dispatch_dml(port, ex_plan, top_id, groups, timeout, tier)
-            } else {
-                let replicasets = replicasets_of(groups);
-                single_plan_dispatch_dml(port, ex_plan, top_id, &replicasets, timeout, tier)
-            }
+            let (targets, _guard) = dml_requests(ex_plan, top_id, groups, custom)?;
+            let row_count = send(
+                &targets,
+                QueryType::DML,
+                tier,
+                read_preference,
+                false,
+                timeout,
+                |_, _| Ok(()),
+            )?;
+            port_write_dml_response(port, row_count);
+            Ok(())
         }
     }
+}
+
+/// The requests of a dispatch to the replicasets.
+enum Targets {
+    /// One request for all the listed replicasets. An empty list stands for
+    /// all the replicasets of the tier.
+    Shared(Tuple, Vec<String>),
+    /// A request for each replicaset.
+    PerReplicaset(HashMap<String, Tuple>),
+}
+
+/// The requests and the guards of the plans that a storage asks for after a
+/// cache miss: the query meta storage keeps the plans while the guards live.
+/// A custom plan can have a second plan for its extra `plan_id`.
+fn dql_requests(
+    ex_plan: Rc<ExecutionPlan>,
+    top_id: NodeId,
+    groups: RsBuckets,
+    custom: bool,
+) -> SqlResult<(Targets, CacheGuard, Option<CacheGuard>)> {
+    let sender_id = local_sender_id()?;
+    if !custom {
+        let data_source = build_dql_protocol_for_top(ex_plan, top_id, sender_id)
+            .map_err(|e| SbroadError::DispatchError(e.to_smolstr()))?;
+        let tuple = encode_dql_tuple(&data_source)?;
+        let guard = QueryMetaStorage::new().put(data_source)?;
+
+        crate::error_injection!(block "BLOCK_SQL_DISPATCH_AFTER_PUT_META");
+
+        return Ok((Targets::Shared(tuple, replicasets_of(groups)), guard, None));
+    }
+
+    let (rs_plan, extra_plan_id) = prepare_rs_to_ir_map(&groups, ex_plan.as_ref().clone(), top_id)?;
+    let mut tuples = HashMap::with_capacity(rs_plan.len());
+    let mut exec_plan = None;
+    let mut extra_exec_plan = None;
+    for (rs, ex_plan) in rs_plan {
+        let data_source = build_dql_protocol_for_top(Rc::new(ex_plan), top_id, sender_id)?;
+        tuples.insert(rs, encode_dql_tuple(&data_source)?);
+        if Some(data_source.plan_id()) != extra_plan_id {
+            exec_plan = Some(data_source);
+        } else {
+            extra_exec_plan = Some(data_source);
+        }
+    }
+    let Some(exec_plan) = exec_plan else {
+        return Err(SbroadError::DispatchError(format_smolstr!(
+            "Custom plan must have at least one replicaset"
+        )));
+    };
+    let guard = QueryMetaStorage::new().put(exec_plan)?;
+    let extra_guard = put_query_meta(extra_exec_plan)?;
+    Ok((Targets::PerReplicaset(tuples), guard, extra_guard))
+}
+
+fn dml_requests(
+    ex_plan: Rc<ExecutionPlan>,
+    top_id: NodeId,
+    groups: RsBuckets,
+    custom: bool,
+) -> SqlResult<(Targets, Option<CacheGuard>)> {
+    if !custom {
+        let (tuple, plan) = build_dml_request(ex_plan, top_id)?.into_message()?;
+        return Ok((
+            Targets::Shared(tuple, replicasets_of(groups)),
+            put_query_meta(plan)?,
+        ));
+    }
+
+    let (rs_plan, _) = prepare_rs_to_ir_map(&groups, ex_plan.as_ref().clone(), top_id)?;
+    let mut tuples = HashMap::with_capacity(rs_plan.len());
+    let mut plan = None;
+    for (rs, ex_plan) in rs_plan {
+        let (tuple, rs_plan) = build_dml_request(Rc::new(ex_plan), top_id)?.into_message()?;
+        tuples.insert(rs, tuple);
+        plan = rs_plan;
+    }
+    Ok((Targets::PerReplicaset(tuples), put_query_meta(plan)?))
+}
+
+/// Sends the requests and checks that all the responses are of the
+/// `expected` kind. Only then gives the rows of each DQL response to
+/// `write_rows`, so that a MISS fails the statement with no partial result.
+/// Each response buffer is freed right after its rows are written.
+/// Returns the row count of the DML responses.
+fn send(
+    targets: &Targets,
+    expected: QueryType,
+    tier: &str,
+    read_preference: ReadPreference,
+    do_two_step: bool,
+    timeout: Duration,
+    mut write_rows: impl FnMut(&str, TupleIter) -> SqlResult<()>,
+) -> SqlResult<u64> {
+    let lua = sql_lua_state();
+    let (table, len) = match targets {
+        Targets::Shared(tuple, replicasets) => (
+            lua_single_plan_dispatch(
+                &lua,
+                tuple,
+                replicasets,
+                timeout,
+                tier,
+                read_preference,
+                do_two_step,
+            ),
+            replicasets.len(),
+        ),
+        Targets::PerReplicaset(tuples) => (
+            lua_custom_plan_dispatch(&lua, tuples, timeout, tier, read_preference, do_two_step),
+            tuples.len(),
+        ),
+    };
+    let table = table.map_err(|e| SbroadError::DispatchError(format_smolstr!("{e}")))?;
+    let rs_ibufs = lua_decode_rs_ibufs(&table, len).map_err(|e| {
+        SbroadError::DispatchError(format_smolstr!("Failed to decode the responses: {e}"))
+    })?;
+
+    let mut row_count = 0;
+    for (rs, ibuf) in &rs_ibufs {
+        let got = match (&expected, read_response(rs, ibuf)?) {
+            (QueryType::DQL, SqlExecute::Dql(_)) => continue,
+            (QueryType::DML, SqlExecute::Dml(changed)) => {
+                row_count += changed;
+                continue;
+            }
+            (_, SqlExecute::Dql(_)) => "DQL",
+            (_, SqlExecute::Dml(_)) => "DML",
+            (_, SqlExecute::Miss) => "MISS",
+        };
+        return Err(SbroadError::DispatchError(format_smolstr!(
+            "Expected {expected:?} response from replicaset {rs}, got {got}"
+        )));
+    }
+    if let QueryType::DQL = expected {
+        // The second pass reads only the headers again: the rows are read
+        // once, and each buffer is freed as soon as its rows are in the port.
+        for (rs, ibuf) in rs_ibufs {
+            let SqlExecute::Dql(tuples) = read_response(&rs, &ibuf)? else {
+                unreachable!("all the responses are DQL");
+            };
+            write_rows(&rs, tuples)?;
+        }
+    }
+    Ok(row_count)
+}
+
+fn read_response<'a>(rs: &str, ibuf: &'a LuaInputBuffer) -> SqlResult<SqlExecute<'a>> {
+    let data = ibuf.data()?;
+    let mp = pcall_mp_process(data).map_err(|_| {
+        SbroadError::DispatchError(format_smolstr!(
+            "Remote call on replicaset {rs} returned an error: {}",
+            pcall_error(data),
+        ))
+    })?;
+    execute_read_response(mp).map_err(|e| {
+        SbroadError::DispatchError(format_smolstr!(
+            "Failed to decode the response from replicaset {rs}: {e}, msgpack: {}",
+            escape_bytes(mp),
+        ))
+    })
 }
 
 fn replicasets_of(groups: RsBuckets) -> Vec<String> {
@@ -589,7 +744,6 @@ pub(crate) fn block_dispatch<'p>(
             execute_block_locally_for_dispatch(port, &metadata, write_metadata, block)
         });
     }
-    let replicasets = replicasets_of(groups);
     if write_metadata {
         port_write_block_metadata(port, &metadata)?;
     }
@@ -606,30 +760,18 @@ pub(crate) fn block_dispatch<'p>(
     let tuple = tb
         .into_tuple()
         .map_err(|e| SbroadError::DispatchError(e.to_smolstr()))?;
-
-    let lua = sql_lua_state();
-    let lua_table = lua_single_plan_dispatch(
-        &lua,
-        &tuple,
-        &replicasets,
-        timeout,
+    let targets = Targets::Shared(tuple, replicasets_of(groups));
+    let mut row_count = 0;
+    // Block cannot have any motions.
+    send(
+        &targets,
+        QueryType::DQL,
         tier,
         ReadPreference::Leader,
         false,
-    )
-    .map_err(|e| SbroadError::DispatchError(format_smolstr!("{e}")))?;
-
-    // Block cannot have any motions.
-    let motion_max_rows = 0;
-
-    dql_execution_result_process(
-        port,
-        lua_table,
-        replicasets.len(),
-        columns as _,
-        motion_max_rows,
+        timeout,
+        |rs, tuples| port_write_tuples(port, tuples, 0, &mut row_count, columns as _, rs),
     )?;
-
     Ok(())
 }
 
@@ -929,42 +1071,6 @@ fn query_type_for_top(ex_plan: &ExecutionPlan, top_id: NodeId) -> SqlResult<Quer
     }
 }
 
-fn single_plan_dispatch_dql<'p>(
-    port: &mut impl Port<'p>,
-    ex_plan: Rc<ExecutionPlan>,
-    top_id: NodeId,
-    replicasets: &[String],
-    max_rows: u64,
-    timeout: Duration,
-    tier: &str,
-    read_preference: ReadPreference,
-    do_two_step: bool,
-) -> SqlResult<()> {
-    let row_len = row_len(&ex_plan, top_id)?;
-    let data_source = build_dql_protocol_for_top(ex_plan, top_id, local_sender_id()?)
-        .map_err(|e| SbroadError::DispatchError(e.to_smolstr()))?;
-    let tuple = encode_dql_tuple(&data_source)?;
-    let _guard = put_query_meta(Some(data_source))?;
-
-    crate::error_injection!(block "BLOCK_SQL_DISPATCH_AFTER_PUT_META");
-
-    let lua = sql_lua_state();
-    let lua_table = lua_single_plan_dispatch(
-        &lua,
-        &tuple,
-        replicasets,
-        timeout,
-        tier,
-        read_preference,
-        do_two_step,
-    )
-    .map_err(|e| SbroadError::DispatchError(format_smolstr!("{e}")))?;
-
-    dql_execution_result_process(port, lua_table, replicasets.len(), row_len, max_rows)?;
-
-    Ok(())
-}
-
 pub(crate) fn build_cache_miss_dql_packet(request_id: &str, plan_id: u64) -> SqlResult<Tuple> {
     let query_meta_storage = QueryMetaStorage::new();
     let data = query_meta_storage.get(request_id, plan_id)?;
@@ -977,59 +1083,6 @@ pub(crate) fn build_cache_miss_dql_packet(request_id: &str, plan_id: u64) -> Sql
     encode_tuple_with_reservation(|bc| packet.encode_into(bc), |tb| packet.encode_into(tb))
 }
 
-fn custom_plan_dispatch_dql<'p>(
-    port: &mut impl Port<'p>,
-    ex_plan: Rc<ExecutionPlan>,
-    top_id: NodeId,
-    rs_buckets: RsBuckets,
-    max_rows: u64,
-    timeout: Duration,
-    tier: &str,
-    read_preference: ReadPreference,
-    do_two_step: bool,
-) -> SqlResult<()> {
-    let row_len = row_len(&ex_plan, top_id)?;
-    let (rs_plan, extra_plan_id) =
-        prepare_rs_to_ir_map(&rs_buckets, ex_plan.as_ref().clone(), top_id)?;
-    let plans = rs_plan.len();
-    let mut first_args = HashMap::with_capacity(rs_plan.len());
-    let mut exec_plan = None;
-    let mut extra_exec_plan = None;
-    for (rs, ex_plan) in rs_plan {
-        let data_source = build_dql_protocol_for_top(Rc::new(ex_plan), top_id, local_sender_id()?)?;
-        let tuple = encode_dql_tuple(&data_source)?;
-        first_args.insert(rs, tuple);
-        if Some(data_source.plan_id()) != extra_plan_id {
-            exec_plan = Some(data_source);
-        } else {
-            extra_exec_plan = Some(data_source);
-        }
-    }
-    let Some(exec_plan) = exec_plan else {
-        return Err(SbroadError::DispatchError(format_smolstr!(
-            "Custom plan must have at least one replicaset"
-        )));
-    };
-    let _guard = put_query_meta(Some(exec_plan))?;
-
-    let _guard_extra = put_query_meta(extra_exec_plan)?;
-
-    let lua = sql_lua_state();
-    let lua_table = lua_custom_plan_dispatch(
-        &lua,
-        &first_args,
-        timeout,
-        tier,
-        read_preference,
-        do_two_step,
-    )
-    .map_err(|e| SbroadError::DispatchError(format_smolstr!("{e}")))?;
-
-    dql_execution_result_process(port, lua_table, plans, row_len, max_rows)?;
-
-    Ok(())
-}
-
 fn row_len(ex_plan: &ExecutionPlan, top_id: NodeId) -> SqlResult<u32> {
     let ir_plan = ex_plan.get_ir_plan();
     let columns_len = ir_plan.columns_len(top_id)?;
@@ -1039,77 +1092,6 @@ fn row_len(ex_plan: &ExecutionPlan, top_id: NodeId) -> SqlResult<u32> {
         ))
     })?;
     Ok(len)
-}
-
-fn dql_execution_result_process<'lua, 'p>(
-    port: &mut impl Port<'p>,
-    table: Rc<IbufTable<'lua>>,
-    table_len: usize,
-    row_len: u32,
-    max_rows: u64,
-) -> SqlResult<()> {
-    let mut row_count: u64 = 0;
-    let rs_ibufs = lua_decode_rs_ibufs(&table, table_len).map_err(|e| {
-        SbroadError::DispatchError(format_smolstr!(
-            "Failed to decode ibufs from DQL first round: {e}"
-        ))
-    })?;
-
-    // First we should check that we don't have any MISS responses.
-    // Otherwise we should forget ALL the data in ibufs and re-dispatch
-    // to all replicasets. We can't just re-dispatch to the missed replicasets
-    // as the buckets may be rebalanced meanwhile.
-    for (rs, ibuf) in rs_ibufs.iter() {
-        let mp = pcall_mp_process(ibuf.data()?).map_err(|_| {
-            SbroadError::DispatchError(format_smolstr!(
-                "Remote call on replicaset {rs} returned an error: {}",
-                pcall_error(ibuf.data().unwrap_or(&[])),
-            ))
-        })?;
-        let res = execute_read_response(mp).map_err(|e| {
-            SbroadError::DispatchError(format_smolstr!(
-                "Failed to decode first round response from replicaset {rs}: {e}, msgpack: {}",
-                escape_bytes(mp),
-            ))
-        })?;
-        match res {
-            SqlExecute::Dql(_) => {}
-            SqlExecute::Miss => {
-                return Err(SbroadError::DispatchError(
-                    "Expected DQL response, got MISS".into(),
-                ))
-            }
-            SqlExecute::Dml(_) => {
-                return Err(SbroadError::DispatchError(
-                    "Expected DQL response, got DML".into(),
-                ))
-            }
-        }
-    }
-
-    // Great! All responses are DQL, so we can proceed to writing tuples to port.
-    for (rs, ibuf) in rs_ibufs.into_iter() {
-        let mp = pcall_mp_process(ibuf.data()?).map_err(|_| {
-            SbroadError::DispatchError(format_smolstr!(
-                "Remote call on replicaset {rs} returned an error: {}",
-                pcall_error(ibuf.data().unwrap_or(&[])),
-            ))
-        })?;
-        let res = execute_read_response(mp).map_err(|e| {
-            SbroadError::DispatchError(format_smolstr!(
-                "Failed to decode first round response from replicaset {rs}: {e}, msgpack: {}",
-                escape_bytes(mp),
-            ))
-        })?;
-        match res {
-            SqlExecute::Dql(tuples) => {
-                port_write_tuples(port, tuples, max_rows, &mut row_count, row_len, &rs)?;
-            }
-            _ => unreachable!("We have already checked that there are no MISS or DML responses"),
-        }
-    }
-
-    Ok(())
 }
 
 #[inline(always)]
@@ -1355,105 +1337,6 @@ fn build_dml_request(ex_plan: Rc<ExecutionPlan>, top_id: NodeId) -> SqlResult<Dm
             "Unsupported DML operation"
         ))),
     }
-}
-
-fn single_plan_dispatch_dml<'p>(
-    port: &mut impl Port<'p>,
-    ex_plan: Rc<ExecutionPlan>,
-    top_id: NodeId,
-    replicasets: &[String],
-    timeout: Duration,
-    tier: &str,
-) -> SqlResult<()> {
-    // This option is available only for DQL.
-    let read_preference = ReadPreference::default();
-    let (message, new_plan) = build_dml_request(ex_plan, top_id)?.into_message()?;
-    let _guard = put_query_meta(new_plan)?;
-
-    let lua = sql_lua_state();
-    let lua_table = lua_single_plan_dispatch(
-        &lua,
-        message,
-        replicasets,
-        timeout,
-        tier,
-        read_preference,
-        false,
-    )
-    .map_err(|e| SbroadError::DispatchError(format_smolstr!("{e}")))?;
-    // TODO: all buckets will allocate nothing, because it is empty
-    dml_process(port, lua_table, replicasets.len())?;
-    Ok(())
-}
-
-fn custom_plan_dispatch_dml<'p>(
-    port: &mut impl Port<'p>,
-    ex_plan: Rc<ExecutionPlan>,
-    top_id: NodeId,
-    rs_buckets: RsBuckets,
-    timeout: Duration,
-    tier: &str,
-) -> SqlResult<()> {
-    let read_preference = ReadPreference::default();
-    let (rs_plan, _) = prepare_rs_to_ir_map(&rs_buckets, ex_plan.as_ref().clone(), top_id)?;
-    let mut dql_encoder = None;
-    let mut args = HashMap::with_capacity(rs_plan.len());
-    for (rs, ex_plan) in rs_plan {
-        let (message, new_plan) = build_dml_request(Rc::new(ex_plan), top_id)?.into_message()?;
-        dql_encoder = new_plan;
-        args.insert(rs, message);
-    }
-    let _guard = put_query_meta(dql_encoder)?;
-    let len = args.len();
-    let lua = sql_lua_state();
-    let lua_table = lua_custom_plan_dispatch(&lua, args, timeout, tier, read_preference, false)
-        .map_err(|e| SbroadError::DispatchError(format_smolstr!("{e}")))?;
-    dml_process(port, lua_table, len)?;
-    Ok(())
-}
-
-fn dml_process<'lua, 'p>(
-    port: &mut impl Port<'p>,
-    table: Rc<IbufTable<'lua>>,
-    length: usize,
-) -> SqlResult<()> {
-    let rs_ibufs = lua_decode_rs_ibufs(&table, length).map_err(|e| {
-        SbroadError::DispatchError(format_smolstr!(
-            "Failed to decode DML response from Lua: {e}"
-        ))
-    })?;
-    let mut row_count: u64 = 0;
-    for (rs, ibuf) in rs_ibufs.into_iter() {
-        let mp = pcall_mp_process(ibuf.data()?).map_err(|_| {
-            SbroadError::DispatchError(format_smolstr!(
-                "Remote call on replicaset {rs} returned an error: {}",
-                pcall_error(ibuf.data().unwrap_or(&[])),
-            ))
-        })?;
-        let res = execute_read_response(mp).map_err(|e| {
-            SbroadError::DispatchError(format_smolstr!(
-                "Failed to decode DML response from replicaset {rs}: {e}, msgpack: {}",
-                escape_bytes(mp),
-            ))
-        })?;
-        match res {
-            SqlExecute::Dql(_) => {
-                return Err(SbroadError::DispatchError(format_smolstr!(
-                    "Expected DML response from replicaset {rs}, got DQL"
-                )))
-            }
-            SqlExecute::Miss => {
-                return Err(SbroadError::DispatchError(format_smolstr!(
-                    "Expected DML response from replicaset {rs}, got MISS"
-                )))
-            }
-            SqlExecute::Dml(changed) => {
-                row_count += changed;
-            }
-        }
-    }
-    port_write_dml_response(port, row_count);
-    Ok(())
 }
 
 fn pcall_mp_process(mp: &[u8]) -> IoResult<&[u8]> {

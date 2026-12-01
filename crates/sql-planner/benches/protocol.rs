@@ -256,7 +256,7 @@ fn materialized_plan(sql: &str, params: Vec<Value>, count: usize) -> ExecutionPl
 
 /// A query with one motion, as the router sends it to all the buckets: the
 /// subquery `q` comes as a vtable of `count` rows, see `materialized_plan`.
-/// The rest is `single_plan_dispatch_dql`.
+/// The rest is the single plan part of `dql_requests` in picodata.
 fn dql_source(count: usize) -> DqlProtocol {
     let sql = "SELECT t.a FROM t JOIN (SELECT a, b, c FROM s) AS q ON t.c = q.c WHERE t.a > ?";
     let exec_plan = materialized_plan(sql, vec![Value::Integer(42)], count);
