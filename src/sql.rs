@@ -259,7 +259,7 @@ fn check_routine_privileges(plan: &IrPlan) -> traft::Result<()> {
     Ok(())
 }
 
-fn port_write_dml_response<'p>(port: &mut impl Port<'p>, changed: u64) {
+pub(crate) fn port_write_dml_response<'p>(port: &mut impl Port<'p>, changed: u64) {
     let mut mp = [0_u8; 9];
     let pos = {
         let mut wr = Cursor::new(&mut mp[..]);

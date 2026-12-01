@@ -3,6 +3,7 @@ use super::execute::{
     materialized_update_from_plan, shared_update_from_plan, tuple_insert_from_plan,
 };
 use super::port::PicoPortOwned;
+use super::port_write_dml_response;
 use super::router::DEFAULT_QUERY_TIMEOUT;
 use super::storage::StorageRuntime;
 use crate::config::{DEFAULT_SQL_PREEMPTION, DYNAMIC_CONFIG};
@@ -18,7 +19,6 @@ use crate::traft::node;
 use crate::util::MpValueAsJson;
 use crate::vshard;
 use rmp::decode::{read_array_len, read_bool, read_int};
-use rmp::encode::write_uint;
 use smallvec::SmallVec;
 use smol_str::{format_smolstr, SmolStr, ToSmolStr};
 use sql::errors::{Action, Entity, SbroadError};
@@ -576,6 +576,7 @@ fn replicasets_of(groups: RsBuckets) -> Vec<String> {
         .collect()
 }
 
+/// Runs a statement on this instance under a storage ref.
 fn execute_locally<'p>(
     port: &mut impl Port<'p>,
     ex_plan: Rc<ExecutionPlan>,
@@ -584,10 +585,28 @@ fn execute_locally<'p>(
     timeout: Duration,
     query_type: &QueryType,
 ) -> SqlResult<()> {
-    match query_type {
-        QueryType::DQL => execute_dql_locally(port, ex_plan, top_id, buckets, timeout),
-        QueryType::DML => execute_dml_locally(port, ex_plan, top_id, timeout),
-    }
+    let start = Instant::now_fiber();
+    let (kind, res) = match query_type {
+        QueryType::DQL => {
+            let res = with_local_bucket_ref(timeout, || {
+                StorageRuntime::new().exec_ir_on_any_node(ex_plan, top_id, buckets, port)
+            });
+            ("dql", res)
+        }
+        QueryType::DML => {
+            let request = build_dml_request(ex_plan, top_id)?;
+            let res = with_local_bucket_ref(timeout, move || {
+                let changed = request.execute_locally(&StorageRuntime::new())?;
+                port_write_dml_response(port, changed);
+                Ok(())
+            });
+            ("dml", res)
+        }
+    };
+    let result = if res.is_ok() { "ok" } else { "err" };
+    observe_sql_local_query_duration(kind, result, &Instant::now_fiber().duration_since(start));
+    record_sql_local_query_total(kind, result);
+    res
 }
 
 pub(crate) fn block_dispatch<'p>(
@@ -935,56 +954,6 @@ fn with_local_bucket_ref<T>(timeout: Duration, f: impl FnOnce() -> SqlResult<T>)
     })?;
     crate::error_injection!(block "BLOCK_STORAGE_REF_TAKEN");
     f()
-}
-
-fn execute_dql_locally<'p>(
-    port: &mut impl Port<'p>,
-    ex_plan: Rc<ExecutionPlan>,
-    top_id: NodeId,
-    buckets: &Buckets,
-    timeout: Duration,
-) -> SqlResult<()> {
-    let start = Instant::now_fiber();
-    let res = with_local_bucket_ref(timeout, || {
-        let runtime = StorageRuntime::new();
-        runtime.exec_ir_on_any_node(ex_plan, top_id, buckets, port)
-    });
-    let result = if res.is_ok() { "ok" } else { "err" };
-    observe_sql_local_query_duration("dql", result, &Instant::now_fiber().duration_since(start));
-    record_sql_local_query_total("dql", result);
-    res
-}
-
-fn port_write_local_dml_response<'p>(port: &mut impl Port<'p>, changed: u64) -> SqlResult<()> {
-    let mut mp = [0_u8; 9];
-    let pos = {
-        let mut cur = Cursor::new(&mut mp[..]);
-        write_uint(&mut cur, changed).map_err(|e| {
-            SbroadError::DispatchError(format_smolstr!("Failed to encode affected row count: {e}"))
-        })?;
-        cur.position() as usize
-    };
-    port.add_mp(&mp[..pos]);
-    Ok(())
-}
-
-fn execute_dml_locally<'p>(
-    port: &mut impl Port<'p>,
-    ex_plan: Rc<ExecutionPlan>,
-    top_id: NodeId,
-    timeout: Duration,
-) -> SqlResult<()> {
-    let start = Instant::now_fiber();
-    let request = build_dml_request(ex_plan, top_id)?;
-
-    let res = with_local_bucket_ref(timeout, move || {
-        let changed = request.execute_locally(&StorageRuntime::new())?;
-        port_write_local_dml_response(port, changed)
-    });
-    let result = if res.is_ok() { "ok" } else { "err" };
-    observe_sql_local_query_duration("dml", result, &Instant::now_fiber().duration_since(start));
-    record_sql_local_query_total("dml", result);
-    res
 }
 
 /// Gives the row count of a full DELETE.
@@ -1589,7 +1558,8 @@ fn dml_process<'lua, 'p>(
             }
         }
     }
-    port_write_local_dml_response(port, row_count)
+    port_write_dml_response(port, row_count);
+    Ok(())
 }
 
 fn pcall_mp_process(mp: &[u8]) -> IoResult<&[u8]> {
