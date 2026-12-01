@@ -16,7 +16,7 @@ use sql::executor::engine::helpers::{
     set_block_pattern_cache_hooks, table_name, vshard::get_random_bucket, BlockPatternCacheHooks,
 };
 use sql::executor::engine::{CachedStmt, CachedStmtRef, KeyBuf, QueryCache, StorageCache, Vshard};
-use sql::executor::ir::{ExecutionPlan, LocalSqlParams};
+use sql::executor::ir::ExecutionPlan;
 use sql::executor::lru::{Cache, EvictFn, LRUCache};
 use sql::executor::protocol::SchemaInfo;
 use sql::executor::{Port, PortType};
@@ -659,117 +659,7 @@ impl Vshard for StorageRuntime {
         let plan = ex_plan.get_ir_plan();
 
         if plan.is_raw_explain() {
-            let plan_id = ex_plan.get_plan_id()?;
-            let format_options = plan.explain_options.into();
-
-            let explain_once = |sql: String,
-                                params: LocalSqlParams,
-                                vtables: &HashMap<SmolStr, Rc<VirtualTable>>,
-                                buckets: &Buckets,
-                                motion_info: MotionInfo| {
-                let schema_info = SchemaInfo::new(
-                    (*plan.table_version_map).clone(),
-                    (*plan.index_version_map).clone(),
-                );
-                let miss_info = ExpandedLocalExecutionInfo {
-                    schema_info,
-                    plan_id,
-                    vtables,
-                    sql,
-                };
-
-                explain_execute(
-                    self,
-                    miss_info,
-                    params.params(),
-                    buckets,
-                    motion_info,
-                    plan.tier.as_deref(),
-                    format_options,
-                )
-            };
-            let has_segment_motion = ex_plan.has_segment_motion(top_id);
-            if ex_plan.has_serialize_as_empty_motion(top_id) {
-                let multiple_replicasets = !matches!(buckets, Buckets::Any)
-                    && replicasets_by_buckets(buckets, plan.tier.as_deref())?.len() > 1;
-
-                // Disabling `serialize_as_empty` changes the effective subtree.
-                let mut sub_plan = ex_plan.clone();
-
-                // The presence of `serialize_as_empty` opcode often leads to
-                // the two different SQL queries generated for the same motion
-                // subtree. Ordinarily, this happens to queries with UNION of
-                // global and sharded tables. Consider following query, assuming
-                // `t` is sharded table and `g` is global.
-                //
-                // `SELECT * FROM t UNION ALL SELECT * FROM g`
-                //
-                // Picodata executes it via submitting local SQL query
-                //
-                // `SELECT * FROM t UNION ALL SELECT * FROM g`
-                //
-                // to one random replicaset. The query
-                //
-                // `SELECT "t"."a" FROM "t" UNION ALL select null::int as "b" where false`
-                //
-                // is executed on all remaining replicasets. The purpose of the code below is
-                // to reflect these caveats in EXPLAIN (RAW).
-                disable_serialize_as_empty_for_subtree(&mut sub_plan, top_id)?;
-                let sql_params = sub_plan.local_sql_params(top_id, Snapshot::Oldest)?;
-                let ids = sql_params.constant_ids();
-                let sql = generate_local_dql_sql(&sub_plan, top_id, plan_id, ids)?;
-                let sub_vtables = sub_plan.subtree_vtables(top_id, plan_id)?;
-                let motion_info = MotionInfo::new_for_query(has_segment_motion, Some(false));
-
-                if multiple_replicasets {
-                    let buckets = Buckets::All;
-                    let entry = explain_once(sql, sql_params, &sub_vtables, &buckets, motion_info)?;
-
-                    let sql_params = ex_plan.local_sql_params(top_id, Snapshot::Oldest)?;
-                    let ids = sql_params.constant_ids();
-                    let sql = generate_local_dql_sql(ex_plan, top_id, plan_id, ids)?;
-                    let vtables = ex_plan.subtree_vtables(top_id, plan_id)?;
-                    let motion_info = MotionInfo::new_for_query(has_segment_motion, Some(true));
-                    let second_entry =
-                        explain_once(sql, sql_params, &vtables, &buckets, motion_info)?;
-                    append_query_entry_to_port(
-                        RawExplainEntry::Multiple(vec![entry, second_entry]),
-                        port,
-                    )?;
-                } else {
-                    let entry = explain_once(sql, sql_params, &sub_vtables, buckets, motion_info)?;
-                    append_query_entry_to_port(RawExplainEntry::Single(entry), port)?;
-                }
-            } else {
-                let sql_params = ex_plan.local_sql_params(top_id, Snapshot::Oldest)?;
-                let ids = sql_params.constant_ids();
-                let sql = generate_local_dql_sql(ex_plan, top_id, plan_id, ids)?;
-                let vtables = ex_plan.subtree_vtables(top_id, plan_id)?;
-                let schema_info = SchemaInfo::new(
-                    (*plan.table_version_map).clone(),
-                    (*plan.index_version_map).clone(),
-                );
-                let miss_info = ExpandedLocalExecutionInfo {
-                    schema_info,
-                    plan_id,
-                    vtables: &vtables,
-                    sql,
-                };
-
-                let motion_info = MotionInfo::new_for_query(has_segment_motion, None);
-                let entry = explain_execute(
-                    self,
-                    miss_info,
-                    sql_params.params(),
-                    buckets,
-                    motion_info,
-                    plan.tier.as_deref(),
-                    format_options,
-                )?;
-                append_query_entry_to_port(RawExplainEntry::Single(entry), port)?;
-            }
-
-            return Ok(());
+            return self.explain_raw(ex_plan, top_id, buckets, port);
         }
 
         if plan.get_relation_node(top_id)?.is_dml() {
@@ -856,6 +746,84 @@ impl Vshard for StorageRuntime {
 }
 
 impl StorageRuntime {
+    /// Writes the local SQL of a subtree for `EXPLAIN (RAW)` to `port`.
+    fn explain_raw<'p>(
+        &self,
+        ex_plan: &ExecutionPlan,
+        top_id: NodeId,
+        buckets: &Buckets,
+        port: &mut impl Port<'p>,
+    ) -> Result<(), SbroadError> {
+        let plan = ex_plan.get_ir_plan();
+        let plan_id = ex_plan.get_plan_id()?;
+        let format_options = plan.explain_options.into();
+        let has_segment_motion = ex_plan.has_segment_motion(top_id);
+        let explain_once = |sub_plan: &ExecutionPlan,
+                            buckets: &Buckets,
+                            serialize_as_empty: Option<bool>|
+         -> Result<_, SbroadError> {
+            let sql_params = sub_plan.local_sql_params(top_id, Snapshot::Oldest)?;
+            let ids = sql_params.constant_ids();
+            let sql = generate_local_dql_sql(sub_plan, top_id, plan_id, ids)?;
+            let vtables = sub_plan.subtree_vtables(top_id, plan_id)?;
+            let miss_info = ExpandedLocalExecutionInfo {
+                schema_info: SchemaInfo::new(
+                    (*plan.table_version_map).clone(),
+                    (*plan.index_version_map).clone(),
+                ),
+                plan_id,
+                vtables: &vtables,
+                sql,
+            };
+            explain_execute(
+                self,
+                miss_info,
+                sql_params.params(),
+                buckets,
+                MotionInfo::new_for_query(has_segment_motion, serialize_as_empty),
+                plan.tier.as_deref(),
+                format_options,
+            )
+        };
+
+        if !ex_plan.has_serialize_as_empty_motion(top_id) {
+            let entry = explain_once(ex_plan, buckets, None)?;
+            return append_query_entry_to_port(RawExplainEntry::Single(entry), port);
+        }
+
+        let multiple_replicasets = !matches!(buckets, Buckets::Any)
+            && replicasets_by_buckets(buckets, plan.tier.as_deref())?.len() > 1;
+
+        // The presence of `serialize_as_empty` opcode often leads to
+        // the two different SQL queries generated for the same motion
+        // subtree. Ordinarily, this happens to queries with UNION of
+        // global and sharded tables. Consider following query, assuming
+        // `t` is sharded table and `g` is global.
+        //
+        // `SELECT * FROM t UNION ALL SELECT * FROM g`
+        //
+        // Picodata executes it via submitting local SQL query
+        //
+        // `SELECT * FROM t UNION ALL SELECT * FROM g`
+        //
+        // to one random replicaset. The query
+        //
+        // `SELECT "t"."a" FROM "t" UNION ALL select null::int as "b" where false`
+        //
+        // is executed on all remaining replicasets. The purpose of the code below is
+        // to reflect these caveats in EXPLAIN (RAW).
+        let mut sub_plan = ex_plan.clone();
+        disable_serialize_as_empty_for_subtree(&mut sub_plan, top_id)?;
+        if multiple_replicasets {
+            let entry = explain_once(&sub_plan, &Buckets::All, Some(false))?;
+            let second_entry = explain_once(ex_plan, &Buckets::All, Some(true))?;
+            append_query_entry_to_port(RawExplainEntry::Multiple(vec![entry, second_entry]), port)
+        } else {
+            let entry = explain_once(&sub_plan, buckets, Some(false))?;
+            append_query_entry_to_port(RawExplainEntry::Single(entry), port)
+        }
+    }
+
     /// Build a new storage runtime.
     ///
     /// # Errors
