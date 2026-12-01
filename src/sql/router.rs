@@ -60,7 +60,7 @@ use tarantool::msgpack::{self, Encode};
 use tarantool::space::SpaceId;
 use tarantool::tuple::{FieldType, KeyDef, KeyDefPart};
 
-use super::dispatch::{custom_plan_dispatch, single_plan_dispatch};
+use super::dispatch::plan_dispatch;
 use super::port::PicoPortOwned;
 use crate::sql::dispatch::block_dispatch;
 use sql::executor::result::MetadataColumn;
@@ -763,7 +763,6 @@ impl Vshard for Tier {
         request_id: &str,
         port: &mut impl Port<'p>,
     ) -> Result<(), SbroadError> {
-        let timeout = DEFAULT_QUERY_TIMEOUT;
         block_dispatch(
             port,
             metadata,
@@ -771,7 +770,6 @@ impl Vshard for Tier {
             block,
             buckets,
             request_id,
-            timeout,
             self.name().as_deref(),
         )
     }
@@ -978,7 +976,6 @@ fn bucket_dispatch<'p>(
     buckets: &Buckets,
     tier: Option<&str>,
 ) -> Result<(), SbroadError> {
-    let timeout = DEFAULT_QUERY_TIMEOUT;
     let flags = ex_plan.subtree_dispatch_flags_at(top_id)?;
 
     if let Buckets::Filtered(BucketSet::Exact(bucket_set)) = buckets {
@@ -992,12 +989,8 @@ fn bucket_dispatch<'p>(
         }
     }
 
-    if !flags.has_segmented_tables && !flags.has_customization_opcodes {
-        single_plan_dispatch(port, ex_plan, top_id, buckets, timeout, tier)?;
-    } else {
-        custom_plan_dispatch(port, runtime, ex_plan, top_id, buckets, timeout, tier)?;
-    }
-    Ok(())
+    let custom = flags.has_segmented_tables || flags.has_customization_opcodes;
+    plan_dispatch(port, runtime, ex_plan, top_id, buckets, tier, custom)
 }
 
 mod tests {

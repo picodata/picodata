@@ -1652,6 +1652,22 @@ def test_union_all_on_global_tbls(cluster: Cluster):
     assert sorted(data, key=lambda x: x[0]) == [[2, 2], [2, 9]]
 
 
+def test_union_all_on_global_tbls_two_replicasets(cluster: Cluster):
+    # One random replicaset reads the global table, the others skip it.
+    i1, _ = cluster.deploy(instance_count=2)
+    cluster.wait_until_buckets_balanced()
+    i1.sql("CREATE TABLE g (a INT PRIMARY KEY) DISTRIBUTED GLOBALLY")
+    i1.sql("CREATE TABLE s (a INT PRIMARY KEY) DISTRIBUTED BY (a)")
+    i1.sql("INSERT INTO g VALUES (0)")
+    i1.sql("INSERT INTO s VALUES (1), (2), (3), (4), (5), (6), (7), (8)")
+
+    expected = [[a] for a in range(9)]
+    # The replicaset is random: repeat to try each of the two.
+    for _ in range(10):
+        data = i1.retriable_sql("SELECT a FROM s UNION ALL SELECT a FROM g")
+        assert sorted(data) == expected
+
+
 def test_union_on_global_tbls(cluster: Cluster):
     cluster.deploy(instance_count=1)
     i1 = cluster.instances[0]

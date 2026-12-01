@@ -4,8 +4,8 @@ use super::execute::{
     tuple_insert_from_plan,
 };
 use super::port::PicoPortOwned;
+use super::router::DEFAULT_QUERY_TIMEOUT;
 use super::storage::{FullDeleteInfo, StorageRuntime};
-use crate::catalog_cache::CatalogCacheRef;
 use crate::config::{DEFAULT_SQL_PREEMPTION, DYNAMIC_CONFIG};
 use crate::metrics::{observe_sql_local_query_duration, record_sql_local_query_total};
 use crate::schema::ADMIN_ID;
@@ -18,7 +18,6 @@ use crate::sql::router::catalog_cache;
 use crate::traft::node;
 use crate::util::MpValueAsJson;
 use crate::vshard;
-use ahash::AHashMap;
 use rmp::decode::{read_array_len, read_bool, read_int};
 use rmp::encode::write_uint;
 use smallvec::SmallVec;
@@ -40,7 +39,7 @@ use sql::executor::protocol::SchemaInfo;
 use sql::executor::result::{metadata_type_name, MetadataColumn};
 use sql::executor::vtable::VirtualTable;
 use sql::executor::Port;
-use sql::ir::bucket::{BucketSet, Buckets};
+use sql::ir::bucket::Buckets;
 use sql::ir::helpers::RepeatableState;
 use sql::ir::node::relational::Relational;
 use sql::ir::node::{Delete, Insert, Motion, NodeId, Update};
@@ -480,90 +479,66 @@ impl DmlRequest {
     }
 }
 
-pub(crate) fn single_plan_dispatch<'p>(
-    port: &mut impl Port<'p>,
-    ex_plan: Rc<ExecutionPlan>,
-    top_id: NodeId,
-    buckets: &Buckets,
-    timeout: Duration,
-    tier: Option<&str>,
-) -> SqlResult<()> {
-    let deadline = Instant::now_fiber().saturating_add(timeout);
-    let replicasets = replicasets_from_buckets(buckets, tier, deadline)?;
-    let timeout = deadline.duration_since(Instant::now_fiber());
-    let query_type = query_type_for_top(&ex_plan, top_id)?;
-    match &query_type {
-        QueryType::DQL => {
-            let max_rows = ex_plan.get_sql_motion_row_max();
-            let read_preference = effective_read_preference(&ex_plan)?;
-            if should_single_rs_dispatch_locally(buckets, tier, &replicasets, read_preference)? {
-                execute_dql_locally(port, ex_plan, top_id, buckets, timeout, read_preference)?;
-                return Ok(());
-            }
+/// Bucket ids grouped by replicaset uuid, sorted by uuid.
+type RsBuckets = Vec<(String, Vec<u64>)>;
 
-            port_write_metadata_for_top(port, &ex_plan, top_id)?;
-            // For read_preference = 'replica' | 'any', we follow an optimistic scenario.
-            // Plan will be routed to RO replica, so references from vshard will not help.
-            let is_on_leader =
-                ex_plan.get_ir_plan().effective_options.read_preference == ReadPreference::Leader;
-            let do_two_step = replicasets.len() != 1 && is_on_leader;
-            single_plan_dispatch_dql(
-                port,
-                ex_plan,
-                top_id,
-                &replicasets,
-                max_rows,
-                timeout,
-                tier,
-                read_preference,
-                do_two_step,
-            )?
-        }
-        QueryType::DML => {
-            if should_single_rs_dispatch_locally(buckets, tier, &replicasets, "leader")? {
-                execute_dml_locally(port, ex_plan, top_id, timeout)?;
-                return Ok(());
-            }
-
-            single_plan_dispatch_dml(port, ex_plan, top_id, &replicasets, timeout, tier)?
-        }
-    };
-    Ok(())
-}
-
-pub(crate) fn custom_plan_dispatch<'p>(
+/// Dispatches a statement to the replicasets of `buckets`, or runs it locally.
+pub(crate) fn plan_dispatch<'p>(
     port: &mut impl Port<'p>,
     runtime: &impl Vshard,
     ex_plan: Rc<ExecutionPlan>,
     top_id: NodeId,
     buckets: &Buckets,
-    timeout: Duration,
     tier: Option<&str>,
+    custom: bool,
 ) -> SqlResult<()> {
-    let deadline = Instant::now_fiber().saturating_add(timeout);
-    let rs_buckets = buckets_by_replicasets(buckets, runtime.bucket_count(), tier, timeout)?;
-    let timeout = deadline.duration_since(Instant::now_fiber());
-    if rs_buckets.is_empty() {
-        return Err(SbroadError::DispatchError(
-            "No replicasets found for the given buckets".into(),
-        ));
-    }
+    let deadline = Instant::now_fiber().saturating_add(DEFAULT_QUERY_TIMEOUT);
     let query_type = query_type_for_top(&ex_plan, top_id)?;
+    // DML always runs on the leader: the read preference is an option of DQL.
+    let read_preference = match query_type {
+        QueryType::DQL => effective_read_preference(&ex_plan)?,
+        QueryType::DML => "leader",
+    };
+    // The grouping costs a Lua call per bucket, so a single plan on all buckets skips it.
+    let groups = match buckets.exact_ids()? {
+        Some(bucket_ids) => Some(group_by_replicaset(bucket_ids, tier, deadline)?),
+        None if custom => Some(group_by_replicaset(
+            1..=runtime.bucket_count(),
+            tier,
+            deadline,
+        )?),
+        None => None,
+    };
+    let local = runs_locally(groups.as_deref(), tier, read_preference)?;
+    let timeout = deadline.duration_since(Instant::now_fiber());
+    if local {
+        let local_plan = match groups.as_deref() {
+            Some([(_, bucket_ids)]) if custom => {
+                extract_single_rs_plan(bucket_ids, ex_plan, top_id)?
+            }
+            _ => ex_plan,
+        };
+        return execute_locally(
+            port,
+            local_plan,
+            top_id,
+            buckets,
+            timeout,
+            &query_type,
+            read_preference,
+        );
+    }
+
+    // An empty list sends a single plan to all the replicasets.
+    let mut groups = groups.unwrap_or_default();
+    if custom && groups.len() > 1 {
+        // The last group gets the full `serialize_as_empty` plan: spread it.
+        let shift = rand::random_range(0..groups.len());
+        groups.rotate_left(shift);
+    }
     match &query_type {
         QueryType::DQL => {
             let max_rows = ex_plan.get_sql_motion_row_max();
-            let read_preference = effective_read_preference(&ex_plan)?;
-            if should_single_rs_buckets_dispatch_locally(
-                buckets,
-                tier,
-                &rs_buckets,
-                read_preference,
-            )? {
-                let local_plan = extract_single_rs_plan(rs_buckets, ex_plan, top_id)?;
-                execute_dql_locally(port, local_plan, top_id, buckets, timeout, read_preference)?;
-                return Ok(());
-            }
-
             // All custom plans must return the same metadata,
             // so we can use the original plan to write it to the port.
             port_write_metadata_for_top(port, &ex_plan, top_id)?;
@@ -571,30 +546,66 @@ pub(crate) fn custom_plan_dispatch<'p>(
             // Plan will be routed to RO replica, so references from vshard will not help.
             let is_on_leader =
                 ex_plan.get_ir_plan().effective_options.read_preference == ReadPreference::Leader;
-            let do_two_step = rs_buckets.len() != 1 && is_on_leader;
-            custom_plan_dispatch_dql(
-                port,
-                ex_plan,
-                top_id,
-                rs_buckets,
-                max_rows,
-                timeout,
-                tier,
-                read_preference,
-                do_two_step,
-            )?;
+            let do_two_step = groups.len() != 1 && is_on_leader;
+            if custom {
+                custom_plan_dispatch_dql(
+                    port,
+                    ex_plan,
+                    top_id,
+                    groups,
+                    max_rows,
+                    timeout,
+                    tier,
+                    read_preference,
+                    do_two_step,
+                )
+            } else {
+                single_plan_dispatch_dql(
+                    port,
+                    ex_plan,
+                    top_id,
+                    &replicasets_of(groups),
+                    max_rows,
+                    timeout,
+                    tier,
+                    read_preference,
+                    do_two_step,
+                )
+            }
         }
         QueryType::DML => {
-            if should_single_rs_buckets_dispatch_locally(buckets, tier, &rs_buckets, "leader")? {
-                let local_plan = extract_single_rs_plan(rs_buckets, ex_plan, top_id)?;
-                execute_dml_locally(port, local_plan, top_id, timeout)?;
-                return Ok(());
+            if custom {
+                custom_plan_dispatch_dml(port, ex_plan, top_id, groups, timeout, tier)
+            } else {
+                let replicasets = replicasets_of(groups);
+                single_plan_dispatch_dml(port, ex_plan, top_id, &replicasets, timeout, tier)
             }
-
-            custom_plan_dispatch_dml(port, ex_plan, top_id, rs_buckets, timeout, tier)?;
         }
-    };
-    Ok(())
+    }
+}
+
+fn replicasets_of(groups: RsBuckets) -> Vec<String> {
+    groups
+        .into_iter()
+        .map(|(replicaset, _)| replicaset)
+        .collect()
+}
+
+fn execute_locally<'p>(
+    port: &mut impl Port<'p>,
+    ex_plan: Rc<ExecutionPlan>,
+    top_id: NodeId,
+    buckets: &Buckets,
+    timeout: Duration,
+    query_type: &QueryType,
+    read_preference: &str,
+) -> SqlResult<()> {
+    match query_type {
+        QueryType::DQL => {
+            execute_dql_locally(port, ex_plan, top_id, buckets, timeout, read_preference)
+        }
+        QueryType::DML => execute_dml_locally(port, ex_plan, top_id, timeout),
+    }
 }
 
 pub(crate) fn block_dispatch<'p>(
@@ -604,67 +615,59 @@ pub(crate) fn block_dispatch<'p>(
     block: BlockExecData,
     buckets: &Buckets,
     request_id: &str,
-    timeout: Duration,
     tier: Option<&str>,
 ) -> Result<(), SbroadError> {
-    let deadline = Instant::now_fiber().saturating_add(timeout);
-    match buckets {
-        Buckets::All => Err(SbroadError::other(
+    let deadline = Instant::now_fiber().saturating_add(DEFAULT_QUERY_TIMEOUT);
+    if let Buckets::Any = buckets {
+        return execute_block_locally_for_dispatch(port, &metadata, write_metadata, block);
+    }
+    let Some(bucket_ids) = buckets.exact_ids()? else {
+        return Err(SbroadError::other(
             "cannot execute transaction on all buckets",
-        )),
-        Buckets::Any => execute_block_locally_for_dispatch(port, &metadata, write_metadata, block),
-        Buckets::Filtered(_) => {
-            let replicasets = replicasets_from_buckets(buckets, tier, deadline)?;
-            let timeout = deadline.duration_since(Instant::now_fiber());
+        ));
+    };
+    let groups = group_by_replicaset(bucket_ids, tier, deadline)?;
+    let timeout = deadline.duration_since(Instant::now_fiber());
+    if runs_locally(Some(&groups), tier, "leader")? {
+        return with_local_bucket_ref(timeout, "leader", || {
+            execute_block_locally_for_dispatch(port, &metadata, write_metadata, block)
+        });
+    }
+    let replicasets = replicasets_of(groups);
+    if write_metadata {
+        port_write_block_metadata(port, &metadata)?;
+    }
+    let columns = metadata.len();
+    let data = rmp_serde::encode::to_vec(&block).map_err(|e| {
+        SbroadError::DispatchError(format_smolstr!(
+            "failed to encode block mesasge payload: {e}"
+        ))
+    })?;
 
-            if should_single_rs_dispatch_locally(buckets, tier, &replicasets, "leader")? {
-                return with_local_bucket_ref(timeout, "leader", || {
-                    execute_block_locally_for_dispatch(port, &metadata, write_metadata, block)
-                });
-            }
-            if write_metadata {
-                port_write_block_metadata(port, &metadata)?;
-            }
-            let columns = metadata.len();
-            let data = rmp_serde::encode::to_vec(&block).map_err(|e| {
-                SbroadError::DispatchError(format_smolstr!(
-                    "failed to encode block mesasge payload: {e}"
-                ))
-            })?;
+    let mut tb = TupleBuilder::rust_allocated();
+    write_block_packet(&mut tb, request_id, &data)
+        .map_err(|e| SbroadError::DispatchError(e.to_smolstr()))?;
+    let tuple = tb
+        .into_tuple()
+        .map_err(|e| SbroadError::DispatchError(e.to_smolstr()))?;
 
-            let mut tb = TupleBuilder::rust_allocated();
-            write_block_packet(&mut tb, request_id, &data)
-                .map_err(|e| SbroadError::DispatchError(e.to_smolstr()))?;
-            let tuple = tb
-                .into_tuple()
-                .map_err(|e| SbroadError::DispatchError(e.to_smolstr()))?;
-
-            let lua = sql_lua_state();
-            let lua_table = lua_single_plan_dispatch(
-                &lua,
-                &tuple,
-                &replicasets,
-                timeout,
-                tier,
-                "leader",
-                false,
-            )
+    let lua = sql_lua_state();
+    let lua_table =
+        lua_single_plan_dispatch(&lua, &tuple, &replicasets, timeout, tier, "leader", false)
             .map_err(|e| SbroadError::DispatchError(format_smolstr!("{e}")))?;
 
-            // Block cannot have any motions.
-            let motion_max_rows = 0;
+    // Block cannot have any motions.
+    let motion_max_rows = 0;
 
-            dql_execution_result_process(
-                port,
-                lua_table,
-                replicasets.len(),
-                columns as _,
-                motion_max_rows,
-            )?;
+    dql_execution_result_process(
+        port,
+        lua_table,
+        replicasets.len(),
+        columns as _,
+        motion_max_rows,
+    )?;
 
-            Ok(())
-        }
-    }
+    Ok(())
 }
 
 fn execute_block_locally_for_dispatch<'p>(
@@ -786,35 +789,28 @@ fn should_dispatch_locally(
     read_preference: &str,
 ) -> SqlResult<bool> {
     let node = node::global().map_err(|e| SbroadError::DispatchError(e.to_smolstr()))?;
-    if tier.is_some_and(|tier_name| tier_name != node.catalog_cache.my_tier_name()) {
-        return Ok(false);
-    }
-
-    if replicaset_uuid != node.catalog_cache.my_replicaset_uuid() {
+    if tier.is_some_and(|tier_name| tier_name != node.catalog_cache.my_tier_name())
+        || replicaset_uuid != node.catalog_cache.my_replicaset_uuid()
+    {
         return Ok(false);
     }
 
     let is_replica = node.is_readonly();
-    let topology_ref = node.catalog_cache.get();
-    Ok(local_dispatch_matches_read_preference(
-        &topology_ref,
-        is_replica,
-        replicaset_uuid,
-        read_preference,
-    ))
+    Ok(match read_preference {
+        "leader" => !is_replica,
+        "replica" => is_replica,
+        // Local fast-path avoids an extra network hop even for `any`.
+        "any" => true,
+        _ => false,
+    })
 }
 
-#[inline]
 fn should_all_buckets_dispatch_locally(
     tier: Option<&str>,
     read_preference: &str,
 ) -> SqlResult<bool> {
     let node = node::global().map_err(|e| SbroadError::DispatchError(e.to_smolstr()))?;
     let target_tier = tier.unwrap_or_else(|| node.catalog_cache.my_tier_name());
-    if target_tier != node.catalog_cache.my_tier_name() {
-        return Ok(false);
-    }
-
     // NOTE: catalog_cache may be slightly stale relative to the actual vshard
     // bucket distribution. During rebalancing (e.g. cluster just scaled from 1
     // to 2 RS), the cache can still report 1 replicaset while some buckets have
@@ -822,90 +818,29 @@ fn should_all_buckets_dispatch_locally(
     // query is executed locally with incomplete data. This is an accepted
     // trade-off: the window is small and bounded by the catalog cache refresh
     // interval, and the same inconsistency would be caught on the next request.
-    let is_replica = node.is_readonly();
     let topology_ref = node.catalog_cache.get();
     let mut tier_replicasets = topology_ref
         .all_replicasets()
         .filter(|rs| rs.tier == target_tier);
-    let Some(replicaset) = tier_replicasets.next() else {
+    let (Some(replicaset), None) = (tier_replicasets.next(), tier_replicasets.next()) else {
         return Ok(false);
     };
-    if tier_replicasets.next().is_some() {
-        return Ok(false);
-    }
-
-    Ok(local_dispatch_matches_read_preference(
-        &topology_ref,
-        is_replica,
-        &replicaset.uuid,
-        read_preference,
-    ))
+    should_dispatch_locally(tier, &replicaset.uuid, read_preference)
 }
 
-#[inline]
-fn should_single_rs_dispatch_locally(
-    buckets: &Buckets,
+/// Whether this instance runs a statement on `groups`, or on all buckets
+/// for `None`.
+fn runs_locally(
+    groups: Option<&[(String, Vec<u64>)]>,
     tier: Option<&str>,
-    replicasets: &[String],
     read_preference: &str,
 ) -> SqlResult<bool> {
-    match buckets {
-        Buckets::Filtered(_) => {
-            if replicasets.len() != 1 {
-                return Ok(false);
-            }
-            let Some(replicaset_uuid) = replicasets.first() else {
-                return Ok(false);
-            };
+    match groups {
+        Some([(replicaset_uuid, _)]) => {
             should_dispatch_locally(tier, replicaset_uuid, read_preference)
         }
-        Buckets::All => should_all_buckets_dispatch_locally(tier, read_preference),
-        Buckets::Any => Ok(false),
-    }
-}
-
-#[inline]
-fn should_single_rs_buckets_dispatch_locally(
-    buckets: &Buckets,
-    tier: Option<&str>,
-    rs_buckets: &[(String, Vec<u64>)],
-    read_preference: &str,
-) -> SqlResult<bool> {
-    // Buckets::All means the query covers the entire cluster. Enumerating all
-    // buckets via rs_buckets would require O(max_buckets) Lua calls just to
-    // discover whether there is a single RS — we use the catalog cache instead,
-    // matching the behaviour of should_single_rs_dispatch_locally.
-    if matches!(buckets, Buckets::All) {
-        return should_all_buckets_dispatch_locally(tier, read_preference);
-    }
-
-    if matches!(buckets, Buckets::Any) || rs_buckets.len() != 1 {
-        return Ok(false);
-    }
-
-    let Some((replicaset_uuid, _)) = rs_buckets.first() else {
-        return Ok(false);
-    };
-    should_dispatch_locally(tier, replicaset_uuid, read_preference)
-}
-
-#[inline]
-fn local_dispatch_matches_read_preference(
-    topology_ref: &CatalogCacheRef<'_>,
-    is_replica: bool,
-    replicaset_uuid: &str,
-    read_preference: &str,
-) -> bool {
-    if topology_ref.this_instance().replicaset_uuid.as_str() != replicaset_uuid {
-        return false;
-    }
-
-    match read_preference {
-        "leader" => !is_replica,
-        "replica" => is_replica,
-        // Local fast-path avoids an extra network hop even for `any`.
-        "any" => true,
-        _ => false,
+        Some(_) => Ok(false),
+        None => should_all_buckets_dispatch_locally(tier, read_preference),
     }
 }
 
@@ -1147,28 +1082,16 @@ fn decode_local_dml_row_count(mp: &[u8]) -> SqlResult<u64> {
 }
 
 fn extract_single_rs_plan(
-    rs_buckets: Vec<(String, Vec<u64>)>,
+    bucket_ids: &[u64],
     ex_plan: Rc<ExecutionPlan>,
     top_id: NodeId,
 ) -> SqlResult<Rc<ExecutionPlan>> {
-    if rs_buckets.len() != 1 {
-        return Err(SbroadError::DispatchError(format_smolstr!(
-            "expected a single replicaset execution plan, got {}",
-            rs_buckets.len()
-        )));
-    }
-    let (_, bucket_ids) = rs_buckets
-        .into_iter()
-        .next()
-        .expect("single replicaset bucket set must be present");
     let ex_plan = match Rc::try_unwrap(ex_plan) {
         Ok(ex_plan) => ex_plan,
         Err(ex_plan) => ex_plan.as_ref().clone(),
     };
     Ok(Rc::new(prepare_single_rs_ir_plan(
-        ex_plan,
-        &bucket_ids,
-        top_id,
+        ex_plan, bucket_ids, top_id,
     )?))
 }
 
@@ -1244,7 +1167,7 @@ fn custom_plan_dispatch_dql<'p>(
     port: &mut impl Port<'p>,
     ex_plan: Rc<ExecutionPlan>,
     top_id: NodeId,
-    rs_buckets: Vec<(String, Vec<u64>)>,
+    rs_buckets: RsBuckets,
     max_rows: u64,
     timeout: Duration,
     tier: Option<&str>,
@@ -1421,92 +1344,35 @@ pub fn replicasets_from_buckets(
     tier: Option<&str>,
     deadline: Instant,
 ) -> SqlResult<Vec<String>> {
-    let iter = match buckets {
-        Buckets::Any => {
-            return Err(SbroadError::DispatchError(
-                "there is no sense to translate 'any' buckets into replicasets".into(),
-            ));
-        }
-        Buckets::All => return Ok(Vec::new()),
-        Buckets::Filtered(BucketSet::Exact(list)) => list.iter(),
-        Buckets::Filtered(_) => {
-            return Err(SbroadError::Invalid(
-                Entity::Buckets,
-                Some("buckets are not discovered".into()),
-            ))
-        }
-    };
+    match buckets.exact_ids()? {
+        Some(bucket_ids) => Ok(replicasets_of(group_by_replicaset(
+            bucket_ids, tier, deadline,
+        )?)),
+        // An empty list stands for all the replicasets.
+        None => Ok(Vec::new()),
+    }
+}
+
+fn group_by_replicaset(
+    bucket_ids: impl Iterator<Item = u64>,
+    tier: Option<&str>,
+    deadline: Instant,
+) -> SqlResult<RsBuckets> {
     let lua = sql_lua_state();
-    let mut replicasets: Vec<String> = Vec::new();
-    for id in iter {
-        let rs = bucket_into_rs(&lua, *id, tier, deadline).map_err(|e| {
+    // A statement usually has one bucket, as a single-row INSERT.
+    let mut groups: RsBuckets = Vec::with_capacity(1);
+    for id in bucket_ids {
+        let replicaset = bucket_into_rs(&lua, id, tier, deadline).map_err(|e| {
             SbroadError::DispatchError(format_smolstr!(
                 "Failed to get replicaset from bucket {id}: {e}"
             ))
         })?;
-        replicasets.push(rs);
-    }
-    replicasets.sort_unstable();
-    replicasets.dedup();
-    Ok(replicasets)
-}
-
-fn buckets_by_replicasets(
-    buckets: &Buckets,
-    max_buckets: u64,
-    tier: Option<&str>,
-    timeout: Duration,
-) -> SqlResult<Vec<(String, Vec<u64>)>> {
-    enum BucketIter<'a> {
-        All(std::ops::RangeInclusive<u64>),
-        Filtered(std::collections::hash_set::Iter<'a, u64>),
-    }
-
-    impl Iterator for BucketIter<'_> {
-        type Item = u64;
-        fn next(&mut self) -> Option<u64> {
-            match self {
-                BucketIter::All(r) => r.next(),
-                BucketIter::Filtered(it) => it.next().copied(),
-            }
+        match groups.binary_search_by(|(rs, _)| rs.as_str().cmp(&replicaset)) {
+            Ok(pos) => groups[pos].1.push(id),
+            Err(pos) => groups.insert(pos, (replicaset, vec![id])),
         }
     }
-
-    let iter = match buckets {
-        Buckets::Any => {
-            return Err(SbroadError::DispatchError(
-                "there is no sense to group 'any' buckets by replicasets".into(),
-            ));
-        }
-        Buckets::All => BucketIter::All(1..=max_buckets),
-        Buckets::Filtered(BucketSet::Exact(list)) => BucketIter::Filtered(list.iter()),
-        Buckets::Filtered(_) => {
-            return Err(SbroadError::Invalid(
-                Entity::Buckets,
-                Some("buckets are not discovered".into()),
-            ))
-        }
-    };
-    let lua = sql_lua_state();
-    let deadline = Instant::now_fiber().saturating_add(timeout);
-    let route = |id: u64| {
-        bucket_into_rs(&lua, id, tier, deadline).map_err(|e| {
-            SbroadError::DispatchError(format_smolstr!(
-                "Failed to get replicaset from bucket {id}: {e}"
-            ))
-        })
-    };
-    // One bucket, as for a single-row INSERT, needs no grouping.
-    if let Buckets::Filtered(BucketSet::Exact(list)) = buckets {
-        if let (1, Some(&id)) = (list.len(), list.iter().next()) {
-            return Ok(vec![(route(id)?, vec![id])]);
-        }
-    }
-    let mut map: AHashMap<String, Vec<u64>> = AHashMap::new();
-    for id in iter {
-        map.entry(route(id)?).or_default().push(id);
-    }
-    Ok(map.into_iter().collect())
+    Ok(groups)
 }
 
 /// Creates a typed DML request that can later be either encoded for remote
@@ -1710,7 +1576,7 @@ fn custom_plan_dispatch_dml<'p>(
     port: &mut impl Port<'p>,
     ex_plan: Rc<ExecutionPlan>,
     top_id: NodeId,
-    rs_buckets: Vec<(String, Vec<u64>)>,
+    rs_buckets: RsBuckets,
     timeout: Duration,
     tier: Option<&str>,
 ) -> SqlResult<()> {

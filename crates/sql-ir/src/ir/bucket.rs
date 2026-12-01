@@ -144,6 +144,25 @@ pub enum Buckets {
 }
 
 impl Buckets {
+    /// The exact bucket ids, or `None` for all buckets.
+    ///
+    /// # Errors
+    /// - `Any` buckets: they have no bucket ids.
+    /// - The bucket ids are only estimated: the buckets are not discovered.
+    pub fn exact_ids(&self) -> Result<Option<impl Iterator<Item = u64> + '_>, SbroadError> {
+        match self {
+            Buckets::Filtered(BucketSet::Exact(bucket_ids)) => Ok(Some(bucket_ids.iter().copied())),
+            Buckets::All => Ok(None),
+            Buckets::Any => Err(SbroadError::DispatchError(
+                "there is no sense to translate 'any' buckets into replicasets".into(),
+            )),
+            Buckets::Filtered(BucketSet::EstimatedCount { .. }) => Err(SbroadError::Invalid(
+                Entity::Buckets,
+                Some("buckets are not discovered".into()),
+            )),
+        }
+    }
+
     /// Get no buckets in the cluster (coordinator).
     #[must_use]
     pub fn new_empty() -> Self {
