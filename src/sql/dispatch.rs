@@ -1,11 +1,10 @@
 use super::execute::{
-    dql_execute_locally_from_plan, filtered_delete_from_plan, full_delete_execute,
-    materialize_with_dql, materialized_update_from_plan, shared_update_from_plan,
-    tuple_insert_from_plan,
+    dql_execute_locally_from_plan, filtered_delete_from_plan, full_delete, materialize_with_dql,
+    materialized_update_from_plan, shared_update_from_plan, tuple_insert_from_plan,
 };
 use super::port::PicoPortOwned;
 use super::router::DEFAULT_QUERY_TIMEOUT;
-use super::storage::{FullDeleteInfo, StorageRuntime};
+use super::storage::StorageRuntime;
 use crate::config::{DEFAULT_SQL_PREEMPTION, DYNAMIC_CONFIG};
 use crate::metrics::{observe_sql_local_query_duration, record_sql_local_query_total};
 use crate::schema::ADMIN_ID;
@@ -33,18 +32,16 @@ use sql::executor::engine::protocol::{
     FilteredDeleteData, InsertCoreData, LocalInsertData, LocalUpdateData, SharedUpdateData,
     TupleInsertData, UpdateCoreData,
 };
-use sql::executor::engine::{BlockExecData, QueryCache, Vshard};
+use sql::executor::engine::{BlockExecData, Vshard};
 use sql::executor::ir::{ExecutionPlan, QueryType};
-use sql::executor::protocol::SchemaInfo;
 use sql::executor::result::{metadata_type_name, MetadataColumn};
 use sql::executor::vtable::VirtualTable;
 use sql::executor::Port;
 use sql::ir::bucket::Buckets;
-use sql::ir::helpers::RepeatableState;
 use sql::ir::node::relational::Relational;
 use sql::ir::node::{Delete, Insert, Motion, NodeId, Update};
 use sql::ir::operator::UpdateStrategy;
-use sql::ir::options::{Options, ReadPreference};
+use sql::ir::options::ReadPreference;
 use sql::ir::transformation::redistribution::MotionPolicy;
 use sql::ir::Plan;
 use sql::utils::ByteCounter;
@@ -412,9 +409,11 @@ impl DmlRequest {
                 &pattern,
                 &plan,
             ),
-            Self::DeleteFull { .. } => Err(SbroadError::DispatchError(
-                "local delete full fast path is unsupported".into(),
-            )),
+            Self::DeleteFull {
+                core,
+                plan_id,
+                options,
+            } => full_delete_locally(runtime, &core, plan_id, &options),
             Self::Insert {
                 core,
                 vtable,
@@ -978,17 +977,9 @@ fn execute_dml_locally<'p>(
     let start = Instant::now_fiber();
     let request = build_dml_request(ex_plan, top_id)?;
 
-    let res = with_local_bucket_ref(timeout, move || match request {
-        DmlRequest::DeleteFull {
-            core,
-            plan_id,
-            options,
-        } => execute_full_delete_locally(port, core, plan_id, options),
-        request => {
-            let runtime = StorageRuntime::new();
-            let changed = request.execute_locally(&runtime)?;
-            port_write_local_dml_response(port, changed)
-        }
+    let res = with_local_bucket_ref(timeout, move || {
+        let changed = request.execute_locally(&StorageRuntime::new())?;
+        port_write_local_dml_response(port, changed)
     });
     let result = if res.is_ok() { "ok" } else { "err" };
     observe_sql_local_query_duration("dml", result, &Instant::now_fiber().duration_since(start));
@@ -996,47 +987,28 @@ fn execute_dml_locally<'p>(
     res
 }
 
-fn execute_full_delete_locally<'p>(
-    port: &mut impl Port<'p>,
-    core: DeleteCoreData,
+/// Gives the row count of a full DELETE.
+fn full_delete_locally(
+    runtime: &StorageRuntime,
+    core: &DeleteCoreData,
     plan_id: u64,
-    options: DQLOptions,
-) -> SqlResult<()> {
-    let runtime = StorageRuntime::new();
-    let (table_name, current_version) = runtime.get_table_name_and_version(core.space_id)?;
-    if current_version != core.space_version {
-        return Err(SbroadError::OutdatedStorageSchema());
-    }
-
-    let table_versions =
-        HashMap::<u32, u64, RepeatableState>::from_iter([(core.space_id, core.space_version)]);
-    let schema_info = SchemaInfo::new(
-        table_versions,
-        HashMap::<[u32; 2], u64, RepeatableState>::default(),
-    );
-    let info = FullDeleteInfo::new(
-        plan_id,
-        schema_info,
-        Options {
-            sql_motion_row_max: options.sql_motion_row_max as i64,
-            sql_vdbe_opcode_max: options.sql_vdbe_opcode_max as i64,
-            read_preference: Default::default(),
-            ..Default::default()
-        },
-        table_name.as_str(),
-    );
-
+    options: &DQLOptions,
+) -> SqlResult<u64> {
     let mut tmp_port = PicoPortOwned::new();
-    full_delete_execute(&runtime, &info, &mut tmp_port)?;
-
+    full_delete(
+        runtime,
+        core.space_id,
+        core.space_version,
+        plan_id,
+        options,
+        &mut tmp_port,
+    )?;
     let Some(mp) = tmp_port.iter().next() else {
         return Err(SbroadError::DispatchError(
             "local full delete execution returned an empty port".into(),
         ));
     };
-
-    let changed = decode_local_dml_row_count(mp)?;
-    port_write_local_dml_response(port, changed)
+    decode_local_dml_row_count(mp)
 }
 
 fn decode_local_dml_row_count(mp: &[u8]) -> SqlResult<u64> {

@@ -1661,19 +1661,32 @@ fn full_delete_from_proto<'p, R: Vshard + QueryCache>(
 where
     R::Cache: StorageCache<LockRef = TempTableLockRef>,
 {
-    // The caller checked the version.
     let (table_id, version) = (raw.table_id, raw.table_version);
-    let (table_name, _) = runtime.get_table_name_and_version(table_id)?;
-
     let DeleteFullPacket {
         plan_id, options, ..
     } = DeleteFullPacket::decode(raw)?;
+    full_delete(runtime, table_id, version, plan_id, &options, port)
+}
+
+/// Deletes all the rows of a table with local SQL, not with the space API.
+pub(crate) fn full_delete<'p, R: Vshard + QueryCache>(
+    runtime: &R,
+    table_id: u32,
+    version: u64,
+    plan_id: u64,
+    options: &DQLOptions,
+    port: &mut impl Port<'p>,
+) -> Result<(), SbroadError>
+where
+    R::Cache: StorageCache<LockRef = TempTableLockRef>,
+{
+    let (table_name, current_version) = runtime.get_table_name_and_version(table_id)?;
+    if current_version != version {
+        return Err(SbroadError::OutdatedStorageSchema());
+    }
 
     let versions = HashMap::from_iter([(table_id, version)]);
     let schema_info = SchemaInfo::new(versions, HashMap::<_, _, RepeatableState>::new());
-
-    // We have a deal with a DELETE without WHERE filter
-    // and want to execute local SQL instead of space api.
     let info = FullDeleteInfo::new(
         plan_id,
         schema_info,
@@ -1684,7 +1697,6 @@ where
         },
         table_name.as_str(),
     );
-
     full_delete_execute(runtime, &info, port)
 }
 

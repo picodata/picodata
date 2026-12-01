@@ -1469,3 +1469,13 @@ def test_all_buckets_local_dml_bypasses_iproto(instance: Instance):
     check_metric(metrics, "pico_storage_1st_requests", None, query_type="dml", result="ok")
     check_metric(metrics, "pico_storage_2nd_requests", None, query_type="dml", result="ok")
     assert instance.sql("""SELECT * FROM t ORDER BY a""") == [[1, 12], [2, 13]]
+
+    # A DELETE without a filter runs as one local SQL statement.
+    dml = instance.sql("""DELETE FROM t""")
+    assert dml["row_count"] == 2
+
+    metrics = instance.get_metrics()
+    check_metric(metrics, "pico_sql_local_query", 3, query_type="dml", result="ok")
+    check_metric(metrics, "pico_storage_1st_requests", None, query_type="dml", result="ok")
+    check_metric(metrics, "pico_storage_2nd_requests", None, query_type="dml", result="ok")
+    assert instance.sql("""SELECT * FROM t""") == []
