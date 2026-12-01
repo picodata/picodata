@@ -509,7 +509,8 @@ impl SharedUpdateData {
         impl ExactSizeIterator<Item = impl MsgpackEncode + '_> + Clone + '_,
     > {
         let del_tuples = self.del_index.iter().map(|i| {
-            PureTupleEncoder(self.vtable.get_tuples().get(*i).expect("should be present"))
+            let tuple = self.vtable.get_tuples().get(*i).expect("should be present");
+            ArrayMsgpackEncoder::new(tuple.as_slice())
         });
         let iter = self
             .vtable
@@ -542,19 +543,6 @@ impl SharedUpdateData {
             del_tuples,
             tuples,
         }
-    }
-}
-
-/// Adapter for encoding tuple into msgpack to satisfy protocol MsgpackEncode trait
-struct PureTupleEncoder<'a>(&'a VTableTuple);
-
-impl MsgpackEncode for PureTupleEncoder<'_> {
-    fn encode_into(&self, w: &mut impl Write) -> std::io::Result<()> {
-        self.0
-            .encode(w, &Context::DEFAULT)
-            .map_err(std::io::Error::other)?;
-
-        Ok(())
     }
 }
 

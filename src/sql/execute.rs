@@ -52,7 +52,7 @@ use sql_protocol::dml::RawDmlPacket;
 use sql_protocol::dql::{DecodedDqlCacheMissPacket, DecodedDqlPacket, VTablesMetadata};
 use sql_protocol::dql_encoder::{ColumnType, DQLOptions, MsgpackEncode};
 use sql_protocol::error::ProtocolError;
-use sql_protocol::iterators::{MsgpackMapIterator, TupleIterator};
+use sql_protocol::iterators::{MsgpackArrayIterator, MsgpackMapIterator, TupleIterator};
 use std::collections::HashMap;
 use std::io::{Cursor, Write};
 use std::sync::OnceLock;
@@ -1566,6 +1566,27 @@ where
     Ok(())
 }
 
+fn materialize_local_dml<R: Vshard + QueryCache>(
+    runtime: &R,
+    request_id: &str,
+    column_types: MsgpackArrayIterator<'_, ColumnType>,
+    builder: &[u8],
+    dql: DecodedDqlPacket<'_>,
+    timeout: Duration,
+) -> Result<(TupleBuilderPattern, VirtualTable), SbroadError>
+where
+    R::Cache: StorageCache<LockRef = TempTableLockRef>,
+{
+    let builder: TupleBuilderPattern = msgpack::decode(builder).map_err(|e| {
+        SbroadError::DispatchError(format_smolstr!("failed to decode tuple builder: {e}"))
+    })?;
+    let column_types = column_types.collect::<Result<Vec<_>, _>>()?;
+    let vtable = materialize_with_dql(runtime, &column_types, &builder, |pico_port| {
+        dql_execute(runtime, request_id, dql, pico_port, timeout)
+    })?;
+    Ok((builder, vtable))
+}
+
 fn materialized_insert_from_proto<'p, R: Vshard + QueryCache>(
     runtime: &R,
     request_id: &str,
@@ -1578,15 +1599,14 @@ where
 {
     let space = ensure_target_space(runtime, raw.table_id, raw.table_version)?;
     let packet = DecodedInsertMaterializedPacket::decode(raw)?;
-    let builder: TupleBuilderPattern = msgpack::decode(packet.builder).map_err(|e| {
-        SbroadError::DispatchError(format_smolstr!("failed to decode tuple builder: {e}"))
-    })?;
-
-    let dql = packet.dql;
-    let column_types = packet.column_types.collect::<Result<Vec<_>, _>>()?;
-    let vtable = materialize_with_dql(runtime, &column_types, &builder, |pico_port| {
-        dql_execute(runtime, request_id, dql, pico_port, timeout)
-    })?;
+    let (builder, vtable) = materialize_local_dml(
+        runtime,
+        request_id,
+        packet.column_types,
+        packet.builder,
+        packet.dql,
+        timeout,
+    )?;
     let row_count = tuple_insert_impl(runtime, &space, packet.conflict_policy, &builder, &vtable)?;
     port_write_execute_dml(port, row_count);
 
@@ -1605,15 +1625,14 @@ where
 {
     let space = ensure_target_space(runtime, raw.table_id, raw.table_version)?;
     let packet = DecodedUpdateLocalPacket::decode(raw)?;
-    let builder: TupleBuilderPattern = msgpack::decode(packet.builder).map_err(|e| {
-        SbroadError::DispatchError(format_smolstr!("failed to decode tuple builder: {e}"))
-    })?;
-
-    let dql = packet.dql;
-    let column_types = packet.column_types.collect::<Result<Vec<_>, _>>()?;
-    let vtable = materialize_with_dql(runtime, &column_types, &builder, |pico_port| {
-        dql_execute(runtime, request_id, dql, pico_port, timeout)
-    })?;
+    let (builder, vtable) = materialize_local_dml(
+        runtime,
+        request_id,
+        packet.column_types,
+        packet.builder,
+        packet.dql,
+        timeout,
+    )?;
     let row_count = local_update_impl(&space, &builder, &vtable)?;
     port_write_execute_dml(port, row_count);
 
@@ -1632,15 +1651,14 @@ where
 {
     let space = ensure_target_space(runtime, raw.table_id, raw.table_version)?;
     let packet = DecodedDeleteFilteredPacket::decode(raw)?;
-    let builder: TupleBuilderPattern = msgpack::decode(packet.builder).map_err(|e| {
-        SbroadError::DispatchError(format_smolstr!("failed to decode tuple builder: {e}"))
-    })?;
-
-    let dql = packet.dql;
-    let column_types = packet.column_types.collect::<Result<Vec<_>, _>>()?;
-    let vtable = materialize_with_dql(runtime, &column_types, &builder, |pico_port| {
-        dql_execute(runtime, request_id, dql, pico_port, timeout)
-    })?;
+    let (builder, vtable) = materialize_local_dml(
+        runtime,
+        request_id,
+        packet.column_types,
+        packet.builder,
+        packet.dql,
+        timeout,
+    )?;
     let row_count = filtered_delete_impl(&space, &builder, &vtable)?;
     port_write_execute_dml(port, row_count);
 
