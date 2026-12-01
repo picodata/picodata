@@ -21,13 +21,13 @@ use std::rc::Rc;
 use criterion::{black_box, criterion_group, BenchmarkId, Criterion, Throughput};
 use smol_str::SmolStr;
 use sql_executor::executor::engine::helpers::{
-    init_delete_tuple_builder, init_insert_tuple_builder, materialize_constant_values,
-    vtable_columns,
+    init_delete_tuple_builder, init_insert_tuple_builder, init_local_update_tuple_builder,
+    init_sharded_update_tuple_builder, materialize_constant_values, vtable_columns,
 };
 use sql_executor::executor::engine::mock::{PortMocked, RouterRuntimeMock};
 use sql_executor::executor::engine::protocol::{
     build_dql_protocol_for_top, DeleteCoreData, DqlProtocol, FilteredDeleteData, InsertCoreData,
-    LocalInsertData, TupleInsertData,
+    LocalInsertData, LocalUpdateData, SharedUpdateData, TupleInsertData, UpdateCoreData,
 };
 use sql_executor::executor::engine::VersionMap;
 use sql_executor::executor::ir::ExecutionPlan;
@@ -35,7 +35,7 @@ use sql_executor::executor::vtable::VirtualTable;
 use sql_executor::executor::ExecutingQuery;
 use sql_executor::test_helpers::ExecutingQueryExt;
 use sql_ir::ir::node::relational::Relational;
-use sql_ir::ir::node::{Delete, Insert, NodeId, Values};
+use sql_ir::ir::node::{Delete, Insert, NodeId, Update, Values};
 use sql_ir::ir::relation::{Column, ColumnRole, SpaceEngine, Table};
 use sql_ir::ir::types::{DerivedType, UnrestrictedType};
 use sql_ir::ir::value::{try_parse_datetime, Value};
@@ -43,16 +43,21 @@ use sql_protocol::decode::{ProtocolMessage, ProtocolMessageType};
 use sql_protocol::dml::delete::{DecodedDeleteFilteredPacket, DeleteFullPacket};
 use sql_protocol::dml::dml_type::DMLType;
 use sql_protocol::dml::insert::{DecodedInsertMaterializedPacket, DecodedInsertPacket};
+use sql_protocol::dml::update::{
+    write_update_packet, write_update_shared_key_packet, UpdateIterator, UpdateResult,
+    UpdateSharedKeyIterator, UpdateSharedKeyResult,
+};
 use sql_protocol::dml::RawDmlPacket;
 use sql_protocol::dql::DecodedDqlPacket;
 use sql_protocol::msgpack::ByteCounter;
 
-/// A router with the table of `benchmark/batched-inserts` as `t`, and a
-/// table `s` with the same columns. `bucket_id` follows the primary key,
-/// as in a table that `CREATE TABLE` makes.
+/// A router with the table of `benchmark/batched-inserts` as `t`, and
+/// tables `s` and `u` with the same columns. `bucket_id` follows the
+/// primary key in `t` and `s`, as in a table that `CREATE TABLE` makes,
+/// and `c` in `u`, so that an update can change the sharding key.
 fn router() -> RouterRuntimeMock {
     let mut router = RouterRuntimeMock::new();
-    for (id, name) in [(1025, "t"), (1026, "s")] {
+    for (id, name, sharding_key) in [(1025, "t", "a"), (1026, "s", "a"), (1027, "u", "c")] {
         let column = |name, ty, role, is_nullable| {
             Column::new(name, DerivedType::new(ty), role, is_nullable)
         };
@@ -67,7 +72,14 @@ fn router() -> RouterRuntimeMock {
             column("b", UnrestrictedType::Datetime, ColumnRole::User, true),
             column("c", UnrestrictedType::String, ColumnRole::User, true),
         ];
-        let table = Table::new_sharded(id, name, columns, &["a"], &["a"], SpaceEngine::Memtx);
+        let table = Table::new_sharded(
+            id,
+            name,
+            columns,
+            &[sharding_key],
+            &["a"],
+            SpaceEngine::Memtx,
+        );
         router.add_table(table.unwrap());
     }
     router
@@ -325,6 +337,80 @@ fn encode_insert_local(data: &LocalInsertData) -> Vec<u8> {
     buf
 }
 
+/// The core data of the update at the top of `exec_plan`, as
+/// `build_dml_request` makes it.
+fn update_core(exec_plan: &ExecutionPlan) -> (UpdateCoreData, NodeId) {
+    let ir = exec_plan.get_ir_plan();
+    let top = ir.get_top().unwrap();
+    let Relational::Update(Update {
+        relation,
+        strategy,
+        child,
+        ..
+    }) = ir.get_relation_node(top).unwrap()
+    else {
+        panic!("not an update");
+    };
+    let table = ir.relations.get(relation).unwrap();
+    let core = UpdateCoreData {
+        request_id: SmolStr::new(exec_plan.get_request_id()),
+        space_id: table.id,
+        space_version: ir.table_version_map[&table.id],
+        update_type: strategy.into(),
+    };
+    (core, *child)
+}
+
+/// An update of the sharding key: the router reads the rows, see
+/// `materialized_plan`, and sends for each of `count` rows a key to
+/// delete and a new tuple.
+fn update_shared_data(count: usize) -> SharedUpdateData {
+    let exec_plan = materialized_plan("UPDATE u SET c = c || 'y'", vec![], count);
+    let (core, child) = update_core(&exec_plan);
+    let ir = exec_plan.get_ir_plan();
+    let top = ir.get_top().unwrap();
+    let vtable = exec_plan.get_motion_vtable(child).unwrap();
+    let pattern = init_sharded_update_tuple_builder(ir, vtable.get_columns(), top).unwrap();
+    // A vtable without rows has no delete tuples and no length for them.
+    let delete_tuple_len = exec_plan.get_update_delete_tuple_len(top).unwrap_or(0);
+    SharedUpdateData::new(core, delete_tuple_len, vtable, pattern)
+}
+
+/// An update of other columns with a filter: the storage executes the
+/// DQL and updates the rows of its result. The subquery comes as a vtable
+/// of `count` rows, see `materialized_plan`. The DQL is leaked, as in
+/// `delete_filtered_data`.
+fn update_local_data(count: usize) -> LocalUpdateData<'static> {
+    let sql = "UPDATE t SET b = ? WHERE c IN (SELECT c FROM s)";
+    let date = try_parse_datetime("2025-11-27T12:21:32.750190+0300").unwrap();
+    let exec_plan = materialized_plan(sql, vec![Value::Datetime(date)], count);
+    let (core, child) = update_core(&exec_plan);
+    let ir = exec_plan.get_ir_plan();
+    let top = ir.get_top().unwrap();
+    let types = vtable_columns(ir, child).unwrap();
+    let pattern = init_local_update_tuple_builder(ir, &types, top).unwrap();
+    let dql = build_dql_protocol_for_top(Rc::new(exec_plan), top, 1).unwrap();
+    LocalUpdateData::new(core, types, pattern, Box::leak(Box::new(dql)))
+}
+
+/// The same two passes as in `encode_insert`.
+fn encode_update_shared(data: &SharedUpdateData) -> Vec<u8> {
+    let mut counter = ByteCounter::default();
+    write_update_shared_key_packet(&mut counter, data).unwrap();
+    let mut buf = Vec::with_capacity(counter.bytes());
+    write_update_shared_key_packet(&mut buf, data).unwrap();
+    buf
+}
+
+/// The same two passes as in `encode_insert`.
+fn encode_update_local(data: &LocalUpdateData) -> Vec<u8> {
+    let mut counter = ByteCounter::default();
+    write_update_packet(&mut counter, data).unwrap();
+    let mut buf = Vec::with_capacity(counter.bytes());
+    write_update_packet(&mut buf, data).unwrap();
+    buf
+}
+
 /// The same two passes as in `encode_insert`.
 fn encode_dql(source: &DqlProtocol) -> Vec<u8> {
     let request_id = source.request_id();
@@ -388,6 +474,50 @@ fn decode_insert_local(bytes: &[u8]) -> usize {
     }
     total += packet.builder.len();
     total + visit_dql(packet.dql)
+}
+
+/// Read each field of a sharded update message and visit each tuple.
+fn decode_update_shared(bytes: &[u8]) -> usize {
+    let msg = ProtocolMessage::decode_from_bytes(bytes).unwrap();
+    assert_eq!(msg.msg_type, ProtocolMessageType::Dml(DMLType::Update));
+    let iter = UpdateSharedKeyIterator::new(msg.payload).unwrap();
+    let mut total = msg.request_id.len();
+    for field in iter {
+        match field.unwrap() {
+            UpdateSharedKeyResult::TableId(id) => total += id as usize,
+            UpdateSharedKeyResult::TableVersion(version) => total += version as usize,
+            UpdateSharedKeyResult::UpdateType(ty) => total += ty as usize,
+            UpdateSharedKeyResult::DelTuples(tuples) | UpdateSharedKeyResult::Tuples(tuples) => {
+                for tuple in tuples {
+                    total += tuple.unwrap().len();
+                }
+            }
+        }
+    }
+    total
+}
+
+/// Read each field of a local update message and visit each row of its
+/// DQL.
+fn decode_update_local(bytes: &[u8]) -> usize {
+    let msg = ProtocolMessage::decode_from_bytes(bytes).unwrap();
+    assert_eq!(msg.msg_type, ProtocolMessageType::LocalDml(DMLType::Update));
+    let iter = UpdateIterator::new(msg.payload).unwrap();
+    let mut total = msg.request_id.len();
+    for field in iter {
+        match field.unwrap() {
+            UpdateResult::TableId(id) => total += id as usize,
+            UpdateResult::TableVersion(version) => total += version as usize,
+            UpdateResult::Columns(types) => {
+                for ty in types {
+                    total += ty.unwrap() as usize;
+                }
+            }
+            UpdateResult::Builder(builder) => total += builder.len(),
+            UpdateResult::DqlInfo(packet) => total += visit_dql(packet),
+        }
+    }
+    total
 }
 
 /// Read each field of a DQL message and visit each row of each virtual table.
@@ -486,6 +616,20 @@ fn bench(c: &mut Criterion) {
             b.iter(|| black_box(encode_delete(black_box(&data))));
         });
     }
+    for rows in [0, 200, 2000] {
+        let data = update_shared_data(rows);
+        group.throughput(Throughput::Elements(rows.max(1) as u64));
+        group.bench_function(BenchmarkId::new("update_shared", rows), |b| {
+            b.iter(|| black_box(encode_update_shared(black_box(&data))));
+        });
+    }
+    for rows in [0, 200, 2000] {
+        let data = update_local_data(rows);
+        group.throughput(Throughput::Elements(rows.max(1) as u64));
+        group.bench_function(BenchmarkId::new("update_local", rows), |b| {
+            b.iter(|| black_box(encode_update_local(black_box(&data))));
+        });
+    }
     group.finish();
 
     let mut group = c.benchmark_group("decode");
@@ -520,6 +664,20 @@ fn bench(c: &mut Criterion) {
         group.throughput(Throughput::Elements(rows.max(1) as u64));
         group.bench_function(BenchmarkId::new("delete", rows), |b| {
             b.iter(|| black_box(decode_delete(black_box(&bytes))));
+        });
+    }
+    for rows in [0, 200, 2000] {
+        let bytes = encode_update_shared(&update_shared_data(rows));
+        group.throughput(Throughput::Elements(rows.max(1) as u64));
+        group.bench_function(BenchmarkId::new("update_shared", rows), |b| {
+            b.iter(|| black_box(decode_update_shared(black_box(&bytes))));
+        });
+    }
+    for rows in [0, 200, 2000] {
+        let bytes = encode_update_local(&update_local_data(rows));
+        group.throughput(Throughput::Elements(rows.max(1) as u64));
+        group.bench_function(BenchmarkId::new("update_local", rows), |b| {
+            b.iter(|| black_box(decode_update_local(black_box(&bytes))));
         });
     }
     group.finish();
@@ -606,6 +764,30 @@ fn main() {
             let bytes = encode_delete(&delete_filtered_data(rows));
             for _ in 0..count {
                 black_box(decode_delete(black_box(&bytes)));
+            }
+        }
+        "encode/update_shared" => {
+            let data = update_shared_data(rows);
+            for _ in 0..count {
+                black_box(encode_update_shared(black_box(&data)));
+            }
+        }
+        "encode/update_local" => {
+            let data = update_local_data(rows);
+            for _ in 0..count {
+                black_box(encode_update_local(black_box(&data)));
+            }
+        }
+        "decode/update_shared" => {
+            let bytes = encode_update_shared(&update_shared_data(rows));
+            for _ in 0..count {
+                black_box(decode_update_shared(black_box(&bytes)));
+            }
+        }
+        "decode/update_local" => {
+            let bytes = encode_update_local(&update_local_data(rows));
+            for _ in 0..count {
+                black_box(decode_update_local(black_box(&bytes)));
             }
         }
         _ => panic!("unknown case `{id}`"),
