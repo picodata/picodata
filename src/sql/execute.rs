@@ -47,9 +47,7 @@ use sql_protocol::dml::dml_type::DMLType;
 use sql_protocol::dml::insert::{
     ConflictPolicy, DecodedInsertMaterializedPacket, DecodedInsertPacket,
 };
-use sql_protocol::dml::update::{
-    UpdateIterator, UpdateResult, UpdateSharedKeyIterator, UpdateSharedKeyResult,
-};
+use sql_protocol::dml::update::{DecodedUpdateLocalPacket, DecodedUpdateSharedKeyPacket};
 use sql_protocol::dml::RawDmlPacket;
 use sql_protocol::dql::{DecodedDqlCacheMissPacket, DecodedDqlPacket, VTablesMetadata};
 use sql_protocol::dql_encoder::{ColumnType, DQLOptions, MsgpackEncode};
@@ -68,32 +66,6 @@ use tarantool::session::with_su;
 use tarantool::space::{Field, Space, SpaceCreateOptions, SpaceType};
 use tarantool::transaction::transaction;
 use tarantool::tuple::{RawByteBuf, RawBytes};
-
-#[macro_export]
-macro_rules! protocol_get {
-    ( $s:expr, $x:path ) => {{
-        let Some(val) = $s.next() else {
-            return Err(SbroadError::Invalid(
-                Entity::MsgPack,
-                Some(format_smolstr!(
-                    "Expected {}, but iterator is exceed",
-                    stringify!($x)
-                )),
-            ));
-        };
-
-        let val = val?;
-
-        let $x(val) = val else {
-            return Err(SbroadError::Invalid(
-                Entity::MsgPack,
-                Some(format_smolstr!("Expected {}, got {}", stringify!($x), val)),
-            ));
-        };
-
-        val
-    }};
-}
 
 pub trait LendingTupleIterator {
     fn next_tuple(&mut self) -> Option<Result<&RawBytes, SbroadError>>;
@@ -198,7 +170,7 @@ where
             tuple_insert_from_proto(runtime, RawDmlPacket::decode(payload)?, port)?
         }
         ProtocolMessageType::Dml(DMLType::Update) => {
-            shared_update_from_proto(runtime, UpdateSharedKeyIterator::new(payload)?, port)?
+            shared_update_from_proto(runtime, RawDmlPacket::decode(payload)?, port)?
         }
         ProtocolMessageType::Dml(DMLType::Delete) => {
             full_delete_from_proto(runtime, RawDmlPacket::decode(payload)?, port)?
@@ -208,8 +180,8 @@ where
             materialized_insert_from_proto(runtime, msg.request_id, raw, port, timeout)?
         }
         ProtocolMessageType::LocalDml(DMLType::Update) => {
-            let iter = UpdateIterator::new(payload)?;
-            materialized_update_from_proto(runtime, msg.request_id, iter, port, timeout)?
+            let raw = RawDmlPacket::decode(payload)?;
+            materialized_update_from_proto(runtime, msg.request_id, raw, port, timeout)?
         }
         ProtocolMessageType::LocalDml(DMLType::Delete) => {
             let raw = RawDmlPacket::decode(payload)?;
@@ -1548,9 +1520,9 @@ where
     Ok(())
 }
 
-fn shared_update_from_proto<'p, 'ip, R: Vshard + QueryCache>(
+fn shared_update_from_proto<'p, R: Vshard + QueryCache>(
     runtime: &R,
-    mut iter: UpdateSharedKeyIterator<'ip>,
+    raw: RawDmlPacket<'_>,
     port: &mut impl Port<'p>,
 ) -> Result<(), SbroadError>
 where
@@ -1558,20 +1530,12 @@ where
 {
     let mut result = ConsumerResult::default();
 
-    let table_id = protocol_get!(iter, UpdateSharedKeyResult::TableId);
-    let version = protocol_get!(iter, UpdateSharedKeyResult::TableVersion);
-
-    if runtime.get_table_version_by_id(table_id)? != version {
-        return Err(SbroadError::OutdatedStorageSchema());
-    }
-
-    // SAFETY: space_id already exists. Checked by get_table_version_by_id
-    let space = unsafe { Space::from_id_unchecked(table_id) };
-
-    let _ = protocol_get!(iter, UpdateSharedKeyResult::UpdateType);
+    let space = ensure_target_space(runtime, raw.table_id, raw.table_version)?;
+    let DecodedUpdateSharedKeyPacket {
+        del_tuples, tuples, ..
+    } = DecodedUpdateSharedKeyPacket::decode(raw)?;
 
     transaction(|| -> Result<(), SbroadError> {
-        let del_tuples = protocol_get!(iter, UpdateSharedKeyResult::DelTuples);
         for tuple in del_tuples {
             let tuple = RawBytes::new(tuple?);
             space.delete(tuple).map_err(|e| {
@@ -1582,8 +1546,6 @@ where
                 )
             })?;
         }
-
-        let tuples = protocol_get!(iter, UpdateSharedKeyResult::Tuples);
 
         for tuple in tuples {
             let tuple = RawBytes::new(tuple?);
@@ -1631,27 +1593,24 @@ where
     Ok(())
 }
 
-fn materialized_update_from_proto<'p, 'ip, R: Vshard + QueryCache>(
+fn materialized_update_from_proto<'p, R: Vshard + QueryCache>(
     runtime: &R,
     request_id: &str,
-    mut iter: UpdateIterator<'ip>,
+    raw: RawDmlPacket<'_>,
     port: &mut impl Port<'p>,
     timeout: Duration,
 ) -> Result<(), SbroadError>
 where
     R::Cache: StorageCache<LockRef = TempTableLockRef>,
 {
-    let table_id = protocol_get!(iter, UpdateResult::TableId);
-    let version = protocol_get!(iter, UpdateResult::TableVersion);
-    let space = ensure_target_space(runtime, table_id, version)?;
-    let columns = protocol_get!(iter, UpdateResult::Columns);
-    let raw_builder = protocol_get!(iter, UpdateResult::Builder);
-    let builder: TupleBuilderPattern = msgpack::decode(raw_builder).map_err(|e| {
+    let space = ensure_target_space(runtime, raw.table_id, raw.table_version)?;
+    let packet = DecodedUpdateLocalPacket::decode(raw)?;
+    let builder: TupleBuilderPattern = msgpack::decode(packet.builder).map_err(|e| {
         SbroadError::DispatchError(format_smolstr!("failed to decode tuple builder: {e}"))
     })?;
 
-    let dql = protocol_get!(iter, UpdateResult::DqlInfo);
-    let column_types = columns.collect::<Result<Vec<_>, _>>()?;
+    let dql = packet.dql;
+    let column_types = packet.column_types.collect::<Result<Vec<_>, _>>()?;
     let vtable = materialize_with_dql(runtime, &column_types, &builder, |pico_port| {
         dql_execute(runtime, request_id, dql, pico_port, timeout)
     })?;

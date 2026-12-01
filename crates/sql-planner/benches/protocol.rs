@@ -43,10 +43,7 @@ use sql_protocol::decode::{ProtocolMessage, ProtocolMessageType};
 use sql_protocol::dml::delete::{DecodedDeleteFilteredPacket, DeleteFullPacket};
 use sql_protocol::dml::dml_type::DMLType;
 use sql_protocol::dml::insert::{DecodedInsertMaterializedPacket, DecodedInsertPacket};
-use sql_protocol::dml::update::{
-    write_update_packet, write_update_shared_key_packet, UpdateIterator, UpdateResult,
-    UpdateSharedKeyIterator, UpdateSharedKeyResult,
-};
+use sql_protocol::dml::update::{DecodedUpdateLocalPacket, DecodedUpdateSharedKeyPacket};
 use sql_protocol::dml::RawDmlPacket;
 use sql_protocol::dql::DecodedDqlPacket;
 use sql_protocol::msgpack::ByteCounter;
@@ -395,19 +392,23 @@ fn update_local_data(count: usize) -> LocalUpdateData<'static> {
 
 /// The same two passes as in `encode_insert`.
 fn encode_update_shared(data: &SharedUpdateData) -> Vec<u8> {
+    let request_id = data.request_id();
+    let packet = data.packet();
     let mut counter = ByteCounter::default();
-    write_update_shared_key_packet(&mut counter, data).unwrap();
+    packet.encode(&mut counter, request_id).unwrap();
     let mut buf = Vec::with_capacity(counter.bytes());
-    write_update_shared_key_packet(&mut buf, data).unwrap();
+    packet.encode(&mut buf, request_id).unwrap();
     buf
 }
 
 /// The same two passes as in `encode_insert`.
 fn encode_update_local(data: &LocalUpdateData) -> Vec<u8> {
+    let request_id = data.request_id();
+    let packet = data.packet();
     let mut counter = ByteCounter::default();
-    write_update_packet(&mut counter, data).unwrap();
+    packet.encode(&mut counter, request_id).unwrap();
     let mut buf = Vec::with_capacity(counter.bytes());
-    write_update_packet(&mut buf, data).unwrap();
+    packet.encode(&mut buf, request_id).unwrap();
     buf
 }
 
@@ -480,19 +481,17 @@ fn decode_insert_local(bytes: &[u8]) -> usize {
 fn decode_update_shared(bytes: &[u8]) -> usize {
     let msg = ProtocolMessage::decode_from_bytes(bytes).unwrap();
     assert_eq!(msg.msg_type, ProtocolMessageType::Dml(DMLType::Update));
-    let iter = UpdateSharedKeyIterator::new(msg.payload).unwrap();
+    let raw = RawDmlPacket::decode(msg.payload).unwrap();
+    let packet = DecodedUpdateSharedKeyPacket::decode(raw).unwrap();
     let mut total = msg.request_id.len();
-    for field in iter {
-        match field.unwrap() {
-            UpdateSharedKeyResult::TableId(id) => total += id as usize,
-            UpdateSharedKeyResult::TableVersion(version) => total += version as usize,
-            UpdateSharedKeyResult::UpdateType(ty) => total += ty as usize,
-            UpdateSharedKeyResult::DelTuples(tuples) | UpdateSharedKeyResult::Tuples(tuples) => {
-                for tuple in tuples {
-                    total += tuple.unwrap().len();
-                }
-            }
-        }
+    total += packet.table_id as usize;
+    total += packet.table_version as usize;
+    total += packet.update_type as usize;
+    for tuple in packet.del_tuples {
+        total += tuple.unwrap().len();
+    }
+    for tuple in packet.tuples {
+        total += tuple.unwrap().len();
     }
     total
 }
@@ -502,22 +501,16 @@ fn decode_update_shared(bytes: &[u8]) -> usize {
 fn decode_update_local(bytes: &[u8]) -> usize {
     let msg = ProtocolMessage::decode_from_bytes(bytes).unwrap();
     assert_eq!(msg.msg_type, ProtocolMessageType::LocalDml(DMLType::Update));
-    let iter = UpdateIterator::new(msg.payload).unwrap();
+    let raw = RawDmlPacket::decode(msg.payload).unwrap();
+    let packet = DecodedUpdateLocalPacket::decode(raw).unwrap();
     let mut total = msg.request_id.len();
-    for field in iter {
-        match field.unwrap() {
-            UpdateResult::TableId(id) => total += id as usize,
-            UpdateResult::TableVersion(version) => total += version as usize,
-            UpdateResult::Columns(types) => {
-                for ty in types {
-                    total += ty.unwrap() as usize;
-                }
-            }
-            UpdateResult::Builder(builder) => total += builder.len(),
-            UpdateResult::DqlInfo(packet) => total += visit_dql(packet),
-        }
+    total += packet.table_id as usize;
+    total += packet.table_version as usize;
+    for ty in packet.column_types {
+        total += ty.unwrap() as usize;
     }
-    total
+    total += packet.builder.len();
+    total + visit_dql(packet.dql)
 }
 
 /// Read each field of a DQL message and visit each row of each virtual table.

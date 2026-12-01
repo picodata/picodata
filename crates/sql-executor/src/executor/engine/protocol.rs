@@ -15,10 +15,7 @@ use rmp::encode::write_array_len;
 use smol_str::{format_smolstr, SmolStr};
 use sql_protocol::dml::delete::DeleteFilteredPacket;
 use sql_protocol::dml::insert::{ConflictPolicy, InsertMaterializedPacket, InsertPacket};
-use sql_protocol::dml::update::UpdateType;
-use sql_protocol::dml::update::{
-    CoreUpdateDataSource, UpdateDataSource, UpdateSharedKeyDataSource,
-};
+use sql_protocol::dml::update::{UpdateLocalPacket, UpdateSharedKeyPacket, UpdateType};
 use sql_protocol::dql_encoder::{
     ColumnType, DQLOptions, DqlCacheMissPacket, DqlPacket, MsgpackEncode,
 };
@@ -498,30 +495,22 @@ impl SharedUpdateData {
             pattern,
         }
     }
-}
 
-impl CoreUpdateDataSource for SharedUpdateData {
-    fn get_request_id(&self) -> &str {
+    pub fn request_id(&self) -> &str {
         &self.core.request_id
     }
-    fn get_target_table_id(&self) -> u32 {
-        self.core.space_id
-    }
-    fn get_target_table_version(&self) -> u64 {
-        self.core.space_version
-    }
-    fn get_update_type(&self) -> UpdateType {
-        self.core.update_type
-    }
-}
 
-impl UpdateSharedKeyDataSource for SharedUpdateData {
-    fn get_del_tuples(&self) -> impl ExactSizeIterator<Item = impl MsgpackEncode> {
-        self.del_index
-            .iter()
-            .map(|i| PureTupleEncoder(self.vtable.get_tuples().get(*i).expect("should be present")))
-    }
-    fn get_tuples(&self) -> impl ExactSizeIterator<Item = impl MsgpackEncode> {
+    /// The protocol message for this update. It borrows the data, so the
+    /// message can be encoded more than one time.
+    pub fn packet(
+        &self,
+    ) -> UpdateSharedKeyPacket<
+        impl ExactSizeIterator<Item = impl MsgpackEncode + '_> + Clone + '_,
+        impl ExactSizeIterator<Item = impl MsgpackEncode + '_> + Clone + '_,
+    > {
+        let del_tuples = self.del_index.iter().map(|i| {
+            PureTupleEncoder(self.vtable.get_tuples().get(*i).expect("should be present"))
+        });
         let iter = self
             .vtable
             .get_bucket_index()
@@ -544,7 +533,15 @@ impl UpdateSharedKeyDataSource for SharedUpdateData {
 
         // we know that the size of tuples is equal to self.vtable.get_tuples().len() - self.del_index.len()
         // so we use adapter to satisfy the ExactSizeIterator trait
-        VTableTupleIterator::new(iter, self.vtable.get_tuples().len() - self.del_index.len())
+        let tuples =
+            VTableTupleIterator::new(iter, self.vtable.get_tuples().len() - self.del_index.len());
+        UpdateSharedKeyPacket {
+            table_id: self.core.space_id,
+            table_version: self.core.space_version,
+            update_type: self.core.update_type,
+            del_tuples,
+            tuples,
+        }
     }
 }
 
@@ -562,6 +559,7 @@ impl MsgpackEncode for PureTupleEncoder<'_> {
 }
 
 /// Helper for encoding tuples into msgpack for update operation
+#[derive(Clone)]
 struct UpdateTupleEncoder<'a> {
     tuple: &'a VTableTuple,
     pattern: &'a TupleBuilderPattern,
@@ -609,6 +607,9 @@ impl<'a> LocalUpdateData<'a> {
         pattern: TupleBuilderPattern,
         dql_data: &'a DqlProtocol,
     ) -> Self {
+        // The local update message has no update type, so a shared update
+        // sent with it would lose the delete of the old tuples.
+        debug_assert_eq!(core.update_type, UpdateType::Local);
         Self {
             core,
             types,
@@ -616,34 +617,29 @@ impl<'a> LocalUpdateData<'a> {
             dql_data,
         }
     }
-}
 
-impl CoreUpdateDataSource for LocalUpdateData<'_> {
-    fn get_request_id(&self) -> &str {
+    pub fn request_id(&self) -> &str {
         &self.core.request_id
     }
-    fn get_target_table_id(&self) -> u32 {
-        self.core.space_id
-    }
-    fn get_target_table_version(&self) -> u64 {
-        self.core.space_version
-    }
-    fn get_update_type(&self) -> UpdateType {
-        self.core.update_type
+
+    /// The protocol message for this update. It borrows the data, so the
+    /// message can be encoded more than one time.
+    pub fn packet(&self) -> UpdateLocalProtocolPacket<'_> {
+        UpdateLocalPacket {
+            table_id: self.core.space_id,
+            table_version: self.core.space_version,
+            column_types: ColumnTypes(self.types.iter()),
+            builder: ArrayMsgpackEncoder::new(self.pattern.as_slice()),
+            dql: self.dql_data.packet(),
+        }
     }
 }
 
-impl UpdateDataSource for LocalUpdateData<'_> {
-    fn get_column_types(&self) -> impl ExactSizeIterator<Item = ColumnType> {
-        self.types.iter().map(|x| x.r#type.into())
-    }
-    fn get_builder(&self) -> impl MsgpackEncode {
-        ArrayMsgpackEncoder::new(self.pattern.as_slice())
-    }
-    fn get_dql_packet(&self) -> impl MsgpackEncode {
-        self.dql_data.packet()
-    }
-}
+pub type UpdateLocalProtocolPacket<'a> = UpdateLocalPacket<
+    ColumnTypes<'a>,
+    ArrayMsgpackEncoder<'a, TupleBuilderCommand>,
+    DqlProtocolPacket<'a>,
+>;
 
 /// Schema versions included in a DQL cache-miss response.
 #[derive(Default)]

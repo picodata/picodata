@@ -38,7 +38,7 @@ pub enum ProtocolMessageType {
 /// A decoded protocol message.
 /// Consists of common data that identifies the request and message type.
 /// `payload` is the rest of the message; the caller decodes it with the
-/// iterator of `msg_type`.
+/// packet of `msg_type`, such as [`crate::dql::DecodedDqlPacket`].
 pub struct ProtocolMessage<'bytes> {
     pub request_id: &'bytes str,
     pub msg_type: ProtocolMessageType,

@@ -52,7 +52,6 @@ use sql::utils::ByteCounter;
 use sql_protocol::block::write_block_packet;
 use sql_protocol::decode::{execute_read_response, SqlExecute, TupleIter};
 use sql_protocol::dml::delete::DeleteFullPacket;
-use sql_protocol::dml::update::{write_update_packet, write_update_shared_key_packet};
 use sql_protocol::dql_encoder::{DQLOptions, MsgpackEncode};
 use sql_protocol::encode::write_metadata;
 use std::borrow::Cow;
@@ -357,13 +356,17 @@ impl DmlRequest {
                 pattern,
             } => {
                 let data = SharedUpdateData::new(core, delete_tuple_len, vtable, pattern);
+                let request_id = data.request_id();
+                let packet = data.packet();
                 let tuple = encode_tuple_with_reservation(
                     |bc| {
-                        write_update_shared_key_packet(bc, &data)
+                        packet
+                            .encode(bc, request_id)
                             .map_err(|e| SbroadError::DispatchError(e.to_smolstr()))
                     },
                     |tb| {
-                        write_update_shared_key_packet(tb, &data)
+                        packet
+                            .encode(tb, request_id)
                             .map_err(|e| SbroadError::DispatchError(e.to_smolstr()))
                     },
                 )?;
@@ -376,13 +379,17 @@ impl DmlRequest {
                 plan,
             } => {
                 let data = LocalUpdateData::new(core, types, pattern, &plan);
+                let request_id = data.request_id();
+                let packet = data.packet();
                 let tuple = encode_tuple_with_reservation(
                     |bc| {
-                        write_update_packet(bc, &data)
+                        packet
+                            .encode(bc, request_id)
                             .map_err(|e| SbroadError::DispatchError(e.to_smolstr()))
                     },
                     |tb| {
-                        write_update_packet(tb, &data)
+                        packet
+                            .encode(tb, request_id)
                             .map_err(|e| SbroadError::DispatchError(e.to_smolstr()))
                     },
                 )?;
