@@ -166,16 +166,17 @@ impl QueryMetaStorage {
     }
 }
 
+/// `byte_len` and `write` must write the same bytes.
 fn encode_tuple_with_reservation(
-    byte_len: impl FnOnce(&mut ByteCounter) -> SqlResult<()>,
-    write: impl FnOnce(&mut TupleBuilder) -> SqlResult<()>,
+    byte_len: impl FnOnce(&mut ByteCounter) -> IoResult<()>,
+    write: impl FnOnce(&mut TupleBuilder) -> IoResult<()>,
 ) -> SqlResult<Tuple> {
     let mut bc = ByteCounter::default();
-    byte_len(&mut bc)?;
+    byte_len(&mut bc).map_err(|e| SbroadError::DispatchError(e.to_smolstr()))?;
 
     let mut tb = TupleBuilder::rust_allocated();
     tb.reserve(bc.bytes());
-    write(&mut tb)?;
+    write(&mut tb).map_err(|e| SbroadError::DispatchError(e.to_smolstr()))?;
 
     tb.into_tuple()
         .map_err(|e| SbroadError::DispatchError(format_smolstr!("{e}")))
@@ -191,16 +192,8 @@ fn encode_dql_tuple(dql: &DqlProtocol) -> SqlResult<Tuple> {
     let request_id = dql.request_id();
     let packet = dql.packet();
     encode_tuple_with_reservation(
-        |bc| {
-            packet
-                .encode(bc, request_id)
-                .map_err(|e| SbroadError::DispatchError(e.to_smolstr()))
-        },
-        |tb| {
-            packet
-                .encode(tb, request_id)
-                .map_err(|e| SbroadError::DispatchError(e.to_smolstr()))
-        },
+        |bc| packet.encode(bc, request_id),
+        |tb| packet.encode(tb, request_id),
     )
 }
 
@@ -262,16 +255,8 @@ impl DmlRequest {
                 let request_id = data.request_id();
                 let packet = data.packet();
                 let tuple = encode_tuple_with_reservation(
-                    |bc| {
-                        packet
-                            .encode(bc, request_id)
-                            .map_err(|e| SbroadError::DispatchError(e.to_smolstr()))
-                    },
-                    |tb| {
-                        packet
-                            .encode(tb, request_id)
-                            .map_err(|e| SbroadError::DispatchError(e.to_smolstr()))
-                    },
+                    |bc| packet.encode(bc, request_id),
+                    |tb| packet.encode(tb, request_id),
                 )?;
                 Ok((tuple, Some(plan)))
             }
@@ -287,16 +272,8 @@ impl DmlRequest {
                     options,
                 };
                 let tuple = encode_tuple_with_reservation(
-                    |bc| {
-                        packet
-                            .encode(bc, &core.request_id)
-                            .map_err(|e| SbroadError::DispatchError(e.to_smolstr()))
-                    },
-                    |tb| {
-                        packet
-                            .encode(tb, &core.request_id)
-                            .map_err(|e| SbroadError::DispatchError(e.to_smolstr()))
-                    },
+                    |bc| packet.encode(bc, &core.request_id),
+                    |tb| packet.encode(tb, &core.request_id),
                 )?;
                 Ok((tuple, None))
             }
@@ -309,16 +286,8 @@ impl DmlRequest {
                 let request_id = data.request_id();
                 let packet = data.packet();
                 let tuple = encode_tuple_with_reservation(
-                    |bc| {
-                        packet
-                            .encode(bc, request_id)
-                            .map_err(|e| SbroadError::DispatchError(e.to_smolstr()))
-                    },
-                    |tb| {
-                        packet
-                            .encode(tb, request_id)
-                            .map_err(|e| SbroadError::DispatchError(e.to_smolstr()))
-                    },
+                    |bc| packet.encode(bc, request_id),
+                    |tb| packet.encode(tb, request_id),
                 )?;
                 Ok((tuple, None))
             }
@@ -332,16 +301,8 @@ impl DmlRequest {
                 let request_id = data.request_id();
                 let packet = data.packet();
                 let tuple = encode_tuple_with_reservation(
-                    |bc| {
-                        packet
-                            .encode(bc, request_id)
-                            .map_err(|e| SbroadError::DispatchError(e.to_smolstr()))
-                    },
-                    |tb| {
-                        packet
-                            .encode(tb, request_id)
-                            .map_err(|e| SbroadError::DispatchError(e.to_smolstr()))
-                    },
+                    |bc| packet.encode(bc, request_id),
+                    |tb| packet.encode(tb, request_id),
                 )?;
                 Ok((tuple, Some(plan)))
             }
@@ -355,16 +316,8 @@ impl DmlRequest {
                 let request_id = data.request_id();
                 let packet = data.packet();
                 let tuple = encode_tuple_with_reservation(
-                    |bc| {
-                        packet
-                            .encode(bc, request_id)
-                            .map_err(|e| SbroadError::DispatchError(e.to_smolstr()))
-                    },
-                    |tb| {
-                        packet
-                            .encode(tb, request_id)
-                            .map_err(|e| SbroadError::DispatchError(e.to_smolstr()))
-                    },
+                    |bc| packet.encode(bc, request_id),
+                    |tb| packet.encode(tb, request_id),
                 )?;
                 Ok((tuple, None))
             }
@@ -378,16 +331,8 @@ impl DmlRequest {
                 let request_id = data.request_id();
                 let packet = data.packet();
                 let tuple = encode_tuple_with_reservation(
-                    |bc| {
-                        packet
-                            .encode(bc, request_id)
-                            .map_err(|e| SbroadError::DispatchError(e.to_smolstr()))
-                    },
-                    |tb| {
-                        packet
-                            .encode(tb, request_id)
-                            .map_err(|e| SbroadError::DispatchError(e.to_smolstr()))
-                    },
+                    |bc| packet.encode(bc, request_id),
+                    |tb| packet.encode(tb, request_id),
                 )?;
                 Ok((tuple, Some(plan)))
             }
@@ -1069,18 +1014,7 @@ pub(crate) fn build_cache_miss_dql_packet(request_id: &str, plan_id: u64) -> Sql
         .map_err(|e| SbroadError::DispatchError(e.to_smolstr()))?;
 
     let packet = data_source.packet();
-    encode_tuple_with_reservation(
-        |bc| {
-            packet
-                .encode_into(bc)
-                .map_err(|e| SbroadError::DispatchError(e.to_smolstr()))
-        },
-        |tb| {
-            packet
-                .encode_into(tb)
-                .map_err(|e| SbroadError::DispatchError(e.to_smolstr()))
-        },
-    )
+    encode_tuple_with_reservation(|bc| packet.encode_into(bc), |tb| packet.encode_into(tb))
 }
 
 fn custom_plan_dispatch_dql<'p>(
