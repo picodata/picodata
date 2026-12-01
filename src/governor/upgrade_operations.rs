@@ -115,6 +115,16 @@ pub const CATALOG_UPGRADE_LIST: &'static [(
             ("proc_name", "proc_raft_transfer_leader"),
         ]
     ),
+    // Release-branch cherry-picks must add full catalog version blocks:
+    // the released binaries have already run the older blocks, so editing
+    // them would not take effect on the clusters which already passed them.
+    (
+        "26.2.2",
+        &[
+            // Which raft state must survive a host crash.
+            ("sql", "ALTER SYSTEM RESET raft_wal_mode"),
+        ]
+    ),
 ];
 
 tarantool::define_str_enum! {
