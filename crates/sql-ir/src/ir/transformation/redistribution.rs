@@ -909,7 +909,21 @@ impl Plan {
                             cache,
                             state,
                         )?;
-                        Ok(left.disjunct(&right).conjunct(&filter))
+                        // Like the executor: a joined row needs both inputs, so
+                        // the join reads only the buckets both of them read.
+                        // `conjunct` with `filter` below empties an empty set.
+                        let input = match (left, right) {
+                            (filtered @ BucketProof::Filtered { .. }, BucketProof::All)
+                            | (BucketProof::All, filtered @ BucketProof::Filtered { .. }) => {
+                                filtered
+                            }
+                            (
+                                left @ BucketProof::Filtered { .. },
+                                right @ BucketProof::Filtered { .. },
+                            ) => left.conjunct(&right),
+                            (left, right) => left.disjunct(&right),
+                        };
+                        Ok(input.conjunct(&filter))
                     }
                 }
             }

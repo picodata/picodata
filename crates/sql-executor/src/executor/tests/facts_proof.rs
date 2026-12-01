@@ -391,11 +391,12 @@ fn facts_proof_keeps_its_promise_on_every_stage() {
 }
 
 /// A lost witness is found where the tree walk alone does not narrow the
-/// route: `x.a = y.b` keeps the pin of `x.a` out of the walk's reach.
+/// route: `x.a = x.b` keeps the pin of `x.a` out of the walk's reach.
+/// Enrichment writes the pin into the filter, where the walk sees it.
+#[cfg(not(feature = "enrich_restrictions"))]
 #[test]
 fn lost_witness_fails_instead_of_running_wider() {
-    let sql = "SELECT x.a FROM (SELECT a FROM t5 WHERE a = 1) x \
-               JOIN t5 y ON x.a = y.b JOIN t5 z ON y.a = z.a";
+    let sql = "SELECT x.a FROM t5 x JOIN t5 y ON x.a = y.a WHERE x.a = x.b AND x.b = 1";
     let coordinator = RouterRuntimeMock::new();
     let mut plan = {
         let metadata = coordinator.metadata().lock();

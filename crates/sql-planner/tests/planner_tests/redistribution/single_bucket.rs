@@ -1680,3 +1680,45 @@ fn proof_of_a_dropped_output_subquery_is_not_kept() {
         SELECT a + (SELECT sum(a) FROM p1) FROM t GROUP BY a + (SELECT sum(a) FROM q1)";
     explain(query);
 }
+
+/// An inner join reads only the buckets both inputs read: one input on one
+/// bucket keeps the join there, though the other scans the whole table. The
+/// pin of `q` stays behind its `LIMIT`, so no fact carries it to `r`.
+#[test]
+fn inner_join_with_one_input_on_one_bucket_needs_no_motion() {
+    insta::assert_snapshot!(explain(
+        "SELECT count(*) FROM (SELECT a FROM t5 WHERE a = 1 LIMIT 1) AS q JOIN t5 AS r ON q.a = r.a"
+    ), @r"
+    projection (count(*)::int -> col_1)
+      join on (q.a::int = r.a::int)
+        scan q
+          limit 1
+            projection (t5.a::int -> a)
+              selection (t5.a::int = 1::int)
+                scan t5
+        scan t5 -> r
+    ");
+}
+
+/// Two inputs on one bucket each, on different keys: the join reads at most
+/// the one bucket they share.
+#[test]
+fn inner_join_of_two_inputs_on_one_bucket_each_needs_no_motion() {
+    insta::assert_snapshot!(explain(
+        "SELECT count(*) FROM (SELECT a FROM t5 WHERE a = 1 LIMIT 1) AS q \
+         JOIN (SELECT a FROM t5 WHERE a = 2 LIMIT 1) AS r ON q.a = r.a"
+    ), @r"
+    projection (count(*)::int -> col_1)
+      join on (q.a::int = r.a::int)
+        scan q
+          limit 1
+            projection (t5.a::int -> a)
+              selection (t5.a::int = 1::int)
+                scan t5
+        scan r
+          limit 1
+            projection (t5.a::int -> a)
+              selection (t5.a::int = 2::int)
+                scan t5
+    ");
+}

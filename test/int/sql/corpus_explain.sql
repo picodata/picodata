@@ -1931,67 +1931,66 @@ subquery $0:
                       scan l
               scan x -> t1
 subquery $1:
-  motion [policy: full, program: ReshardIfNeeded]
-    projection (
-      t6.cv::int -> cv,
-      t6.ag::int -> b,
-      t3.ay::text -> ay,
-      t3.bg::text -> bg,
-      t6.cu::int -> cu,
-      t6.cw::int -> cw,
-      coalesce(t6.co::int::int, t6.cm::int::int, 0::int)::int -> ac,
-      case 
-        when not t6.co::int is null or not t6.cm::int is null then t6.cn::text
-        else '0000'::text
-      end -> ae,
-      to_char(t6.cl::datetime::datetime, '%Y-%m-%d'::text)::text -> ab,
-      case 
-        when not t6.co::int is null then 0::int
-        when not t6.cm::int is null then 1::int
-        else 2::int
-      end -> c9,
-      t5.d::decimal -> d
-    )
-      selection (
-        (
-          t8.z::int = 7::int
-          and t3.aw::int = 0::int
-          and t3.cq::int = 22::int
-        )
+  projection (
+    t6.cv::int -> cv,
+    t6.ag::int -> b,
+    t3.ay::text -> ay,
+    t3.bg::text -> bg,
+    t6.cu::int -> cu,
+    t6.cw::int -> cw,
+    coalesce(t6.co::int::int, t6.cm::int::int, 0::int)::int -> ac,
+    case 
+      when not t6.co::int is null or not t6.cm::int is null then t6.cn::text
+      else '0000'::text
+    end -> ae,
+    to_char(t6.cl::datetime::datetime, '%Y-%m-%d'::text)::text -> ab,
+    case 
+      when not t6.co::int is null then 0::int
+      when not t6.cm::int is null then 1::int
+      else 2::int
+    end -> c9,
+    t5.d::decimal -> d
+  )
+    selection (
+      (
+        t8.z::int = 7::int
+        and t3.aw::int = 0::int
+        and t3.cq::int = 22::int
       )
-        left join on (t8.cw::int = t6.cw::int)
-          left join on (
-            ROW(t6.ag::int, t6.cv::int) = ROW(t7.b::int, t7.cv::int)
+    )
+      left join on (t8.cw::int = t6.cw::int)
+        left join on (
+          ROW(t6.ag::int, t6.cv::int) = ROW(t7.b::int, t7.cv::int)
+        )
+          join on (
+            (
+              ROW(t5.bs::int, t5.cv::int) = ROW(t6.ag::int, t6.cv::int)
+              and coalesce(t6.bb::int::int, 0::int)::int <> 1::int
+            )
           )
             join on (
               (
-                ROW(t5.bs::int, t5.cv::int) = ROW(t6.ag::int, t6.cv::int)
-                and coalesce(t6.bb::int::int, 0::int)::int <> 1::int
+                ROW(t4.ag::int, t4.cv::int) = ROW(t5.x::int, t5.cv::int)
+                and t5.db::int is null
+                and t5.da::int is null
               )
             )
               join on (
                 (
-                  ROW(t4.ag::int, t4.cv::int) = ROW(t5.x::int, t5.cv::int)
-                  and t5.db::int is null
-                  and t5.da::int is null
+                  ROW(t2.ag::int, t3.cv::int) = ROW(t4.b::int, t4.cv::int)
+                  and t4.ai::decimal < 0::int
                 )
               )
                 join on (
-                  (
-                    ROW(t2.ag::int, t3.cv::int) = ROW(t4.b::int, t4.cv::int)
-                    and t4.ai::decimal < 0::int
-                  )
+                  ROW(t2.au::int, t2.cv::int) = ROW(t3.ag::int, t3.cv::int)
                 )
-                  join on (
-                    ROW(t2.au::int, t2.cv::int) = ROW(t3.ag::int, t3.cv::int)
-                  )
-                    scan cte t2($0)
-                    scan y -> t3 (indexed by ix_i)
-                  scan v -> t4 (indexed by ix_f)
-                scan w -> t5 (indexed by ix_g)
-              scan l -> t6 (indexed by ix_d)
-            scan x -> t7
-          scan f -> t8
+                  scan cte t2($0)
+                  scan y -> t3 (indexed by ix_i)
+                scan v -> t4 (indexed by ix_f)
+              scan w -> t5 (indexed by ix_g)
+            scan l -> t6 (indexed by ix_d)
+          scan x -> t7
+        scan f -> t8
 subquery $2:
   projection (
     t9.cv::int -> cv,
@@ -2043,190 +2042,63 @@ subquery $2:
           scan n -> t10 (indexed by ix_e)
         scan h -> t11
 subquery $3:
-  motion [policy: full, program: ReshardIfNeeded]
-    union all
-      motion [policy: local, program: SerializeAsEmptyTable(true)]
-        projection (
-          cte1.cv::int -> cv,
-          cte1.b::int -> b,
-          cte1.ay::text -> ay,
-          cte1.bg::text -> bg,
-          cte1.cu::int -> cu,
-          cte1.cw::int -> cw,
-          cte1.ac::int -> ac,
-          cte1.ae::text -> ae,
-          cte1.ab::text -> ab,
-          cte1.c9::int -> c9,
-          cte1.d::decimal -> d
-        )
-          scan cte cte1($1)
-      projection (
-        cte2.cv::int -> cv,
-        cte2.b::int -> b,
-        cte2.ay::text -> ay,
-        cte2.bg::text -> bg,
-        cte2.cu::int -> cu,
-        cte2.cw::int -> cw,
-        cte2.ac::int -> ac,
-        cte2.ae::text -> ae,
-        cte2.ab::text -> ab,
-        cte2.c9::int -> c9,
-        cte2.d::decimal -> d
-      )
-        scan cte cte2($2)
+  union all
+    projection (
+      cte1.cv::int -> cv,
+      cte1.b::int -> b,
+      cte1.ay::text -> ay,
+      cte1.bg::text -> bg,
+      cte1.cu::int -> cu,
+      cte1.cw::int -> cw,
+      cte1.ac::int -> ac,
+      cte1.ae::text -> ae,
+      cte1.ab::text -> ab,
+      cte1.c9::int -> c9,
+      cte1.d::decimal -> d
+    )
+      scan cte cte1($1)
+    projection (
+      cte2.cv::int -> cv,
+      cte2.b::int -> b,
+      cte2.ay::text -> ay,
+      cte2.bg::text -> bg,
+      cte2.cu::int -> cu,
+      cte2.cw::int -> cw,
+      cte2.ac::int -> ac,
+      cte2.ae::text -> ae,
+      cte2.ab::text -> ab,
+      cte2.c9::int -> c9,
+      cte2.d::decimal -> d
+    )
+      scan cte cte2($2)
 subquery $4:
   projection (
-    unnamed_join.cv::int -> cv,
-    unnamed_join.b::int -> b,
-    unnamed_join.ay::text -> ay,
-    unnamed_join.bg::text -> bg,
-    unnamed_join.cu::int -> cu,
-    unnamed_join.cw::int -> cw,
-    unnamed_join.ac::int -> ac,
-    unnamed_join.ae::text -> ae,
-    unnamed_join.ab::text -> ab,
-    unnamed_join.c9::int -> c9,
-    unnamed_join.d::decimal -> d,
-    unnamed_join.cx::text -> cx,
-    row_number() over (order by (unnamed_join.b::int desc) ) -> c11
+    cte3.cv::int -> cv,
+    cte3.b::int -> b,
+    cte3.ay::text -> ay,
+    cte3.bg::text -> bg,
+    cte3.cu::int -> cu,
+    cte3.cw::int -> cw,
+    cte3.ac::int -> ac,
+    cte3.ae::text -> ae,
+    cte3.ab::text -> ab,
+    cte3.c9::int -> c9,
+    cte3.d::decimal -> d,
+    t12.cx::text -> cx,
+    row_number() over (order by (cte3.b::int desc) ) -> c11
   )
-    motion [policy: full, program: AddMissingRowsForLeftJoin]
-      projection (
-        cte3.cv::int -> cv,
-        cte3.b::int -> b,
-        cte3.ay::text -> ay,
-        cte3.bg::text -> bg,
-        cte3.cu::int -> cu,
-        cte3.cw::int -> cw,
-        cte3.ac::int -> ac,
-        cte3.ae::text -> ae,
-        cte3.ab::text -> ab,
-        cte3.c9::int -> c9,
-        cte3.d::decimal -> d,
-        t12.cv::int -> cv,
-        t12.ay::text -> ay,
-        t12.bucket_id::int -> bucket_id,
-        t12.cx::text -> cx
-      )
-        join on (
-          ROW(cte3.cv::int, cte3.ay::text) = ROW(t12.cv::int, t12.ay::text)
-        )
-          scan cte cte3($3)
-          scan ad -> t12
+    left join on (
+      ROW(cte3.cv::int, cte3.ay::text) = ROW(t12.cv::int, t12.ay::text)
+    )
+      scan cte cte3($3)
+      scan ad -> t12
 ''
 ──────────────────────────────────────────────────────────────────────
  # Raw plan                                                           
 ──────────────────────────────────────────────────────────────────────
 ''
-╭──────────────────────────╮
-│ 1. Query (WHOLE STORAGE) │
-╰──────────────────────────╯
-''
-SELECT
-  "t6"."cv",
-  "t6"."ag" as "b",
-  "t3"."ay",
-  "t3"."bg",
-  "t6"."cu",
-  "t6"."cw",
-  coalesce ("t6"."co"::int, "t6"."cm"::int, 0::int) as "ac",
-  CASE
-    WHEN not "t6"."co" is null
-    or not "t6"."cm" is null THEN "t6"."cn"
-    ELSE '0000'::text
-  END as "ae",
-  to_char ("t6"."cl"::datetime, '%Y-%m-%d'::text) as "ab",
-  CASE
-    WHEN not "t6"."co" is null THEN 0::int
-    WHEN not "t6"."cm" is null THEN 1::int
-    ELSE 2::int
-  END as "c9",
-  "t5"."d"
-FROM
-  (
-    SELECT
-      "ag",
-      "au",
-      "cv"
-    FROM
-      (
-        SELECT
-          "t0"."ag",
-          "t0"."au",
-          "t0"."cv"
-        FROM
-          (
-            SELECT
-              "l"."ag",
-              "l"."au",
-              "l"."cv"
-            FROM
-              "l"
-            WHERE
-              "l"."cv" = 3023424::int
-              and "l"."cs" >= '2023-04-28 0:00:00.0 +00:00:00'::datetime
-              and "l"."cs" < '2023-04-29 0:00:00.0 +00:00:00'::datetime
-              and coalesce ("l"."bb"::int, 0::int) <> 1::int
-            UNION ALL
-            SELECT
-              "l"."ag",
-              "l"."au",
-              "l"."cv"
-            FROM
-              "l"
-            WHERE
-              "l"."cv" = 3023424::int
-              and "l"."cs" is null
-              and "l"."a" >= '2023-04-28 0:00:00.0 +00:00:00'::datetime
-              and "l"."a" < '2023-04-29 0:00:00.0 +00:00:00'::datetime
-              and coalesce ("l"."bb"::int, 0::int) <> 1::int
-          ) as "t0"
-          LEFT JOIN "x" as "t1" ON "t1"."b" = "t0"."ag"
-          and "t1"."cv" = "t0"."cv"
-        WHERE
-          "t1"."b" is null
-      )
-    ORDER BY
-      "ag"
-  ) as "t2"
-  INNER JOIN "y" as "t3" INDEXED BY "ix_i" ON "t3"."ag" = "t2"."au"
-  and "t3"."cv" = "t2"."cv"
-  INNER JOIN "v" as "t4" INDEXED BY "ix_f" ON "t4"."b" = "t2"."ag"
-  and "t4"."cv" = "t3"."cv"
-  and "t4"."ai" < 0::int
-  INNER JOIN "w" as "t5" INDEXED BY "ix_g" ON "t5"."x" = "t4"."ag"
-  and "t5"."cv" = "t4"."cv"
-  and "t5"."db" is null
-  and "t5"."da" is null
-  INNER JOIN "l" as "t6" INDEXED BY "ix_d" ON "t6"."ag" = "t5"."bs"
-  and "t6"."cv" = "t5"."cv"
-  and coalesce ("t6"."bb"::int, 0::int) <> 1::int
-  LEFT JOIN "x" as "t7" ON "t7"."b" = "t6"."ag"
-  and "t7"."cv" = "t6"."cv"
-  LEFT JOIN "f" as "t8" ON "t8"."cw" = "t6"."cw"
-WHERE
-  "t8"."z" = 7::int
-  and "t3"."aw" = 0::int
-  and "t3"."cq" = 22::int
-''
-plan:
-    [2] SEARCH TABLE l USING COVERING INDEX ix_z (cv=? AND cs>? AND cs<?) (~1 row)
-    [3] SEARCH TABLE l USING COVERING INDEX ix_aa (cv=? AND a>? AND a<?) (~1 row)
-    [1] COMPOUND SUBQUERIES 2 AND 3 (UNION ALL)
-    [0] SCAN SUBQUERY 1 AS t0 (~1 row)
-        [0] SEARCH TABLE x AS t1 USING COVERING INDEX ix_h (cv=? AND b=?) (~1 row)
-            [0] SEARCH TABLE v AS t4 USING COVERING INDEX ix_f (b=? AND cv=?) (~8 rows)
-                [0] SEARCH TABLE y AS t3 USING COVERING INDEX ix_i (cv=? AND ag=?) (~6 rows)
-                    [0] SEARCH TABLE w AS t5 USING COVERING INDEX ix_g (x=? AND cv=?) (~7 rows)
-                        [0] SEARCH TABLE l AS t6 USING COVERING INDEX ix_d (cv=? AND ag=?) (~8 rows)
-                            [0] SEARCH TABLE x AS t7 USING COVERING INDEX ix_h (cv=? AND b=?) (~1 row)
-                                [0] SEARCH TABLE f AS t8 USING PRIMARY KEY (cw=?) (~1 row)
-    [0] USE TEMP B-TREE FOR ORDER BY
-''
-buckets <= [1-3000]
-''
 ╭────────────────────────────────────────╮
-│ 2. Query (CONST-FILTERED STORAGE, 1/1) │
+│ 1. Query (CONST-FILTERED STORAGE, 1/1) │
 ╰────────────────────────────────────────╯
 ''
 SELECT
@@ -2234,147 +2106,160 @@ SELECT
 FROM
   (
     SELECT
-      "COL_0",
-      "COL_1",
-      "COL_2",
-      "COL_3",
-      "COL_4",
-      "COL_5",
-      "COL_6",
-      "COL_7",
-      "COL_8",
-      "COL_9",
-      "COL_10"
-    FROM
-      "_tmp_9561785986584625837_1136"
-  ) as "cte1"
-UNION ALL
-SELECT
-  *
-FROM
-  (
-    SELECT
-      "t9"."cv",
-      "t9"."ag" as "b",
-      "t9"."ay",
-      coalesce ("t3"."bg"::text, "t9"."bg"::text) as "bg",
-      coalesce ("t3"."cu"::int, "t9"."cu"::int) as "cu",
-      "t9"."cw",
-      coalesce ("t9"."co"::int, "t9"."cm"::int, 0::int) as "ac",
-      "t9"."cn" as "ae",
-      to_char ("t9"."cl"::datetime, '%Y-%m-%d'::text) as "ab",
-      CASE
-        WHEN not "t9"."co" is null THEN 0::int
-        ELSE 1::int
-      END as "c9",
-      coalesce (
-        (
-          "t9"."d" * coalesce ("t8"."cj"::decimal, 0.0::decimal) * CASE
-            WHEN not "t9"."h" is null THEN (-1)::int
-            ELSE 1::int
-          END
-        )::decimal,
-        0.0::decimal
-      ) as "d"
-    FROM
-      "n" as "t9"
-      LEFT JOIN "y" as "t3" INDEXED BY "ix_i" ON "t9"."au" = "t3"."ag"
-      and "t3"."cv" = "t9"."cv"
-      LEFT JOIN "f" as "t8" ON "t9"."cw" = "t8"."cw"
-      LEFT JOIN "n" as "t10" INDEXED BY "ix_e" ON "t10"."h" = "t9"."ag"
-      and "t10"."cv" = "t3"."cv"
-      LEFT JOIN "h" as "t11" ON "t9"."cu" = "t11"."cu"
-    WHERE
-      "t9"."cv" = 3023424::int
-      and coalesce ("t9"."cs"::datetime, "t9"."a"::datetime) = '2023-04-28 0:00:00.0 +00:00:00'::datetime
-      and "t8"."z" = 7::int
-      and coalesce ("t3"."aw"::int, "t9"."bf"::int) = 0::int
-      and coalesce ("t3"."cq"::int, "t11"."cq"::int) = 22::int
-  ) as "cte2"
-''
-plan:
-    [1] SCAN TABLE _tmp_9561785986584625837_1136 (~1048576 rows)
-    [2] SEARCH TABLE n AS t9 USING COVERING INDEX ix_al (cv=?) (~9 rows)
-        [2] SEARCH TABLE y AS t3 USING COVERING INDEX ix_i (cv=? AND ag=?) (~8 rows)
-            [2] SEARCH TABLE f AS t8 USING PRIMARY KEY (cw=?) (~1 row)
-                [2] SEARCH TABLE n AS t10 USING COVERING INDEX ix_e (cv=? AND h=?) (~8 rows)
-                    [2] SEARCH TABLE h AS t11 USING PRIMARY KEY (cu=?) (~1 row)
-    [0] COMPOUND SUBQUERIES 1 AND 2 (UNION ALL)
-''
-buckets = [1222]
-''
-╭──────────────────────────╮
-│ 3. Query (WHOLE STORAGE) │
-╰──────────────────────────╯
-''
-SELECT
-  "cte3"."COL_0" as "cv",
-  "cte3"."COL_1" as "b",
-  "cte3"."COL_2" as "ay",
-  "cte3"."COL_3" as "bg",
-  "cte3"."COL_4" as "cu",
-  "cte3"."COL_5" as "cw",
-  "cte3"."COL_6" as "ac",
-  "cte3"."COL_7" as "ae",
-  "cte3"."COL_8" as "ab",
-  "cte3"."COL_9" as "c9",
-  "cte3"."COL_10" as "d",
-  "t12"."cv",
-  "t12"."ay",
-  "t12"."bucket_id",
-  "t12"."cx"
-FROM
-  (
-    SELECT
-      "COL_0",
-      "COL_1",
-      "COL_2",
-      "COL_3",
-      "COL_4",
-      "COL_5",
-      "COL_6",
-      "COL_7",
-      "COL_8",
-      "COL_9",
-      "COL_10"
-    FROM
-      "_tmp_3319467541960022070_3136"
-  ) as "cte3"
-  INNER JOIN "ad" as "t12" ON "t12"."cv" = "cte3"."COL_0"
-  and "t12"."ay" = "cte3"."COL_2"
-''
-plan:
-    [0] SCAN TABLE _tmp_3319467541960022070_3136 (~1048576 rows)
-        [0] SEARCH TABLE ad AS t12 USING PRIMARY KEY (cv=? AND ay=?) (~1 row)
-''
-buckets <= [1-3000]
-''
-╭───────────────────╮
-│ 4. Query (ROUTER) │
-╰───────────────────╯
-''
-SELECT
-  *
-FROM
-  (
-    SELECT
-      "unnamed_join"."COL_0" as "cv",
-      "unnamed_join"."COL_1" as "b",
-      "unnamed_join"."COL_2" as "ay",
-      "unnamed_join"."COL_3" as "bg",
-      "unnamed_join"."COL_4" as "cu",
-      "unnamed_join"."COL_5" as "cw",
-      "unnamed_join"."COL_6" as "ac",
-      "unnamed_join"."COL_7" as "ae",
-      "unnamed_join"."COL_8" as "ab",
-      "unnamed_join"."COL_9" as "c9",
-      "unnamed_join"."COL_10" as "d",
-      "unnamed_join"."COL_14" as "cx",
+      "cte3"."cv",
+      "cte3"."b",
+      "cte3"."ay",
+      "cte3"."bg",
+      "cte3"."cu",
+      "cte3"."cw",
+      "cte3"."ac",
+      "cte3"."ae",
+      "cte3"."ab",
+      "cte3"."c9",
+      "cte3"."d",
+      "t12"."cx",
       row_number () OVER (
         ORDER BY
-          "unnamed_join"."COL_1" DESC) as "c11"
+          "cte3"."b" DESC) as "c11"
     FROM
-      "_tmp_8421059933281536416_4136" as "unnamed_join"
+      (
+        SELECT
+          *
+        FROM
+          (
+            SELECT
+              "t6"."cv",
+              "t6"."ag" as "b",
+              "t3"."ay",
+              "t3"."bg",
+              "t6"."cu",
+              "t6"."cw",
+              coalesce ("t6"."co"::int, "t6"."cm"::int, 0::int) as "ac",
+              CASE
+                WHEN not "t6"."co" is null
+                or not "t6"."cm" is null THEN "t6"."cn"
+                ELSE '0000'::text
+              END as "ae",
+              to_char ("t6"."cl"::datetime, '%Y-%m-%d'::text) as "ab",
+              CASE
+                WHEN not "t6"."co" is null THEN 0::int
+                WHEN not "t6"."cm" is null THEN 1::int
+                ELSE 2::int
+              END as "c9",
+              "t5"."d"
+            FROM
+              (
+                SELECT
+                  "ag",
+                  "au",
+                  "cv"
+                FROM
+                  (
+                    SELECT
+                      "t0"."ag",
+                      "t0"."au",
+                      "t0"."cv"
+                    FROM
+                      (
+                        SELECT
+                          "l"."ag",
+                          "l"."au",
+                          "l"."cv"
+                        FROM
+                          "l"
+                        WHERE
+                          "l"."cv" = 3023424::int
+                          and "l"."cs" >= '2023-04-28 0:00:00.0 +00:00:00'::datetime
+                          and "l"."cs" < '2023-04-29 0:00:00.0 +00:00:00'::datetime
+                          and coalesce ("l"."bb"::int, 0::int) <> 1::int
+                        UNION ALL
+                        SELECT
+                          "l"."ag",
+                          "l"."au",
+                          "l"."cv"
+                        FROM
+                          "l"
+                        WHERE
+                          "l"."cv" = 3023424::int
+                          and "l"."cs" is null
+                          and "l"."a" >= '2023-04-28 0:00:00.0 +00:00:00'::datetime
+                          and "l"."a" < '2023-04-29 0:00:00.0 +00:00:00'::datetime
+                          and coalesce ("l"."bb"::int, 0::int) <> 1::int
+                      ) as "t0"
+                      LEFT JOIN "x" as "t1" ON "t1"."b" = "t0"."ag"
+                      and "t1"."cv" = "t0"."cv"
+                    WHERE
+                      "t1"."b" is null
+                  )
+                ORDER BY
+                  "ag"
+              ) as "t2"
+              INNER JOIN "y" as "t3" INDEXED BY "ix_i" ON "t3"."ag" = "t2"."au"
+              and "t3"."cv" = "t2"."cv"
+              INNER JOIN "v" as "t4" INDEXED BY "ix_f" ON "t4"."b" = "t2"."ag"
+              and "t4"."cv" = "t3"."cv"
+              and "t4"."ai" < 0::int
+              INNER JOIN "w" as "t5" INDEXED BY "ix_g" ON "t5"."x" = "t4"."ag"
+              and "t5"."cv" = "t4"."cv"
+              and "t5"."db" is null
+              and "t5"."da" is null
+              INNER JOIN "l" as "t6" INDEXED BY "ix_d" ON "t6"."ag" = "t5"."bs"
+              and "t6"."cv" = "t5"."cv"
+              and coalesce ("t6"."bb"::int, 0::int) <> 1::int
+              LEFT JOIN "x" as "t7" ON "t7"."b" = "t6"."ag"
+              and "t7"."cv" = "t6"."cv"
+              LEFT JOIN "f" as "t8" ON "t8"."cw" = "t6"."cw"
+            WHERE
+              "t8"."z" = 7::int
+              and "t3"."aw" = 0::int
+              and "t3"."cq" = 22::int
+          ) as "cte1"
+        UNION ALL
+        SELECT
+          *
+        FROM
+          (
+            SELECT
+              "t9"."cv",
+              "t9"."ag" as "b",
+              "t9"."ay",
+              coalesce ("t3"."bg"::text, "t9"."bg"::text) as "bg",
+              coalesce ("t3"."cu"::int, "t9"."cu"::int) as "cu",
+              "t9"."cw",
+              coalesce ("t9"."co"::int, "t9"."cm"::int, 0::int) as "ac",
+              "t9"."cn" as "ae",
+              to_char ("t9"."cl"::datetime, '%Y-%m-%d'::text) as "ab",
+              CASE
+                WHEN not "t9"."co" is null THEN 0::int
+                ELSE 1::int
+              END as "c9",
+              coalesce (
+                (
+                  "t9"."d" * coalesce ("t8"."cj"::decimal, 0.0::decimal) * CASE
+                    WHEN not "t9"."h" is null THEN (-1)::int
+                    ELSE 1::int
+                  END
+                )::decimal,
+                0.0::decimal
+              ) as "d"
+            FROM
+              "n" as "t9"
+              LEFT JOIN "y" as "t3" INDEXED BY "ix_i" ON "t9"."au" = "t3"."ag"
+              and "t3"."cv" = "t9"."cv"
+              LEFT JOIN "f" as "t8" ON "t9"."cw" = "t8"."cw"
+              LEFT JOIN "n" as "t10" INDEXED BY "ix_e" ON "t10"."h" = "t9"."ag"
+              and "t10"."cv" = "t3"."cv"
+              LEFT JOIN "h" as "t11" ON "t9"."cu" = "t11"."cu"
+            WHERE
+              "t9"."cv" = 3023424::int
+              and coalesce ("t9"."cs"::datetime, "t9"."a"::datetime) = '2023-04-28 0:00:00.0 +00:00:00'::datetime
+              and "t8"."z" = 7::int
+              and coalesce ("t3"."aw"::int, "t9"."bf"::int) = 0::int
+              and coalesce ("t3"."cq"::int, "t11"."cq"::int) = 22::int
+          ) as "cte2"
+      ) as "cte3"
+      LEFT JOIN "ad" as "t12" ON "t12"."cv" = "cte3"."cv"
+      and "t12"."ay" = "cte3"."ay"
   ) as "cte4"
 WHERE
   "cte4"."c11" > 0::int
@@ -2382,18 +2267,37 @@ LIMIT
   10
 ''
 plan:
-    [2] SCAN TABLE _tmp_8421059933281536416_4136 AS unnamed_join (~1048576 rows)
+    [6] SEARCH TABLE l USING COVERING INDEX ix_z (cv=? AND cs>? AND cs<?) (~1 row)
+    [7] SEARCH TABLE l USING COVERING INDEX ix_aa (cv=? AND a>? AND a<?) (~1 row)
+    [5] COMPOUND SUBQUERIES 6 AND 7 (UNION ALL)
+    [4] SCAN SUBQUERY 5 AS t0 (~1 row)
+        [4] SEARCH TABLE x AS t1 USING COVERING INDEX ix_h (cv=? AND b=?) (~1 row)
+            [4] SEARCH TABLE v AS t4 USING COVERING INDEX ix_f (b=? AND cv=?) (~8 rows)
+                [4] SEARCH TABLE y AS t3 USING COVERING INDEX ix_i (cv=? AND ag=?) (~6 rows)
+                    [4] SEARCH TABLE w AS t5 USING COVERING INDEX ix_g (x=? AND cv=?) (~7 rows)
+                        [4] SEARCH TABLE l AS t6 USING COVERING INDEX ix_d (cv=? AND ag=?) (~8 rows)
+                            [4] SEARCH TABLE x AS t7 USING COVERING INDEX ix_h (cv=? AND b=?) (~1 row)
+                                [4] SEARCH TABLE f AS t8 USING PRIMARY KEY (cw=?) (~1 row)
+    [4] USE TEMP B-TREE FOR ORDER BY
+    [8] SEARCH TABLE n AS t9 USING COVERING INDEX ix_al (cv=?) (~9 rows)
+        [8] SEARCH TABLE y AS t3 USING COVERING INDEX ix_i (cv=? AND ag=?) (~8 rows)
+            [8] SEARCH TABLE f AS t8 USING PRIMARY KEY (cw=?) (~1 row)
+                [8] SEARCH TABLE n AS t10 USING COVERING INDEX ix_e (cv=? AND h=?) (~8 rows)
+                    [8] SEARCH TABLE h AS t11 USING PRIMARY KEY (cu=?) (~1 row)
+    [3] COMPOUND SUBQUERIES 4 AND 8 (UNION ALL)
+    [2] SCAN SUBQUERY 3 AS cte3 (~1 row)
+        [2] SEARCH TABLE ad AS t12 USING PRIMARY KEY (cv=? AND ay=?) (~1 row)
     [2] USE TEMP B-TREE FOR ORDER BY
     [1] SCAN SUBQUERY 2 (~1 row)
     [0] SCAN SUBQUERY 1 AS cte4 (~1 row)
 ''
-buckets = any
+buckets = [1222]
 ''
 ──────────────────────────────────────────────────────────────────────
  # Buckets                                                            
 ──────────────────────────────────────────────────────────────────────
 ''
-buckets <= [1-3000]
+buckets = [1222]
 
 -- TEST: corpus-explain-q12
 -- SQL:
@@ -2510,16 +2414,15 @@ FROM
 ──────────────────────────────────────────────────────────────────────
 ''
 union all
-  motion [policy: segment([ref(cv)]), program: ReshardIfNeeded]
-    projection (
-      cte1.cv::int -> cv,
-      cte1.ay::text -> ay,
-      cte1.bg::text -> bg,
-      cte1.ah::text -> ah,
-      cte1.cu::int -> cu,
-      cte1.cx::text -> cx
-    )
-      scan cte cte1($1)
+  projection (
+    cte1.cv::int -> cv,
+    cte1.ay::text -> ay,
+    cte1.bg::text -> bg,
+    cte1.ah::text -> ah,
+    cte1.cu::int -> cu,
+    cte1.cx::text -> cx
+  )
+    scan cte cte1($1)
   projection (
     cte2.cv::int -> cv,
     cte2.ay::text -> ay,
@@ -2573,78 +2476,53 @@ subquery $0:
         scan x -> t1
 subquery $1:
   projection (
-    gr_expr_1::int -> cv,
-    gr_expr_2::text -> ay,
-    gr_expr_3::text -> bg,
-    gr_expr_4::text -> ah,
-    gr_expr_5::int -> cu,
-    gr_expr_6::text -> cx
+    t6.cv::int -> cv,
+    t3.ay::text -> ay,
+    t3.bg::text -> bg,
+    t3.ah::text -> ah,
+    t6.cu::int -> cu,
+    t8.cx::text -> cx
   )
-    group by (
-      gr_expr_1::int,
-      gr_expr_2::text,
-      gr_expr_3::text,
-      gr_expr_4::text,
-      gr_expr_5::int,
-      gr_expr_6::text
+    selection (
+      (
+        t7.z::int = 7::int
+        and t3.aw::int = 0::int
+        and t3.cq::int = 22::int
+      )
     )
-      motion [policy: full, program: ReshardIfNeeded]
-        projection (
-          t6.cv::int -> gr_expr_1,
-          t3.ay::text -> gr_expr_2,
-          t3.bg::text -> gr_expr_3,
-          t3.ah::text -> gr_expr_4,
-          t6.cu::int -> gr_expr_5,
-          t8.cx::text -> gr_expr_6
-        )
-          group by (
-            t6.cv::int,
-            t3.ay::text,
-            t3.bg::text,
-            t3.ah::text,
-            t6.cu::int,
-            t8.cx::text
+      left join on (
+        ROW(t3.cv::int, t3.ay::text) = ROW(t8.cv::int, t8.ay::text)
+      )
+        left join on (t7.cw::int = t6.cw::int)
+          join on (
+            (
+              ROW(t5.bs::int, t5.cv::int) = ROW(t6.ag::int, t6.cv::int)
+              and coalesce(t6.bb::int::int, 0::int)::int <> 1::int
+            )
           )
-            selection (
+            join on (
               (
-                t7.z::int = 7::int
-                and t3.aw::int = 0::int
-                and t3.cq::int = 22::int
+                ROW(t4.cv::int, t4.ag::int) = ROW(t5.cv::int, t5.x::int)
+                and t5.db::int is null
+                and t5.da::int is null
               )
             )
-              left join on (
-                ROW(t3.cv::int, t3.ay::text) = ROW(t8.cv::int, t8.ay::text)
+              join on (
+                (
+                  ROW(t2.ag::int, t3.cv::int) = ROW(t4.b::int, t4.cv::int)
+                  and t4.ai::decimal < 0::int
+                )
               )
-                left join on (t7.cw::int = t6.cw::int)
-                  join on (
-                    (
-                      ROW(t5.bs::int, t5.cv::int) = ROW(t6.ag::int, t6.cv::int)
-                      and coalesce(t6.bb::int::int, 0::int)::int <> 1::int
-                    )
-                  )
-                    join on (
-                      (
-                        ROW(t4.cv::int, t4.ag::int) = ROW(t5.cv::int, t5.x::int)
-                        and t5.db::int is null
-                        and t5.da::int is null
-                      )
-                    )
-                      join on (
-                        (
-                          ROW(t2.ag::int, t3.cv::int) = ROW(t4.b::int, t4.cv::int)
-                          and t4.ai::decimal < 0::int
-                        )
-                      )
-                        join on (
-                          ROW(t2.au::int, t2.cv::int) = ROW(t3.ag::int, t3.cv::int)
-                        )
-                          scan cte t2($0)
-                          scan y -> t3 (indexed by ix_i)
-                        scan v -> t4 (indexed by ix_f)
-                      scan w -> t5 (indexed by ix_g)
-                    scan l -> t6 (indexed by ix_d)
-                  scan f -> t7
-                scan ad -> t8
+                join on (
+                  ROW(t2.au::int, t2.cv::int) = ROW(t3.ag::int, t3.cv::int)
+                )
+                  scan cte t2($0)
+                  scan y -> t3 (indexed by ix_i)
+                scan v -> t4 (indexed by ix_f)
+              scan w -> t5 (indexed by ix_g)
+            scan l -> t6 (indexed by ix_d)
+          scan f -> t7
+        scan ad -> t8
 subquery $2:
   projection (
     t9.cv::int -> cv,
@@ -2688,145 +2566,79 @@ subquery $2:
  # Raw plan                                                           
 ──────────────────────────────────────────────────────────────────────
 ''
-╭──────────────────────────╮
-│ 1. Query (WHOLE STORAGE) │
-╰──────────────────────────╯
-''
-SELECT
-  "t6"."cv" as "gr_expr_1",
-  "t3"."ay" as "gr_expr_2",
-  "t3"."bg" as "gr_expr_3",
-  "t3"."ah" as "gr_expr_4",
-  "t6"."cu" as "gr_expr_5",
-  "t8"."cx" as "gr_expr_6"
-FROM
-  (
-    SELECT
-      "t0"."ag",
-      "t0"."au",
-      "t0"."cv"
-    FROM
-      (
-        SELECT
-          "l"."ag",
-          "l"."au",
-          "l"."cv"
-        FROM
-          "l"
-        WHERE
-          "l"."cv" = 3023424::int
-          and "l"."cs" >= '2023-04-28 0:00:00.0 +00:00:00'::datetime
-          and "l"."cs" < '2023-04-28 0:00:00.0 +00:00:00'::datetime
-          and coalesce ("l"."bb"::int, 0::int) <> 1::int
-        UNION ALL
-        SELECT
-          "l"."ag",
-          "l"."au",
-          "l"."cv"
-        FROM
-          "l"
-        WHERE
-          "l"."cv" = 3023424::int
-          and "l"."cs" is null
-          and "l"."a" >= '2023-04-28 0:00:00.0 +00:00:00'::datetime
-          and "l"."a" < '2023-04-28 0:00:00.0 +00:00:00'::datetime
-          and coalesce ("l"."bb"::int, 0::int) <> 1::int
-      ) as "t0"
-      LEFT JOIN "x" as "t1" ON "t1"."b" = "t0"."ag"
-      and "t1"."cv" = "t0"."cv"
-    WHERE
-      "t1"."b" is null
-  ) as "t2"
-  INNER JOIN "y" as "t3" INDEXED BY "ix_i" ON "t3"."ag" = "t2"."au"
-  and "t3"."cv" = "t2"."cv"
-  INNER JOIN "v" as "t4" INDEXED BY "ix_f" ON "t4"."b" = "t2"."ag"
-  and "t4"."cv" = "t3"."cv"
-  and "t4"."ai" < 0::int
-  INNER JOIN "w" as "t5" INDEXED BY "ix_g" ON "t5"."x" = "t4"."ag"
-  and "t5"."db" is null
-  and "t5"."da" is null
-  and "t5"."cv" = "t4"."cv"
-  INNER JOIN "l" as "t6" INDEXED BY "ix_d" ON "t6"."ag" = "t5"."bs"
-  and "t6"."cv" = "t5"."cv"
-  and coalesce ("t6"."bb"::int, 0::int) <> 1::int
-  LEFT JOIN "f" as "t7" ON "t7"."cw" = "t6"."cw"
-  LEFT JOIN "ad" as "t8" ON "t8"."cv" = "t3"."cv"
-  and "t8"."ay" = "t3"."ay"
-WHERE
-  "t7"."z" = 7::int
-  and "t3"."aw" = 0::int
-  and "t3"."cq" = 22::int
-GROUP BY
-  "t6"."cv",
-  "t3"."ay",
-  "t3"."bg",
-  "t3"."ah",
-  "t6"."cu",
-  "t8"."cx"
-''
-plan:
-    [2] SEARCH TABLE l USING COVERING INDEX ix_z (cv=? AND cs>? AND cs<?) (~1 row)
-    [3] SEARCH TABLE l USING COVERING INDEX ix_aa (cv=? AND a>? AND a<?) (~1 row)
-    [1] COMPOUND SUBQUERIES 2 AND 3 (UNION ALL)
-    [0] SCAN SUBQUERY 1 AS t0 (~1 row)
-        [0] SEARCH TABLE x AS t1 USING COVERING INDEX ix_h (cv=? AND b=?) (~1 row)
-            [0] SEARCH TABLE v AS t4 USING COVERING INDEX ix_f (b=? AND cv=?) (~8 rows)
-                [0] SEARCH TABLE y AS t3 USING COVERING INDEX ix_i (cv=? AND ag=?) (~6 rows)
-                    [0] SEARCH TABLE w AS t5 USING COVERING INDEX ix_g (x=? AND cv=?) (~7 rows)
-                        [0] SEARCH TABLE l AS t6 USING COVERING INDEX ix_d (cv=? AND ag=?) (~8 rows)
-                            [0] SEARCH TABLE f AS t7 USING PRIMARY KEY (cw=?) (~1 row)
-                                [0] SEARCH TABLE ad AS t8 USING PRIMARY KEY (cv=? AND ay=?) (~1 row)
-    [0] USE TEMP B-TREE FOR GROUP BY
-''
-buckets <= [1-3000]
-''
-╭───────────────────╮
-│ 2. Query (ROUTER) │
-╰───────────────────╯
+╭────────────────────────────────────────╮
+│ 1. Query (CONST-FILTERED STORAGE, 1/1) │
+╰────────────────────────────────────────╯
 ''
 SELECT
   *
 FROM
   (
     SELECT DISTINCT
-      "COL_0" as "cv",
-      "COL_1" as "ay",
-      "COL_2" as "bg",
-      "COL_3" as "ah",
-      "COL_4" as "cu",
-      "COL_5" as "cx"
+      "t6"."cv",
+      "t3"."ay",
+      "t3"."bg",
+      "t3"."ah",
+      "t6"."cu",
+      "t8"."cx"
     FROM
-      "_tmp_7826367220410705672_0136"
-    GROUP BY
-      "COL_0",
-      "COL_1",
-      "COL_2",
-      "COL_3",
-      "COL_4",
-      "COL_5"
+      (
+        SELECT
+          "t0"."ag",
+          "t0"."au",
+          "t0"."cv"
+        FROM
+          (
+            SELECT
+              "l"."ag",
+              "l"."au",
+              "l"."cv"
+            FROM
+              "l"
+            WHERE
+              "l"."cv" = 3023424::int
+              and "l"."cs" >= '2023-04-28 0:00:00.0 +00:00:00'::datetime
+              and "l"."cs" < '2023-04-28 0:00:00.0 +00:00:00'::datetime
+              and coalesce ("l"."bb"::int, 0::int) <> 1::int
+            UNION ALL
+            SELECT
+              "l"."ag",
+              "l"."au",
+              "l"."cv"
+            FROM
+              "l"
+            WHERE
+              "l"."cv" = 3023424::int
+              and "l"."cs" is null
+              and "l"."a" >= '2023-04-28 0:00:00.0 +00:00:00'::datetime
+              and "l"."a" < '2023-04-28 0:00:00.0 +00:00:00'::datetime
+              and coalesce ("l"."bb"::int, 0::int) <> 1::int
+          ) as "t0"
+          LEFT JOIN "x" as "t1" ON "t1"."b" = "t0"."ag"
+          and "t1"."cv" = "t0"."cv"
+        WHERE
+          "t1"."b" is null
+      ) as "t2"
+      INNER JOIN "y" as "t3" INDEXED BY "ix_i" ON "t3"."ag" = "t2"."au"
+      and "t3"."cv" = "t2"."cv"
+      INNER JOIN "v" as "t4" INDEXED BY "ix_f" ON "t4"."b" = "t2"."ag"
+      and "t4"."cv" = "t3"."cv"
+      and "t4"."ai" < 0::int
+      INNER JOIN "w" as "t5" INDEXED BY "ix_g" ON "t5"."x" = "t4"."ag"
+      and "t5"."db" is null
+      and "t5"."da" is null
+      and "t5"."cv" = "t4"."cv"
+      INNER JOIN "l" as "t6" INDEXED BY "ix_d" ON "t6"."ag" = "t5"."bs"
+      and "t6"."cv" = "t5"."cv"
+      and coalesce ("t6"."bb"::int, 0::int) <> 1::int
+      LEFT JOIN "f" as "t7" ON "t7"."cw" = "t6"."cw"
+      LEFT JOIN "ad" as "t8" ON "t8"."cv" = "t3"."cv"
+      and "t8"."ay" = "t3"."ay"
+    WHERE
+      "t7"."z" = 7::int
+      and "t3"."aw" = 0::int
+      and "t3"."cq" = 22::int
   ) as "cte1"
-''
-plan:
-    [1] SCAN TABLE _tmp_7826367220410705672_0136 (~1048576 rows)
-    [1] USE TEMP B-TREE FOR GROUP BY
-    [1] USE TEMP B-TREE FOR DISTINCT
-    [0] SCAN SUBQUERY 1 AS cte1 (~1 row)
-''
-buckets = any
-''
-╭─────────────────────────────────────────╮
-│ 3. Query (DYN-FILTERED STORAGE, <= 1/1) │
-╰─────────────────────────────────────────╯
-''
-SELECT
-  "COL_0",
-  "COL_1",
-  "COL_2",
-  "COL_3",
-  "COL_4",
-  "COL_5"
-FROM
-  "_tmp_9052902575771189446_1136"
 UNION ALL
 SELECT
   *
@@ -2858,24 +2670,36 @@ FROM
   ) as "cte2"
 ''
 plan:
-    [1] SCAN TABLE _tmp_9052902575771189446_1136 (~1048576 rows)
-    [3] SEARCH TABLE n AS t9 USING COVERING INDEX ix_ao (cv=?) (~9 rows)
-        [3] SEARCH TABLE y AS t3 USING COVERING INDEX ix_i (cv=? AND ag=?) (~8 rows)
-            [3] SEARCH TABLE f AS t7 USING PRIMARY KEY (cw=?) (~1 row)
-                [3] SEARCH TABLE n AS t10 USING COVERING INDEX ix_e (cv=? AND h=?) (~8 rows)
-                    [3] SEARCH TABLE h AS t11 USING PRIMARY KEY (cu=?) (~1 row)
-                        [3] SEARCH TABLE ad AS t8 USING PRIMARY KEY (cv=? AND ay=?) (~1 row)
-    [3] USE TEMP B-TREE FOR DISTINCT
-    [2] SCAN SUBQUERY 3 AS cte2 (~1 row)
-    [0] COMPOUND SUBQUERIES 1 AND 2 (UNION ALL)
+    [4] SEARCH TABLE l USING COVERING INDEX ix_z (cv=? AND cs>? AND cs<?) (~1 row)
+    [5] SEARCH TABLE l USING COVERING INDEX ix_aa (cv=? AND a>? AND a<?) (~1 row)
+    [3] COMPOUND SUBQUERIES 4 AND 5 (UNION ALL)
+    [2] SCAN SUBQUERY 3 AS t0 (~1 row)
+        [2] SEARCH TABLE x AS t1 USING COVERING INDEX ix_h (cv=? AND b=?) (~1 row)
+            [2] SEARCH TABLE v AS t4 USING COVERING INDEX ix_f (b=? AND cv=?) (~8 rows)
+                [2] SEARCH TABLE y AS t3 USING COVERING INDEX ix_i (cv=? AND ag=?) (~6 rows)
+                    [2] SEARCH TABLE w AS t5 USING COVERING INDEX ix_g (x=? AND cv=?) (~7 rows)
+                        [2] SEARCH TABLE l AS t6 USING COVERING INDEX ix_d (cv=? AND ag=?) (~8 rows)
+                            [2] SEARCH TABLE f AS t7 USING PRIMARY KEY (cw=?) (~1 row)
+                                [2] SEARCH TABLE ad AS t8 USING PRIMARY KEY (cv=? AND ay=?) (~1 row)
+    [2] USE TEMP B-TREE FOR DISTINCT
+    [1] SCAN SUBQUERY 2 AS cte1 (~1 row)
+    [7] SEARCH TABLE n AS t9 USING COVERING INDEX ix_ao (cv=?) (~9 rows)
+        [7] SEARCH TABLE y AS t3 USING COVERING INDEX ix_i (cv=? AND ag=?) (~8 rows)
+            [7] SEARCH TABLE f AS t7 USING PRIMARY KEY (cw=?) (~1 row)
+                [7] SEARCH TABLE n AS t10 USING COVERING INDEX ix_e (cv=? AND h=?) (~8 rows)
+                    [7] SEARCH TABLE h AS t11 USING PRIMARY KEY (cu=?) (~1 row)
+                        [7] SEARCH TABLE ad AS t8 USING PRIMARY KEY (cv=? AND ay=?) (~1 row)
+    [7] USE TEMP B-TREE FOR DISTINCT
+    [6] SCAN SUBQUERY 7 AS cte2 (~1 row)
+    [0] COMPOUND SUBQUERIES 1 AND 6 (UNION ALL)
 ''
-buckets <= [1222]
+buckets = [1222]
 ''
 ──────────────────────────────────────────────────────────────────────
  # Buckets                                                            
 ──────────────────────────────────────────────────────────────────────
 ''
-buckets <= [1-3000]
+buckets = [1222]
 
 -- TEST: corpus-explain-q13
 -- SQL:
@@ -3465,238 +3289,164 @@ subquery $0:
     )
       scan o -> cte0
 subquery $1:
-  motion [policy: full, program: ReshardIfNeeded]
-    projection (
-      cte0.cv::int -> cv,
-      cte0.c1::int -> c1,
-      cte0.c2::text -> c2,
-      cte0.c3::int -> c3,
-      cte0.c4::text -> c4,
-      cte0.bn::int -> bn,
-      cte0.c6::int -> c6,
-      cte1.aw::int -> aw,
-      cte1.av::int -> cu,
-      cte1.ag::int -> c9
-    )
-      selection (cte1.af::int <> 0::int)
-        join on (
-          ROW(cte0.c1::int, cte0.cv::int) = ROW(cte1.l::int, cte1.cv::int)
-        )
-          scan cte cte0($0)
-          scan p -> cte1
+  projection (
+    cte0.cv::int -> cv,
+    cte0.c1::int -> c1,
+    cte0.c2::text -> c2,
+    cte0.c3::int -> c3,
+    cte0.c4::text -> c4,
+    cte0.bn::int -> bn,
+    cte0.c6::int -> c6,
+    cte1.aw::int -> aw,
+    cte1.av::int -> cu,
+    cte1.ag::int -> c9
+  )
+    selection (cte1.af::int <> 0::int)
+      join on (
+        ROW(cte0.c1::int, cte0.cv::int) = ROW(cte1.l::int, cte1.cv::int)
+      )
+        scan cte cte0($0)
+        scan p -> cte1
 subquery $2:
-  motion [policy: full, program: ReshardIfNeeded]
-    projection (
-      cte1.cv::int -> cv,
-      cte1.c1::int -> c1,
-      cte1.c2::text -> c2,
-      cte1.c3::int -> c3,
-      cte1.c4::text -> c4,
-      cte1.bn::int -> bn,
-      cte1.c6::int -> c6,
-      cte1.aw::int -> aw,
-      cte1.cu::int -> cu,
-      cte2.ag::int -> c10
+  projection (
+    cte1.cv::int -> cv,
+    cte1.c1::int -> c1,
+    cte1.c2::text -> c2,
+    cte1.c3::int -> c3,
+    cte1.c4::text -> c4,
+    cte1.bn::int -> bn,
+    cte1.c6::int -> c6,
+    cte1.aw::int -> aw,
+    cte1.cu::int -> cu,
+    cte2.ag::int -> c10
+  )
+    join on (
+      ROW(cte1.c9::int, cte1.cv::int) = ROW(cte2.j::int, cte2.cv::int)
+    )
+      scan cte cte1($1)
+      scan q -> cte2
+subquery $3:
+  projection (
+    cte2.cv::int -> cv,
+    cte2.c1::int -> c1,
+    cte2.c2::text -> c2,
+    cte2.c3::int -> c3,
+    cte2.c4::text -> c4,
+    cte2.bn::int -> bn,
+    cte2.c6::int -> c6,
+    cte2.aw::int -> aw,
+    cte2.cu::int -> cu,
+    cte3.ci::decimal -> ci,
+    coalesce(cte3.y::decimal::decimal, 0.0::decimal)::decimal -> y,
+    to_char(cte3.ch::datetime::datetime, '%Y-%m-%d'::text)::text -> ch
+  )
+    selection (
+      (
+        cte3.o::datetime = to_date('3000-01-01'::text, '%Y-%m-%d'::text)::datetime
+        and cte3.an::int = 0::int
+      )
     )
       join on (
-        ROW(cte1.c9::int, cte1.cv::int) = ROW(cte2.j::int, cte2.cv::int)
+        ROW(cte2.c10::int, cte2.cv::int) = ROW(cte3.k::int, cte3.cv::int)
       )
-        scan cte cte1($1)
-        scan q -> cte2
-subquery $3:
-  motion [policy: full, program: ReshardIfNeeded]
-    projection (
-      cte2.cv::int -> cv,
-      cte2.c1::int -> c1,
-      cte2.c2::text -> c2,
-      cte2.c3::int -> c3,
-      cte2.c4::text -> c4,
-      cte2.bn::int -> bn,
-      cte2.c6::int -> c6,
-      cte2.aw::int -> aw,
-      cte2.cu::int -> cu,
-      cte3.ci::decimal -> ci,
-      coalesce(cte3.y::decimal::decimal, 0.0::decimal)::decimal -> y,
-      to_char(cte3.ch::datetime::datetime, '%Y-%m-%d'::text)::text -> ch
-    )
-      selection (
-        (
-          cte3.o::datetime = to_date('3000-01-01'::text, '%Y-%m-%d'::text)::datetime
-          and cte3.an::int = 0::int
-        )
-      )
-        join on (
-          ROW(cte2.c10::int, cte2.cv::int) = ROW(cte3.k::int, cte3.cv::int)
-        )
-          scan cte cte2($2)
-          scan r -> cte3
+        scan cte cte2($2)
+        scan r -> cte3
 ''
 ──────────────────────────────────────────────────────────────────────
  # Raw plan                                                           
 ──────────────────────────────────────────────────────────────────────
 ''
-╭──────────────────────────╮
-│ 1. Query (WHOLE STORAGE) │
-╰──────────────────────────╯
-''
-SELECT
-  "cte0"."cv",
-  "cte0"."c1",
-  "cte0"."c2",
-  "cte0"."c3",
-  "cte0"."c4",
-  "cte0"."bn",
-  "cte0"."c6",
-  "cte1"."aw",
-  "cte1"."av" as "cu",
-  "cte1"."ag" as "c9"
-FROM
-  (
-    SELECT
-      "cte0"."cv",
-      "cte0"."ag" as "c1",
-      "cte0"."r" as "c2",
-      "cte0"."s" as "c3",
-      to_char ("cte0"."q"::datetime, '%Y-%m-%d'::text) as "c4",
-      "cte0"."bn",
-      "cte0"."m" as "c6"
-    FROM
-      "o" as "cte0"
-    WHERE
-      "cte0"."cv" = 4797271::int
-      and "cte0"."s" in (1::int, 2::int)
-  ) as "cte0"
-  INNER JOIN "p" as "cte1" ON "cte0"."c1" = "cte1"."l"
-  and "cte0"."cv" = "cte1"."cv"
-WHERE
-  "cte1"."af" <> 0::int
-''
-plan:
-    [0] SEARCH TABLE p AS cte1 USING COVERING INDEX ix_av (cv=?) (~9 rows)
-        [0] SEARCH TABLE o AS cte0 USING PRIMARY KEY (ag=?) (~1 row)
-''
-buckets <= [1-3000]
-''
-╭──────────────────────────╮
-│ 2. Query (WHOLE STORAGE) │
-╰──────────────────────────╯
-''
-SELECT
-  "cte1"."COL_0" as "cv",
-  "cte1"."COL_1" as "c1",
-  "cte1"."COL_2" as "c2",
-  "cte1"."COL_3" as "c3",
-  "cte1"."COL_4" as "c4",
-  "cte1"."COL_5" as "bn",
-  "cte1"."COL_6" as "c6",
-  "cte1"."COL_7" as "aw",
-  "cte1"."COL_8" as "cu",
-  "cte2"."ag" as "c10"
-FROM
-  (
-    SELECT
-      "COL_0",
-      "COL_1",
-      "COL_2",
-      "COL_3",
-      "COL_4",
-      "COL_5",
-      "COL_6",
-      "COL_7",
-      "COL_8",
-      "COL_9"
-    FROM
-      "_tmp_15342660716475169489_0136"
-  ) as "cte1"
-  INNER JOIN "q" as "cte2" ON "cte1"."COL_9" = "cte2"."j"
-  and "cte1"."COL_0" = "cte2"."cv"
-''
-plan:
-    [0] SCAN TABLE _tmp_15342660716475169489_0136 (~1048576 rows)
-        [0] SEARCH TABLE q AS cte2 USING COVERING INDEX ix_ba (cv=? AND j=?) (~8 rows)
-''
-buckets <= [1-3000]
-''
-╭──────────────────────────╮
-│ 3. Query (WHOLE STORAGE) │
-╰──────────────────────────╯
-''
-SELECT
-  "cte2"."COL_0" as "cv",
-  "cte2"."COL_1" as "c1",
-  "cte2"."COL_2" as "c2",
-  "cte2"."COL_3" as "c3",
-  "cte2"."COL_4" as "c4",
-  "cte2"."COL_5" as "bn",
-  "cte2"."COL_6" as "c6",
-  "cte2"."COL_7" as "aw",
-  "cte2"."COL_8" as "cu",
-  "cte3"."ci",
-  coalesce ("cte3"."y"::decimal, 0.0::decimal) as "y",
-  to_char ("cte3"."ch"::datetime, '%Y-%m-%d'::text) as "ch"
-FROM
-  (
-    SELECT
-      "COL_0",
-      "COL_1",
-      "COL_2",
-      "COL_3",
-      "COL_4",
-      "COL_5",
-      "COL_6",
-      "COL_7",
-      "COL_8",
-      "COL_9"
-    FROM
-      "_tmp_9195207043584487971_1136"
-  ) as "cte2"
-  INNER JOIN "r" as "cte3" ON "cte2"."COL_9" = "cte3"."k"
-  and "cte2"."COL_0" = "cte3"."cv"
-WHERE
-  "cte3"."o" = to_date ('3000-01-01'::text, '%Y-%m-%d'::text)
-  and "cte3"."an" = 0::int
-''
-plan:
-    [0] SCAN TABLE _tmp_9195207043584487971_1136 (~1048576 rows)
-        [0] SEARCH TABLE r AS cte3 USING COVERING INDEX ix_bd (cv=? AND k=?) (~7 rows)
-''
-buckets <= [1-3000]
-''
-╭───────────────────╮
-│ 4. Query (ROUTER) │
-╰───────────────────╯
+╭────────────────────────────────────────╮
+│ 1. Query (CONST-FILTERED STORAGE, 1/1) │
+╰────────────────────────────────────────╯
 ''
 SELECT
   *
 FROM
   (
     SELECT
-      "COL_0",
-      "COL_1",
-      "COL_2",
-      "COL_3",
-      "COL_4",
-      "COL_5",
-      "COL_6",
-      "COL_7",
-      "COL_8",
-      "COL_9",
-      "COL_10",
-      "COL_11"
+      "cte2"."cv",
+      "cte2"."c1",
+      "cte2"."c2",
+      "cte2"."c3",
+      "cte2"."c4",
+      "cte2"."bn",
+      "cte2"."c6",
+      "cte2"."aw",
+      "cte2"."cu",
+      "cte3"."ci",
+      coalesce ("cte3"."y"::decimal, 0.0::decimal) as "y",
+      to_char ("cte3"."ch"::datetime, '%Y-%m-%d'::text) as "ch"
     FROM
-      "_tmp_2520004333235554259_2136"
+      (
+        SELECT
+          "cte1"."cv",
+          "cte1"."c1",
+          "cte1"."c2",
+          "cte1"."c3",
+          "cte1"."c4",
+          "cte1"."bn",
+          "cte1"."c6",
+          "cte1"."aw",
+          "cte1"."cu",
+          "cte2"."ag" as "c10"
+        FROM
+          (
+            SELECT
+              "cte0"."cv",
+              "cte0"."c1",
+              "cte0"."c2",
+              "cte0"."c3",
+              "cte0"."c4",
+              "cte0"."bn",
+              "cte0"."c6",
+              "cte1"."aw",
+              "cte1"."av" as "cu",
+              "cte1"."ag" as "c9"
+            FROM
+              (
+                SELECT
+                  "cte0"."cv",
+                  "cte0"."ag" as "c1",
+                  "cte0"."r" as "c2",
+                  "cte0"."s" as "c3",
+                  to_char ("cte0"."q"::datetime, '%Y-%m-%d'::text) as "c4",
+                  "cte0"."bn",
+                  "cte0"."m" as "c6"
+                FROM
+                  "o" as "cte0"
+                WHERE
+                  "cte0"."cv" = 4797271::int
+                  and "cte0"."s" in (1::int, 2::int)
+              ) as "cte0"
+              INNER JOIN "p" as "cte1" ON "cte0"."c1" = "cte1"."l"
+              and "cte0"."cv" = "cte1"."cv"
+            WHERE
+              "cte1"."af" <> 0::int
+          ) as "cte1"
+          INNER JOIN "q" as "cte2" ON "cte1"."c9" = "cte2"."j"
+          and "cte1"."cv" = "cte2"."cv"
+      ) as "cte2"
+      INNER JOIN "r" as "cte3" ON "cte2"."c10" = "cte3"."k"
+      and "cte2"."cv" = "cte3"."cv"
+    WHERE
+      "cte3"."o" = to_date ('3000-01-01'::text, '%Y-%m-%d'::text)
+      and "cte3"."an" = 0::int
   ) as "cte3"
 ''
 plan:
-    [0] SCAN TABLE _tmp_2520004333235554259_2136 (~1048576 rows)
+    [0] SEARCH TABLE r AS cte3 USING COVERING INDEX ix_bb (cv=?) (~8 rows)
+        [0] SEARCH TABLE q AS cte2 USING PRIMARY KEY (ag=?) (~1 row)
+            [0] SEARCH TABLE p AS cte1 USING PRIMARY KEY (ag=?) (~1 row)
+                [0] SEARCH TABLE o AS cte0 USING PRIMARY KEY (ag=?) (~1 row)
 ''
-buckets = any
+buckets = [874]
 ''
 ──────────────────────────────────────────────────────────────────────
  # Buckets                                                            
 ──────────────────────────────────────────────────────────────────────
 ''
-buckets <= [1-3000]
+buckets = [874]
 
 -- TEST: corpus-explain-q17
 -- SQL:
@@ -6943,67 +6693,66 @@ subquery $0:
                       scan l
               scan x -> t1
 subquery $1:
-  motion [policy: full, program: ReshardIfNeeded]
-    projection (
-      t6.cv::int -> cv,
-      t6.ag::int -> b,
-      t3.ay::text -> ay,
-      t3.bg::text -> bg,
-      t6.cu::int -> cu,
-      t6.cw::int -> cw,
-      coalesce(t6.co::int::int, t6.cm::int::int, 0::int)::int -> ac,
-      case 
-        when not t6.co::int is null or not t6.cm::int is null then t6.cn::text
-        else '0000'::text
-      end -> ae,
-      to_char(t6.cl::datetime::datetime, '%Y-%m-%d'::text)::text -> ab,
-      case 
-        when not t6.co::int is null then 0::int
-        when not t6.cm::int is null then 1::int
-        else 2::int
-      end -> c9,
-      t5.d::decimal -> d
-    )
-      selection (
-        (
-          t8.z::int = 7::int
-          and t3.aw::int = 11::int
-          and t3.cq::int = 6::int
-        )
+  projection (
+    t6.cv::int -> cv,
+    t6.ag::int -> b,
+    t3.ay::text -> ay,
+    t3.bg::text -> bg,
+    t6.cu::int -> cu,
+    t6.cw::int -> cw,
+    coalesce(t6.co::int::int, t6.cm::int::int, 0::int)::int -> ac,
+    case 
+      when not t6.co::int is null or not t6.cm::int is null then t6.cn::text
+      else '0000'::text
+    end -> ae,
+    to_char(t6.cl::datetime::datetime, '%Y-%m-%d'::text)::text -> ab,
+    case 
+      when not t6.co::int is null then 0::int
+      when not t6.cm::int is null then 1::int
+      else 2::int
+    end -> c9,
+    t5.d::decimal -> d
+  )
+    selection (
+      (
+        t8.z::int = 7::int
+        and t3.aw::int = 11::int
+        and t3.cq::int = 6::int
       )
-        left join on (t8.cw::int = t6.cw::int)
-          left join on (
-            ROW(t6.ag::int, t6.cv::int) = ROW(t7.b::int, t7.cv::int)
+    )
+      left join on (t8.cw::int = t6.cw::int)
+        left join on (
+          ROW(t6.ag::int, t6.cv::int) = ROW(t7.b::int, t7.cv::int)
+        )
+          join on (
+            (
+              ROW(t5.bs::int, t5.cv::int) = ROW(t6.ag::int, t6.cv::int)
+              and coalesce(t6.bb::int::int, 0::int)::int <> 1::int
+            )
           )
             join on (
               (
-                ROW(t5.bs::int, t5.cv::int) = ROW(t6.ag::int, t6.cv::int)
-                and coalesce(t6.bb::int::int, 0::int)::int <> 1::int
+                ROW(t4.ag::int, t4.cv::int) = ROW(t5.x::int, t5.cv::int)
+                and t5.db::int is null
+                and t5.da::int is null
               )
             )
               join on (
                 (
-                  ROW(t4.ag::int, t4.cv::int) = ROW(t5.x::int, t5.cv::int)
-                  and t5.db::int is null
-                  and t5.da::int is null
+                  ROW(t2.ag::int, t3.cv::int) = ROW(t4.b::int, t4.cv::int)
+                  and t4.ai::decimal < 0::int
                 )
               )
                 join on (
-                  (
-                    ROW(t2.ag::int, t3.cv::int) = ROW(t4.b::int, t4.cv::int)
-                    and t4.ai::decimal < 0::int
-                  )
+                  ROW(t2.au::int, t2.cv::int) = ROW(t3.ag::int, t3.cv::int)
                 )
-                  join on (
-                    ROW(t2.au::int, t2.cv::int) = ROW(t3.ag::int, t3.cv::int)
-                  )
-                    scan cte t2($0)
-                    scan y -> t3 (indexed by ix_i)
-                  scan v -> t4 (indexed by ix_f)
-                scan w -> t5 (indexed by ix_g)
-              scan l -> t6 (indexed by ix_d)
-            scan x -> t7
-          scan f -> t8
+                  scan cte t2($0)
+                  scan y -> t3 (indexed by ix_i)
+                scan v -> t4 (indexed by ix_f)
+              scan w -> t5 (indexed by ix_g)
+            scan l -> t6 (indexed by ix_d)
+          scan x -> t7
+        scan f -> t8
 subquery $2:
   projection (
     t9.cv::int -> cv,
@@ -7055,190 +6804,63 @@ subquery $2:
           scan n -> t10 (indexed by ix_e)
         scan h -> t11
 subquery $3:
-  motion [policy: full, program: ReshardIfNeeded]
-    union all
-      motion [policy: local, program: SerializeAsEmptyTable(true)]
-        projection (
-          cte1.cv::int -> cv,
-          cte1.b::int -> b,
-          cte1.ay::text -> ay,
-          cte1.bg::text -> bg,
-          cte1.cu::int -> cu,
-          cte1.cw::int -> cw,
-          cte1.ac::int -> ac,
-          cte1.ae::text -> ae,
-          cte1.ab::text -> ab,
-          cte1.c9::int -> c9,
-          cte1.d::decimal -> d
-        )
-          scan cte cte1($1)
-      projection (
-        cte2.cv::int -> cv,
-        cte2.b::int -> b,
-        cte2.ay::text -> ay,
-        cte2.bg::text -> bg,
-        cte2.cu::int -> cu,
-        cte2.cw::int -> cw,
-        cte2.ac::int -> ac,
-        cte2.ae::text -> ae,
-        cte2.ab::text -> ab,
-        cte2.c9::int -> c9,
-        cte2.d::decimal -> d
-      )
-        scan cte cte2($2)
+  union all
+    projection (
+      cte1.cv::int -> cv,
+      cte1.b::int -> b,
+      cte1.ay::text -> ay,
+      cte1.bg::text -> bg,
+      cte1.cu::int -> cu,
+      cte1.cw::int -> cw,
+      cte1.ac::int -> ac,
+      cte1.ae::text -> ae,
+      cte1.ab::text -> ab,
+      cte1.c9::int -> c9,
+      cte1.d::decimal -> d
+    )
+      scan cte cte1($1)
+    projection (
+      cte2.cv::int -> cv,
+      cte2.b::int -> b,
+      cte2.ay::text -> ay,
+      cte2.bg::text -> bg,
+      cte2.cu::int -> cu,
+      cte2.cw::int -> cw,
+      cte2.ac::int -> ac,
+      cte2.ae::text -> ae,
+      cte2.ab::text -> ab,
+      cte2.c9::int -> c9,
+      cte2.d::decimal -> d
+    )
+      scan cte cte2($2)
 subquery $4:
   projection (
-    unnamed_join.cv::int -> cv,
-    unnamed_join.b::int -> b,
-    unnamed_join.ay::text -> ay,
-    unnamed_join.bg::text -> bg,
-    unnamed_join.cu::int -> cu,
-    unnamed_join.cw::int -> cw,
-    unnamed_join.ac::int -> ac,
-    unnamed_join.ae::text -> ae,
-    unnamed_join.ab::text -> ab,
-    unnamed_join.c9::int -> c9,
-    unnamed_join.d::decimal -> d,
-    unnamed_join.cx::text -> cx,
-    row_number() over (order by (unnamed_join.b::int desc) ) -> c11
+    cte3.cv::int -> cv,
+    cte3.b::int -> b,
+    cte3.ay::text -> ay,
+    cte3.bg::text -> bg,
+    cte3.cu::int -> cu,
+    cte3.cw::int -> cw,
+    cte3.ac::int -> ac,
+    cte3.ae::text -> ae,
+    cte3.ab::text -> ab,
+    cte3.c9::int -> c9,
+    cte3.d::decimal -> d,
+    t12.cx::text -> cx,
+    row_number() over (order by (cte3.b::int desc) ) -> c11
   )
-    motion [policy: full, program: AddMissingRowsForLeftJoin]
-      projection (
-        cte3.cv::int -> cv,
-        cte3.b::int -> b,
-        cte3.ay::text -> ay,
-        cte3.bg::text -> bg,
-        cte3.cu::int -> cu,
-        cte3.cw::int -> cw,
-        cte3.ac::int -> ac,
-        cte3.ae::text -> ae,
-        cte3.ab::text -> ab,
-        cte3.c9::int -> c9,
-        cte3.d::decimal -> d,
-        t12.cv::int -> cv,
-        t12.ay::text -> ay,
-        t12.bucket_id::int -> bucket_id,
-        t12.cx::text -> cx
-      )
-        join on (
-          ROW(cte3.cv::int, cte3.ay::text) = ROW(t12.cv::int, t12.ay::text)
-        )
-          scan cte cte3($3)
-          scan ad -> t12
+    left join on (
+      ROW(cte3.cv::int, cte3.ay::text) = ROW(t12.cv::int, t12.ay::text)
+    )
+      scan cte cte3($3)
+      scan ad -> t12
 ''
 ──────────────────────────────────────────────────────────────────────
  # Raw plan                                                           
 ──────────────────────────────────────────────────────────────────────
 ''
-╭──────────────────────────╮
-│ 1. Query (WHOLE STORAGE) │
-╰──────────────────────────╯
-''
-SELECT
-  "t6"."cv",
-  "t6"."ag" as "b",
-  "t3"."ay",
-  "t3"."bg",
-  "t6"."cu",
-  "t6"."cw",
-  coalesce ("t6"."co"::int, "t6"."cm"::int, 0::int) as "ac",
-  CASE
-    WHEN not "t6"."co" is null
-    or not "t6"."cm" is null THEN "t6"."cn"
-    ELSE '0000'::text
-  END as "ae",
-  to_char ("t6"."cl"::datetime, '%Y-%m-%d'::text) as "ab",
-  CASE
-    WHEN not "t6"."co" is null THEN 0::int
-    WHEN not "t6"."cm" is null THEN 1::int
-    ELSE 2::int
-  END as "c9",
-  "t5"."d"
-FROM
-  (
-    SELECT
-      "ag",
-      "au",
-      "cv"
-    FROM
-      (
-        SELECT
-          "t0"."ag",
-          "t0"."au",
-          "t0"."cv"
-        FROM
-          (
-            SELECT
-              "l"."ag",
-              "l"."au",
-              "l"."cv"
-            FROM
-              "l"
-            WHERE
-              "l"."cv" = 4797271::int
-              and "l"."cs" >= '2022-10-31 0:00:00.0 +00:00:00'::datetime
-              and "l"."cs" < '2022-11-01 0:00:00.0 +00:00:00'::datetime
-              and coalesce ("l"."bb"::int, 0::int) <> 1::int
-            UNION ALL
-            SELECT
-              "l"."ag",
-              "l"."au",
-              "l"."cv"
-            FROM
-              "l"
-            WHERE
-              "l"."cv" = 4797271::int
-              and "l"."cs" is null
-              and "l"."a" >= '2022-10-31 0:00:00.0 +00:00:00'::datetime
-              and "l"."a" < '2022-11-01 0:00:00.0 +00:00:00'::datetime
-              and coalesce ("l"."bb"::int, 0::int) <> 1::int
-          ) as "t0"
-          LEFT JOIN "x" as "t1" ON "t1"."b" = "t0"."ag"
-          and "t1"."cv" = "t0"."cv"
-        WHERE
-          "t1"."b" is null
-      )
-    ORDER BY
-      "ag"
-  ) as "t2"
-  INNER JOIN "y" as "t3" INDEXED BY "ix_i" ON "t3"."ag" = "t2"."au"
-  and "t3"."cv" = "t2"."cv"
-  INNER JOIN "v" as "t4" INDEXED BY "ix_f" ON "t4"."b" = "t2"."ag"
-  and "t4"."cv" = "t3"."cv"
-  and "t4"."ai" < 0::int
-  INNER JOIN "w" as "t5" INDEXED BY "ix_g" ON "t5"."x" = "t4"."ag"
-  and "t5"."cv" = "t4"."cv"
-  and "t5"."db" is null
-  and "t5"."da" is null
-  INNER JOIN "l" as "t6" INDEXED BY "ix_d" ON "t6"."ag" = "t5"."bs"
-  and "t6"."cv" = "t5"."cv"
-  and coalesce ("t6"."bb"::int, 0::int) <> 1::int
-  LEFT JOIN "x" as "t7" ON "t7"."b" = "t6"."ag"
-  and "t7"."cv" = "t6"."cv"
-  LEFT JOIN "f" as "t8" ON "t8"."cw" = "t6"."cw"
-WHERE
-  "t8"."z" = 7::int
-  and "t3"."aw" = 11::int
-  and "t3"."cq" = 6::int
-''
-plan:
-    [2] SEARCH TABLE l USING COVERING INDEX ix_z (cv=? AND cs>? AND cs<?) (~1 row)
-    [3] SEARCH TABLE l USING COVERING INDEX ix_aa (cv=? AND a>? AND a<?) (~1 row)
-    [1] COMPOUND SUBQUERIES 2 AND 3 (UNION ALL)
-    [0] SCAN SUBQUERY 1 AS t0 (~1 row)
-        [0] SEARCH TABLE x AS t1 USING COVERING INDEX ix_h (cv=? AND b=?) (~1 row)
-            [0] SEARCH TABLE v AS t4 USING COVERING INDEX ix_f (b=? AND cv=?) (~8 rows)
-                [0] SEARCH TABLE y AS t3 USING COVERING INDEX ix_i (cv=? AND ag=?) (~6 rows)
-                    [0] SEARCH TABLE w AS t5 USING COVERING INDEX ix_g (x=? AND cv=?) (~7 rows)
-                        [0] SEARCH TABLE l AS t6 USING COVERING INDEX ix_d (cv=? AND ag=?) (~8 rows)
-                            [0] SEARCH TABLE x AS t7 USING COVERING INDEX ix_h (cv=? AND b=?) (~1 row)
-                                [0] SEARCH TABLE f AS t8 USING PRIMARY KEY (cw=?) (~1 row)
-    [0] USE TEMP B-TREE FOR ORDER BY
-''
-buckets <= [1-3000]
-''
 ╭────────────────────────────────────────╮
-│ 2. Query (CONST-FILTERED STORAGE, 1/1) │
+│ 1. Query (CONST-FILTERED STORAGE, 1/1) │
 ╰────────────────────────────────────────╯
 ''
 SELECT
@@ -7246,147 +6868,160 @@ SELECT
 FROM
   (
     SELECT
-      "COL_0",
-      "COL_1",
-      "COL_2",
-      "COL_3",
-      "COL_4",
-      "COL_5",
-      "COL_6",
-      "COL_7",
-      "COL_8",
-      "COL_9",
-      "COL_10"
-    FROM
-      "_tmp_9561785986584625837_1136"
-  ) as "cte1"
-UNION ALL
-SELECT
-  *
-FROM
-  (
-    SELECT
-      "t9"."cv",
-      "t9"."ag" as "b",
-      "t9"."ay",
-      coalesce ("t3"."bg"::text, "t9"."bg"::text) as "bg",
-      coalesce ("t3"."cu"::int, "t9"."cu"::int) as "cu",
-      "t9"."cw",
-      coalesce ("t9"."co"::int, "t9"."cm"::int, 0::int) as "ac",
-      "t9"."cn" as "ae",
-      to_char ("t9"."cl"::datetime, '%Y-%m-%d'::text) as "ab",
-      CASE
-        WHEN not "t9"."co" is null THEN 0::int
-        ELSE 1::int
-      END as "c9",
-      coalesce (
-        (
-          "t9"."d" * coalesce ("t8"."cj"::decimal, 0.0::decimal) * CASE
-            WHEN not "t9"."h" is null THEN (-1)::int
-            ELSE 1::int
-          END
-        )::decimal,
-        0.0::decimal
-      ) as "d"
-    FROM
-      "n" as "t9"
-      LEFT JOIN "y" as "t3" INDEXED BY "ix_i" ON "t9"."au" = "t3"."ag"
-      and "t3"."cv" = "t9"."cv"
-      LEFT JOIN "f" as "t8" ON "t9"."cw" = "t8"."cw"
-      LEFT JOIN "n" as "t10" INDEXED BY "ix_e" ON "t10"."h" = "t9"."ag"
-      and "t10"."cv" = "t3"."cv"
-      LEFT JOIN "h" as "t11" ON "t9"."cu" = "t11"."cu"
-    WHERE
-      "t9"."cv" = 4797271::int
-      and coalesce ("t9"."cs"::datetime, "t9"."a"::datetime) = '2022-10-31 0:00:00.0 +00:00:00'::datetime
-      and "t8"."z" = 7::int
-      and coalesce ("t3"."aw"::int, "t9"."bf"::int) = 11::int
-      and coalesce ("t3"."cq"::int, "t11"."cq"::int) = 6::int
-  ) as "cte2"
-''
-plan:
-    [1] SCAN TABLE _tmp_9561785986584625837_1136 (~1048576 rows)
-    [2] SEARCH TABLE n AS t9 USING COVERING INDEX ix_al (cv=?) (~9 rows)
-        [2] SEARCH TABLE y AS t3 USING COVERING INDEX ix_i (cv=? AND ag=?) (~8 rows)
-            [2] SEARCH TABLE f AS t8 USING PRIMARY KEY (cw=?) (~1 row)
-                [2] SEARCH TABLE n AS t10 USING COVERING INDEX ix_e (cv=? AND h=?) (~8 rows)
-                    [2] SEARCH TABLE h AS t11 USING PRIMARY KEY (cu=?) (~1 row)
-    [0] COMPOUND SUBQUERIES 1 AND 2 (UNION ALL)
-''
-buckets = [874]
-''
-╭──────────────────────────╮
-│ 3. Query (WHOLE STORAGE) │
-╰──────────────────────────╯
-''
-SELECT
-  "cte3"."COL_0" as "cv",
-  "cte3"."COL_1" as "b",
-  "cte3"."COL_2" as "ay",
-  "cte3"."COL_3" as "bg",
-  "cte3"."COL_4" as "cu",
-  "cte3"."COL_5" as "cw",
-  "cte3"."COL_6" as "ac",
-  "cte3"."COL_7" as "ae",
-  "cte3"."COL_8" as "ab",
-  "cte3"."COL_9" as "c9",
-  "cte3"."COL_10" as "d",
-  "t12"."cv",
-  "t12"."ay",
-  "t12"."bucket_id",
-  "t12"."cx"
-FROM
-  (
-    SELECT
-      "COL_0",
-      "COL_1",
-      "COL_2",
-      "COL_3",
-      "COL_4",
-      "COL_5",
-      "COL_6",
-      "COL_7",
-      "COL_8",
-      "COL_9",
-      "COL_10"
-    FROM
-      "_tmp_3319467541960022070_3136"
-  ) as "cte3"
-  INNER JOIN "ad" as "t12" ON "t12"."cv" = "cte3"."COL_0"
-  and "t12"."ay" = "cte3"."COL_2"
-''
-plan:
-    [0] SCAN TABLE _tmp_3319467541960022070_3136 (~1048576 rows)
-        [0] SEARCH TABLE ad AS t12 USING PRIMARY KEY (cv=? AND ay=?) (~1 row)
-''
-buckets <= [1-3000]
-''
-╭───────────────────╮
-│ 4. Query (ROUTER) │
-╰───────────────────╯
-''
-SELECT
-  *
-FROM
-  (
-    SELECT
-      "unnamed_join"."COL_0" as "cv",
-      "unnamed_join"."COL_1" as "b",
-      "unnamed_join"."COL_2" as "ay",
-      "unnamed_join"."COL_3" as "bg",
-      "unnamed_join"."COL_4" as "cu",
-      "unnamed_join"."COL_5" as "cw",
-      "unnamed_join"."COL_6" as "ac",
-      "unnamed_join"."COL_7" as "ae",
-      "unnamed_join"."COL_8" as "ab",
-      "unnamed_join"."COL_9" as "c9",
-      "unnamed_join"."COL_10" as "d",
-      "unnamed_join"."COL_14" as "cx",
+      "cte3"."cv",
+      "cte3"."b",
+      "cte3"."ay",
+      "cte3"."bg",
+      "cte3"."cu",
+      "cte3"."cw",
+      "cte3"."ac",
+      "cte3"."ae",
+      "cte3"."ab",
+      "cte3"."c9",
+      "cte3"."d",
+      "t12"."cx",
       row_number () OVER (
         ORDER BY
-          "unnamed_join"."COL_1" DESC) as "c11"
+          "cte3"."b" DESC) as "c11"
     FROM
-      "_tmp_8421059933281536416_4136" as "unnamed_join"
+      (
+        SELECT
+          *
+        FROM
+          (
+            SELECT
+              "t6"."cv",
+              "t6"."ag" as "b",
+              "t3"."ay",
+              "t3"."bg",
+              "t6"."cu",
+              "t6"."cw",
+              coalesce ("t6"."co"::int, "t6"."cm"::int, 0::int) as "ac",
+              CASE
+                WHEN not "t6"."co" is null
+                or not "t6"."cm" is null THEN "t6"."cn"
+                ELSE '0000'::text
+              END as "ae",
+              to_char ("t6"."cl"::datetime, '%Y-%m-%d'::text) as "ab",
+              CASE
+                WHEN not "t6"."co" is null THEN 0::int
+                WHEN not "t6"."cm" is null THEN 1::int
+                ELSE 2::int
+              END as "c9",
+              "t5"."d"
+            FROM
+              (
+                SELECT
+                  "ag",
+                  "au",
+                  "cv"
+                FROM
+                  (
+                    SELECT
+                      "t0"."ag",
+                      "t0"."au",
+                      "t0"."cv"
+                    FROM
+                      (
+                        SELECT
+                          "l"."ag",
+                          "l"."au",
+                          "l"."cv"
+                        FROM
+                          "l"
+                        WHERE
+                          "l"."cv" = 4797271::int
+                          and "l"."cs" >= '2022-10-31 0:00:00.0 +00:00:00'::datetime
+                          and "l"."cs" < '2022-11-01 0:00:00.0 +00:00:00'::datetime
+                          and coalesce ("l"."bb"::int, 0::int) <> 1::int
+                        UNION ALL
+                        SELECT
+                          "l"."ag",
+                          "l"."au",
+                          "l"."cv"
+                        FROM
+                          "l"
+                        WHERE
+                          "l"."cv" = 4797271::int
+                          and "l"."cs" is null
+                          and "l"."a" >= '2022-10-31 0:00:00.0 +00:00:00'::datetime
+                          and "l"."a" < '2022-11-01 0:00:00.0 +00:00:00'::datetime
+                          and coalesce ("l"."bb"::int, 0::int) <> 1::int
+                      ) as "t0"
+                      LEFT JOIN "x" as "t1" ON "t1"."b" = "t0"."ag"
+                      and "t1"."cv" = "t0"."cv"
+                    WHERE
+                      "t1"."b" is null
+                  )
+                ORDER BY
+                  "ag"
+              ) as "t2"
+              INNER JOIN "y" as "t3" INDEXED BY "ix_i" ON "t3"."ag" = "t2"."au"
+              and "t3"."cv" = "t2"."cv"
+              INNER JOIN "v" as "t4" INDEXED BY "ix_f" ON "t4"."b" = "t2"."ag"
+              and "t4"."cv" = "t3"."cv"
+              and "t4"."ai" < 0::int
+              INNER JOIN "w" as "t5" INDEXED BY "ix_g" ON "t5"."x" = "t4"."ag"
+              and "t5"."cv" = "t4"."cv"
+              and "t5"."db" is null
+              and "t5"."da" is null
+              INNER JOIN "l" as "t6" INDEXED BY "ix_d" ON "t6"."ag" = "t5"."bs"
+              and "t6"."cv" = "t5"."cv"
+              and coalesce ("t6"."bb"::int, 0::int) <> 1::int
+              LEFT JOIN "x" as "t7" ON "t7"."b" = "t6"."ag"
+              and "t7"."cv" = "t6"."cv"
+              LEFT JOIN "f" as "t8" ON "t8"."cw" = "t6"."cw"
+            WHERE
+              "t8"."z" = 7::int
+              and "t3"."aw" = 11::int
+              and "t3"."cq" = 6::int
+          ) as "cte1"
+        UNION ALL
+        SELECT
+          *
+        FROM
+          (
+            SELECT
+              "t9"."cv",
+              "t9"."ag" as "b",
+              "t9"."ay",
+              coalesce ("t3"."bg"::text, "t9"."bg"::text) as "bg",
+              coalesce ("t3"."cu"::int, "t9"."cu"::int) as "cu",
+              "t9"."cw",
+              coalesce ("t9"."co"::int, "t9"."cm"::int, 0::int) as "ac",
+              "t9"."cn" as "ae",
+              to_char ("t9"."cl"::datetime, '%Y-%m-%d'::text) as "ab",
+              CASE
+                WHEN not "t9"."co" is null THEN 0::int
+                ELSE 1::int
+              END as "c9",
+              coalesce (
+                (
+                  "t9"."d" * coalesce ("t8"."cj"::decimal, 0.0::decimal) * CASE
+                    WHEN not "t9"."h" is null THEN (-1)::int
+                    ELSE 1::int
+                  END
+                )::decimal,
+                0.0::decimal
+              ) as "d"
+            FROM
+              "n" as "t9"
+              LEFT JOIN "y" as "t3" INDEXED BY "ix_i" ON "t9"."au" = "t3"."ag"
+              and "t3"."cv" = "t9"."cv"
+              LEFT JOIN "f" as "t8" ON "t9"."cw" = "t8"."cw"
+              LEFT JOIN "n" as "t10" INDEXED BY "ix_e" ON "t10"."h" = "t9"."ag"
+              and "t10"."cv" = "t3"."cv"
+              LEFT JOIN "h" as "t11" ON "t9"."cu" = "t11"."cu"
+            WHERE
+              "t9"."cv" = 4797271::int
+              and coalesce ("t9"."cs"::datetime, "t9"."a"::datetime) = '2022-10-31 0:00:00.0 +00:00:00'::datetime
+              and "t8"."z" = 7::int
+              and coalesce ("t3"."aw"::int, "t9"."bf"::int) = 11::int
+              and coalesce ("t3"."cq"::int, "t11"."cq"::int) = 6::int
+          ) as "cte2"
+      ) as "cte3"
+      LEFT JOIN "ad" as "t12" ON "t12"."cv" = "cte3"."cv"
+      and "t12"."ay" = "cte3"."ay"
   ) as "cte4"
 WHERE
   "cte4"."c11" > 0::int
@@ -7394,18 +7029,37 @@ LIMIT
   10
 ''
 plan:
-    [2] SCAN TABLE _tmp_8421059933281536416_4136 AS unnamed_join (~1048576 rows)
+    [6] SEARCH TABLE l USING COVERING INDEX ix_z (cv=? AND cs>? AND cs<?) (~1 row)
+    [7] SEARCH TABLE l USING COVERING INDEX ix_aa (cv=? AND a>? AND a<?) (~1 row)
+    [5] COMPOUND SUBQUERIES 6 AND 7 (UNION ALL)
+    [4] SCAN SUBQUERY 5 AS t0 (~1 row)
+        [4] SEARCH TABLE x AS t1 USING COVERING INDEX ix_h (cv=? AND b=?) (~1 row)
+            [4] SEARCH TABLE v AS t4 USING COVERING INDEX ix_f (b=? AND cv=?) (~8 rows)
+                [4] SEARCH TABLE y AS t3 USING COVERING INDEX ix_i (cv=? AND ag=?) (~6 rows)
+                    [4] SEARCH TABLE w AS t5 USING COVERING INDEX ix_g (x=? AND cv=?) (~7 rows)
+                        [4] SEARCH TABLE l AS t6 USING COVERING INDEX ix_d (cv=? AND ag=?) (~8 rows)
+                            [4] SEARCH TABLE x AS t7 USING COVERING INDEX ix_h (cv=? AND b=?) (~1 row)
+                                [4] SEARCH TABLE f AS t8 USING PRIMARY KEY (cw=?) (~1 row)
+    [4] USE TEMP B-TREE FOR ORDER BY
+    [8] SEARCH TABLE n AS t9 USING COVERING INDEX ix_al (cv=?) (~9 rows)
+        [8] SEARCH TABLE y AS t3 USING COVERING INDEX ix_i (cv=? AND ag=?) (~8 rows)
+            [8] SEARCH TABLE f AS t8 USING PRIMARY KEY (cw=?) (~1 row)
+                [8] SEARCH TABLE n AS t10 USING COVERING INDEX ix_e (cv=? AND h=?) (~8 rows)
+                    [8] SEARCH TABLE h AS t11 USING PRIMARY KEY (cu=?) (~1 row)
+    [3] COMPOUND SUBQUERIES 4 AND 8 (UNION ALL)
+    [2] SCAN SUBQUERY 3 AS cte3 (~1 row)
+        [2] SEARCH TABLE ad AS t12 USING PRIMARY KEY (cv=? AND ay=?) (~1 row)
     [2] USE TEMP B-TREE FOR ORDER BY
     [1] SCAN SUBQUERY 2 (~1 row)
     [0] SCAN SUBQUERY 1 AS cte4 (~1 row)
 ''
-buckets = any
+buckets = [874]
 ''
 ──────────────────────────────────────────────────────────────────────
  # Buckets                                                            
 ──────────────────────────────────────────────────────────────────────
 ''
-buckets <= [1-3000]
+buckets = [874]
 
 -- TEST: corpus-explain-q30
 -- SQL:
@@ -7526,21 +7180,15 @@ FROM
 ──────────────────────────────────────────────────────────────────────
 ''
 projection (
-  sum(count_1::int::int)::int::int -> c1,
-  sum(sum_2::decimal::decimal)::decimal -> c2
+  count(*)::int -> c1,
+  sum(t12.d::decimal::decimal)::decimal -> c2
 )
-  motion [policy: full, program: ReshardIfNeeded]
-    projection (
-      count(*)::int -> count_1,
-      sum(t12.d::decimal::decimal)::decimal -> sum_2
-    )
-      scan t12
-        union all
-          motion [policy: local, program: SerializeAsEmptyTable(true)]
-            projection (cte1.d::decimal -> d)
-              scan cte cte1($1)
-          projection (cte2.d::decimal -> d)
-            scan cte cte2($2)
+  scan t12
+    union all
+      projection (cte1.d::decimal -> d)
+        scan cte cte1($1)
+      projection (cte2.d::decimal -> d)
+        scan cte cte2($2)
 subquery $0:
   projection (ag::int, au::int, cv::int)
     order by (ag::int)
@@ -7587,48 +7235,47 @@ subquery $0:
                       scan l
               scan x -> t1
 subquery $1:
-  motion [policy: full, program: ReshardIfNeeded]
-    projection (t5.d::decimal -> d)
-      selection (
-        (
-          t8.z::int = 7::int
-          and t3.aw::int = 11::int
-          and t3.cq::int = 6::int
-        )
+  projection (t5.d::decimal -> d)
+    selection (
+      (
+        t8.z::int = 7::int
+        and t3.aw::int = 11::int
+        and t3.cq::int = 6::int
       )
-        left join on (t8.cw::int = t6.cw::int)
-          left join on (
-            ROW(t6.ag::int, t6.cv::int) = ROW(t7.b::int, t7.cv::int)
+    )
+      left join on (t8.cw::int = t6.cw::int)
+        left join on (
+          ROW(t6.ag::int, t6.cv::int) = ROW(t7.b::int, t7.cv::int)
+        )
+          join on (
+            (
+              ROW(t5.bs::int, t5.cv::int) = ROW(t6.ag::int, t6.cv::int)
+              and coalesce(t6.bb::int::int, 0::int)::int <> 1::int
+            )
           )
             join on (
               (
-                ROW(t5.bs::int, t5.cv::int) = ROW(t6.ag::int, t6.cv::int)
-                and coalesce(t6.bb::int::int, 0::int)::int <> 1::int
+                ROW(t4.ag::int, t4.cv::int) = ROW(t5.x::int, t5.cv::int)
+                and t5.db::int is null
+                and t5.da::int is null
               )
             )
               join on (
                 (
-                  ROW(t4.ag::int, t4.cv::int) = ROW(t5.x::int, t5.cv::int)
-                  and t5.db::int is null
-                  and t5.da::int is null
+                  ROW(t2.ag::int, t3.cv::int) = ROW(t4.b::int, t4.cv::int)
+                  and t4.ai::decimal < 0::int
                 )
               )
                 join on (
-                  (
-                    ROW(t2.ag::int, t3.cv::int) = ROW(t4.b::int, t4.cv::int)
-                    and t4.ai::decimal < 0::int
-                  )
+                  ROW(t2.au::int, t2.cv::int) = ROW(t3.ag::int, t3.cv::int)
                 )
-                  join on (
-                    ROW(t2.au::int, t2.cv::int) = ROW(t3.ag::int, t3.cv::int)
-                  )
-                    scan cte t2($0)
-                    scan y -> t3 (indexed by ix_i)
-                  scan v -> t4 (indexed by ix_f)
-                scan w -> t5 (indexed by ix_g)
-              scan l -> t6 (indexed by ix_d)
-            scan x -> t7
-          scan f -> t8
+                  scan cte t2($0)
+                  scan y -> t3 (indexed by ix_i)
+                scan v -> t4 (indexed by ix_f)
+              scan w -> t5 (indexed by ix_g)
+            scan l -> t6 (indexed by ix_d)
+          scan x -> t7
+        scan f -> t8
 subquery $2:
   projection (
     coalesce(
@@ -7671,102 +7318,13 @@ subquery $2:
  # Raw plan                                                           
 ──────────────────────────────────────────────────────────────────────
 ''
-╭──────────────────────────╮
-│ 1. Query (WHOLE STORAGE) │
-╰──────────────────────────╯
-''
-SELECT
-  "t5"."d"
-FROM
-  (
-    SELECT
-      "ag",
-      "au",
-      "cv"
-    FROM
-      (
-        SELECT
-          "t0"."ag",
-          "t0"."au",
-          "t0"."cv"
-        FROM
-          (
-            SELECT
-              "l"."ag",
-              "l"."au",
-              "l"."cv"
-            FROM
-              "l"
-            WHERE
-              "l"."cv" = 4797271::int
-              and "l"."cs" >= '2022-10-31 0:00:00.0 +00:00:00'::datetime
-              and "l"."cs" < '2022-11-01 0:00:00.0 +00:00:00'::datetime
-              and coalesce ("l"."bb"::int, 0::int) <> 1::int
-            UNION ALL
-            SELECT
-              "l"."ag",
-              "l"."au",
-              "l"."cv"
-            FROM
-              "l"
-            WHERE
-              "l"."cv" = 4797271::int
-              and "l"."cs" is null
-              and "l"."a" >= '2022-10-31 0:00:00.0 +00:00:00'::datetime
-              and "l"."a" < '2022-11-01 0:00:00.0 +00:00:00'::datetime
-              and coalesce ("l"."bb"::int, 0::int) <> 1::int
-          ) as "t0"
-          LEFT JOIN "x" as "t1" ON "t1"."b" = "t0"."ag"
-          and "t1"."cv" = "t0"."cv"
-        WHERE
-          "t1"."b" is null
-      )
-    ORDER BY
-      "ag"
-  ) as "t2"
-  INNER JOIN "y" as "t3" INDEXED BY "ix_i" ON "t3"."ag" = "t2"."au"
-  and "t3"."cv" = "t2"."cv"
-  INNER JOIN "v" as "t4" INDEXED BY "ix_f" ON "t4"."b" = "t2"."ag"
-  and "t4"."cv" = "t3"."cv"
-  and "t4"."ai" < 0::int
-  INNER JOIN "w" as "t5" INDEXED BY "ix_g" ON "t5"."x" = "t4"."ag"
-  and "t5"."cv" = "t4"."cv"
-  and "t5"."db" is null
-  and "t5"."da" is null
-  INNER JOIN "l" as "t6" INDEXED BY "ix_d" ON "t6"."ag" = "t5"."bs"
-  and "t6"."cv" = "t5"."cv"
-  and coalesce ("t6"."bb"::int, 0::int) <> 1::int
-  LEFT JOIN "x" as "t7" ON "t7"."b" = "t6"."ag"
-  and "t7"."cv" = "t6"."cv"
-  LEFT JOIN "f" as "t8" ON "t8"."cw" = "t6"."cw"
-WHERE
-  "t8"."z" = 7::int
-  and "t3"."aw" = 11::int
-  and "t3"."cq" = 6::int
-''
-plan:
-    [2] SEARCH TABLE l USING COVERING INDEX ix_z (cv=? AND cs>? AND cs<?) (~1 row)
-    [3] SEARCH TABLE l USING COVERING INDEX ix_aa (cv=? AND a>? AND a<?) (~1 row)
-    [1] COMPOUND SUBQUERIES 2 AND 3 (UNION ALL)
-    [0] SCAN SUBQUERY 1 AS t0 (~1 row)
-        [0] SEARCH TABLE x AS t1 USING COVERING INDEX ix_h (cv=? AND b=?) (~1 row)
-            [0] SEARCH TABLE v AS t4 USING COVERING INDEX ix_f (b=? AND cv=?) (~8 rows)
-                [0] SEARCH TABLE y AS t3 USING COVERING INDEX ix_i (cv=? AND ag=?) (~6 rows)
-                    [0] SEARCH TABLE w AS t5 USING COVERING INDEX ix_g (x=? AND cv=?) (~7 rows)
-                        [0] SEARCH TABLE l AS t6 USING COVERING INDEX ix_d (cv=? AND ag=?) (~8 rows)
-                            [0] SEARCH TABLE x AS t7 USING COVERING INDEX ix_h (cv=? AND b=?) (~1 row)
-                                [0] SEARCH TABLE f AS t8 USING PRIMARY KEY (cw=?) (~1 row)
-    [0] USE TEMP B-TREE FOR ORDER BY
-''
-buckets <= [1-3000]
-''
 ╭────────────────────────────────────────╮
-│ 2. Query (CONST-FILTERED STORAGE, 1/1) │
+│ 1. Query (CONST-FILTERED STORAGE, 1/1) │
 ╰────────────────────────────────────────╯
 ''
 SELECT
-  count (*) as "count_1",
-  sum ("t12"."COL_0"::decimal) as "sum_2"
+  count (*) as "c1",
+  sum ("t12"."d"::decimal) as "c2"
 FROM
   (
     SELECT
@@ -7774,9 +7332,73 @@ FROM
     FROM
       (
         SELECT
-          "COL_0"
+          "t5"."d"
         FROM
-          "_tmp_14314746103694598231_0136"
+          (
+            SELECT
+              "ag",
+              "au",
+              "cv"
+            FROM
+              (
+                SELECT
+                  "t0"."ag",
+                  "t0"."au",
+                  "t0"."cv"
+                FROM
+                  (
+                    SELECT
+                      "l"."ag",
+                      "l"."au",
+                      "l"."cv"
+                    FROM
+                      "l"
+                    WHERE
+                      "l"."cv" = 4797271::int
+                      and "l"."cs" >= '2022-10-31 0:00:00.0 +00:00:00'::datetime
+                      and "l"."cs" < '2022-11-01 0:00:00.0 +00:00:00'::datetime
+                      and coalesce ("l"."bb"::int, 0::int) <> 1::int
+                    UNION ALL
+                    SELECT
+                      "l"."ag",
+                      "l"."au",
+                      "l"."cv"
+                    FROM
+                      "l"
+                    WHERE
+                      "l"."cv" = 4797271::int
+                      and "l"."cs" is null
+                      and "l"."a" >= '2022-10-31 0:00:00.0 +00:00:00'::datetime
+                      and "l"."a" < '2022-11-01 0:00:00.0 +00:00:00'::datetime
+                      and coalesce ("l"."bb"::int, 0::int) <> 1::int
+                  ) as "t0"
+                  LEFT JOIN "x" as "t1" ON "t1"."b" = "t0"."ag"
+                  and "t1"."cv" = "t0"."cv"
+                WHERE
+                  "t1"."b" is null
+              )
+            ORDER BY
+              "ag"
+          ) as "t2"
+          INNER JOIN "y" as "t3" INDEXED BY "ix_i" ON "t3"."ag" = "t2"."au"
+          and "t3"."cv" = "t2"."cv"
+          INNER JOIN "v" as "t4" INDEXED BY "ix_f" ON "t4"."b" = "t2"."ag"
+          and "t4"."cv" = "t3"."cv"
+          and "t4"."ai" < 0::int
+          INNER JOIN "w" as "t5" INDEXED BY "ix_g" ON "t5"."x" = "t4"."ag"
+          and "t5"."cv" = "t4"."cv"
+          and "t5"."db" is null
+          and "t5"."da" is null
+          INNER JOIN "l" as "t6" INDEXED BY "ix_d" ON "t6"."ag" = "t5"."bs"
+          and "t6"."cv" = "t5"."cv"
+          and coalesce ("t6"."bb"::int, 0::int) <> 1::int
+          LEFT JOIN "x" as "t7" ON "t7"."b" = "t6"."ag"
+          and "t7"."cv" = "t6"."cv"
+          LEFT JOIN "f" as "t8" ON "t8"."cw" = "t6"."cw"
+        WHERE
+          "t8"."z" = 7::int
+          and "t3"."aw" = 11::int
+          and "t3"."cq" = 6::int
       ) as "cte1"
     UNION ALL
     SELECT
@@ -7811,37 +7433,33 @@ FROM
   ) as "t12"
 ''
 plan:
-    [2] SCAN TABLE _tmp_14314746103694598231_0136 (~1048576 rows)
-    [3] SEARCH TABLE n AS t9 USING COVERING INDEX ix_al (cv=?) (~9 rows)
-        [3] SEARCH TABLE y AS t3 USING COVERING INDEX ix_i (cv=? AND ag=?) (~8 rows)
-            [3] SEARCH TABLE f AS t8 USING PRIMARY KEY (cw=?) (~1 row)
-                [3] SEARCH TABLE n AS t10 USING COVERING INDEX ix_e (cv=? AND h=?) (~8 rows)
-                    [3] SEARCH TABLE h AS t11 USING PRIMARY KEY (cu=?) (~1 row)
-    [1] COMPOUND SUBQUERIES 2 AND 3 (UNION ALL)
+    [4] SEARCH TABLE l USING COVERING INDEX ix_z (cv=? AND cs>? AND cs<?) (~1 row)
+    [5] SEARCH TABLE l USING COVERING INDEX ix_aa (cv=? AND a>? AND a<?) (~1 row)
+    [3] COMPOUND SUBQUERIES 4 AND 5 (UNION ALL)
+    [2] SCAN SUBQUERY 3 AS t0 (~1 row)
+        [2] SEARCH TABLE x AS t1 USING COVERING INDEX ix_h (cv=? AND b=?) (~1 row)
+            [2] SEARCH TABLE v AS t4 USING COVERING INDEX ix_f (b=? AND cv=?) (~8 rows)
+                [2] SEARCH TABLE y AS t3 USING COVERING INDEX ix_i (cv=? AND ag=?) (~6 rows)
+                    [2] SEARCH TABLE w AS t5 USING COVERING INDEX ix_g (x=? AND cv=?) (~7 rows)
+                        [2] SEARCH TABLE l AS t6 USING COVERING INDEX ix_d (cv=? AND ag=?) (~8 rows)
+                            [2] SEARCH TABLE x AS t7 USING COVERING INDEX ix_h (cv=? AND b=?) (~1 row)
+                                [2] SEARCH TABLE f AS t8 USING PRIMARY KEY (cw=?) (~1 row)
+    [2] USE TEMP B-TREE FOR ORDER BY
+    [6] SEARCH TABLE n AS t9 USING COVERING INDEX ix_al (cv=?) (~9 rows)
+        [6] SEARCH TABLE y AS t3 USING COVERING INDEX ix_i (cv=? AND ag=?) (~8 rows)
+            [6] SEARCH TABLE f AS t8 USING PRIMARY KEY (cw=?) (~1 row)
+                [6] SEARCH TABLE n AS t10 USING COVERING INDEX ix_e (cv=? AND h=?) (~8 rows)
+                    [6] SEARCH TABLE h AS t11 USING PRIMARY KEY (cu=?) (~1 row)
+    [1] COMPOUND SUBQUERIES 2 AND 6 (UNION ALL)
     [0] SCAN SUBQUERY 1 AS t12 (~1 row)
 ''
 buckets = [874]
-''
-╭───────────────────╮
-│ 3. Query (ROUTER) │
-╰───────────────────╯
-''
-SELECT
-  sum ("COL_0"::int)::int as "c1",
-  sum ("COL_1"::decimal) as "c2"
-FROM
-  "_tmp_14739179749036457554_2136"
-''
-plan:
-    [0] SCAN TABLE _tmp_14739179749036457554_2136 (~1048576 rows)
-''
-buckets = any
 ''
 ──────────────────────────────────────────────────────────────────────
  # Buckets                                                            
 ──────────────────────────────────────────────────────────────────────
 ''
-buckets <= [1-3000]
+buckets = [874]
 
 -- TEST: corpus-explain-q31
 -- SQL:
@@ -7958,16 +7576,15 @@ FROM
 ──────────────────────────────────────────────────────────────────────
 ''
 union all
-  motion [policy: segment([ref(cv)]), program: ReshardIfNeeded]
-    projection (
-      cte1.cv::int -> cv,
-      cte1.ay::text -> ay,
-      cte1.bg::text -> bg,
-      cte1.ah::text -> ah,
-      cte1.cu::int -> cu,
-      cte1.cx::text -> cx
-    )
-      scan cte cte1($1)
+  projection (
+    cte1.cv::int -> cv,
+    cte1.ay::text -> ay,
+    cte1.bg::text -> bg,
+    cte1.ah::text -> ah,
+    cte1.cu::int -> cu,
+    cte1.cx::text -> cx
+  )
+    scan cte cte1($1)
   projection (
     cte2.cv::int -> cv,
     cte2.ay::text -> ay,
@@ -8021,78 +7638,53 @@ subquery $0:
         scan x -> t1
 subquery $1:
   projection (
-    gr_expr_1::int -> cv,
-    gr_expr_2::text -> ay,
-    gr_expr_3::text -> bg,
-    gr_expr_4::text -> ah,
-    gr_expr_5::int -> cu,
-    gr_expr_6::text -> cx
+    t6.cv::int -> cv,
+    t3.ay::text -> ay,
+    t3.bg::text -> bg,
+    t3.ah::text -> ah,
+    t6.cu::int -> cu,
+    t8.cx::text -> cx
   )
-    group by (
-      gr_expr_1::int,
-      gr_expr_2::text,
-      gr_expr_3::text,
-      gr_expr_4::text,
-      gr_expr_5::int,
-      gr_expr_6::text
+    selection (
+      (
+        t7.z::int = 7::int
+        and t3.aw::int = 11::int
+        and t3.cq::int = 6::int
+      )
     )
-      motion [policy: full, program: ReshardIfNeeded]
-        projection (
-          t6.cv::int -> gr_expr_1,
-          t3.ay::text -> gr_expr_2,
-          t3.bg::text -> gr_expr_3,
-          t3.ah::text -> gr_expr_4,
-          t6.cu::int -> gr_expr_5,
-          t8.cx::text -> gr_expr_6
-        )
-          group by (
-            t6.cv::int,
-            t3.ay::text,
-            t3.bg::text,
-            t3.ah::text,
-            t6.cu::int,
-            t8.cx::text
+      left join on (
+        ROW(t3.cv::int, t3.ay::text) = ROW(t8.cv::int, t8.ay::text)
+      )
+        left join on (t7.cw::int = t6.cw::int)
+          join on (
+            (
+              ROW(t5.bs::int, t5.cv::int) = ROW(t6.ag::int, t6.cv::int)
+              and coalesce(t6.bb::int::int, 0::int)::int <> 1::int
+            )
           )
-            selection (
+            join on (
               (
-                t7.z::int = 7::int
-                and t3.aw::int = 11::int
-                and t3.cq::int = 6::int
+                ROW(t4.cv::int, t4.ag::int) = ROW(t5.cv::int, t5.x::int)
+                and t5.db::int is null
+                and t5.da::int is null
               )
             )
-              left join on (
-                ROW(t3.cv::int, t3.ay::text) = ROW(t8.cv::int, t8.ay::text)
+              join on (
+                (
+                  ROW(t2.ag::int, t3.cv::int) = ROW(t4.b::int, t4.cv::int)
+                  and t4.ai::decimal < 0::int
+                )
               )
-                left join on (t7.cw::int = t6.cw::int)
-                  join on (
-                    (
-                      ROW(t5.bs::int, t5.cv::int) = ROW(t6.ag::int, t6.cv::int)
-                      and coalesce(t6.bb::int::int, 0::int)::int <> 1::int
-                    )
-                  )
-                    join on (
-                      (
-                        ROW(t4.cv::int, t4.ag::int) = ROW(t5.cv::int, t5.x::int)
-                        and t5.db::int is null
-                        and t5.da::int is null
-                      )
-                    )
-                      join on (
-                        (
-                          ROW(t2.ag::int, t3.cv::int) = ROW(t4.b::int, t4.cv::int)
-                          and t4.ai::decimal < 0::int
-                        )
-                      )
-                        join on (
-                          ROW(t2.au::int, t2.cv::int) = ROW(t3.ag::int, t3.cv::int)
-                        )
-                          scan cte t2($0)
-                          scan y -> t3 (indexed by ix_i)
-                        scan v -> t4 (indexed by ix_f)
-                      scan w -> t5 (indexed by ix_g)
-                    scan l -> t6 (indexed by ix_d)
-                  scan f -> t7
-                scan ad -> t8
+                join on (
+                  ROW(t2.au::int, t2.cv::int) = ROW(t3.ag::int, t3.cv::int)
+                )
+                  scan cte t2($0)
+                  scan y -> t3 (indexed by ix_i)
+                scan v -> t4 (indexed by ix_f)
+              scan w -> t5 (indexed by ix_g)
+            scan l -> t6 (indexed by ix_d)
+          scan f -> t7
+        scan ad -> t8
 subquery $2:
   projection (
     t9.cv::int -> cv,
@@ -8136,145 +7728,79 @@ subquery $2:
  # Raw plan                                                           
 ──────────────────────────────────────────────────────────────────────
 ''
-╭──────────────────────────╮
-│ 1. Query (WHOLE STORAGE) │
-╰──────────────────────────╯
-''
-SELECT
-  "t6"."cv" as "gr_expr_1",
-  "t3"."ay" as "gr_expr_2",
-  "t3"."bg" as "gr_expr_3",
-  "t3"."ah" as "gr_expr_4",
-  "t6"."cu" as "gr_expr_5",
-  "t8"."cx" as "gr_expr_6"
-FROM
-  (
-    SELECT
-      "t0"."ag",
-      "t0"."au",
-      "t0"."cv"
-    FROM
-      (
-        SELECT
-          "l"."ag",
-          "l"."au",
-          "l"."cv"
-        FROM
-          "l"
-        WHERE
-          "l"."cv" = 4797271::int
-          and "l"."cs" >= '2024-04-02 0:00:00.0 +00:00:00'::datetime
-          and "l"."cs" < '2024-04-03 0:00:00.0 +00:00:00'::datetime
-          and coalesce ("l"."bb"::int, 0::int) <> 1::int
-        UNION ALL
-        SELECT
-          "l"."ag",
-          "l"."au",
-          "l"."cv"
-        FROM
-          "l"
-        WHERE
-          "l"."cv" = 4797271::int
-          and "l"."cs" is null
-          and "l"."a" >= '2024-04-02 0:00:00.0 +00:00:00'::datetime
-          and "l"."a" < '2024-04-03 0:00:00.0 +00:00:00'::datetime
-          and coalesce ("l"."bb"::int, 0::int) <> 1::int
-      ) as "t0"
-      LEFT JOIN "x" as "t1" ON "t1"."b" = "t0"."ag"
-      and "t1"."cv" = "t0"."cv"
-    WHERE
-      "t1"."b" is null
-  ) as "t2"
-  INNER JOIN "y" as "t3" INDEXED BY "ix_i" ON "t3"."ag" = "t2"."au"
-  and "t3"."cv" = "t2"."cv"
-  INNER JOIN "v" as "t4" INDEXED BY "ix_f" ON "t4"."b" = "t2"."ag"
-  and "t4"."cv" = "t3"."cv"
-  and "t4"."ai" < 0::int
-  INNER JOIN "w" as "t5" INDEXED BY "ix_g" ON "t5"."x" = "t4"."ag"
-  and "t5"."db" is null
-  and "t5"."da" is null
-  and "t5"."cv" = "t4"."cv"
-  INNER JOIN "l" as "t6" INDEXED BY "ix_d" ON "t6"."ag" = "t5"."bs"
-  and "t6"."cv" = "t5"."cv"
-  and coalesce ("t6"."bb"::int, 0::int) <> 1::int
-  LEFT JOIN "f" as "t7" ON "t7"."cw" = "t6"."cw"
-  LEFT JOIN "ad" as "t8" ON "t8"."cv" = "t3"."cv"
-  and "t8"."ay" = "t3"."ay"
-WHERE
-  "t7"."z" = 7::int
-  and "t3"."aw" = 11::int
-  and "t3"."cq" = 6::int
-GROUP BY
-  "t6"."cv",
-  "t3"."ay",
-  "t3"."bg",
-  "t3"."ah",
-  "t6"."cu",
-  "t8"."cx"
-''
-plan:
-    [2] SEARCH TABLE l USING COVERING INDEX ix_z (cv=? AND cs>? AND cs<?) (~1 row)
-    [3] SEARCH TABLE l USING COVERING INDEX ix_aa (cv=? AND a>? AND a<?) (~1 row)
-    [1] COMPOUND SUBQUERIES 2 AND 3 (UNION ALL)
-    [0] SCAN SUBQUERY 1 AS t0 (~1 row)
-        [0] SEARCH TABLE x AS t1 USING COVERING INDEX ix_h (cv=? AND b=?) (~1 row)
-            [0] SEARCH TABLE v AS t4 USING COVERING INDEX ix_f (b=? AND cv=?) (~8 rows)
-                [0] SEARCH TABLE y AS t3 USING COVERING INDEX ix_i (cv=? AND ag=?) (~6 rows)
-                    [0] SEARCH TABLE w AS t5 USING COVERING INDEX ix_g (x=? AND cv=?) (~7 rows)
-                        [0] SEARCH TABLE l AS t6 USING COVERING INDEX ix_d (cv=? AND ag=?) (~8 rows)
-                            [0] SEARCH TABLE f AS t7 USING PRIMARY KEY (cw=?) (~1 row)
-                                [0] SEARCH TABLE ad AS t8 USING PRIMARY KEY (cv=? AND ay=?) (~1 row)
-    [0] USE TEMP B-TREE FOR GROUP BY
-''
-buckets <= [1-3000]
-''
-╭───────────────────╮
-│ 2. Query (ROUTER) │
-╰───────────────────╯
+╭────────────────────────────────────────╮
+│ 1. Query (CONST-FILTERED STORAGE, 1/1) │
+╰────────────────────────────────────────╯
 ''
 SELECT
   *
 FROM
   (
     SELECT DISTINCT
-      "COL_0" as "cv",
-      "COL_1" as "ay",
-      "COL_2" as "bg",
-      "COL_3" as "ah",
-      "COL_4" as "cu",
-      "COL_5" as "cx"
+      "t6"."cv",
+      "t3"."ay",
+      "t3"."bg",
+      "t3"."ah",
+      "t6"."cu",
+      "t8"."cx"
     FROM
-      "_tmp_7826367220410705672_0136"
-    GROUP BY
-      "COL_0",
-      "COL_1",
-      "COL_2",
-      "COL_3",
-      "COL_4",
-      "COL_5"
+      (
+        SELECT
+          "t0"."ag",
+          "t0"."au",
+          "t0"."cv"
+        FROM
+          (
+            SELECT
+              "l"."ag",
+              "l"."au",
+              "l"."cv"
+            FROM
+              "l"
+            WHERE
+              "l"."cv" = 4797271::int
+              and "l"."cs" >= '2024-04-02 0:00:00.0 +00:00:00'::datetime
+              and "l"."cs" < '2024-04-03 0:00:00.0 +00:00:00'::datetime
+              and coalesce ("l"."bb"::int, 0::int) <> 1::int
+            UNION ALL
+            SELECT
+              "l"."ag",
+              "l"."au",
+              "l"."cv"
+            FROM
+              "l"
+            WHERE
+              "l"."cv" = 4797271::int
+              and "l"."cs" is null
+              and "l"."a" >= '2024-04-02 0:00:00.0 +00:00:00'::datetime
+              and "l"."a" < '2024-04-03 0:00:00.0 +00:00:00'::datetime
+              and coalesce ("l"."bb"::int, 0::int) <> 1::int
+          ) as "t0"
+          LEFT JOIN "x" as "t1" ON "t1"."b" = "t0"."ag"
+          and "t1"."cv" = "t0"."cv"
+        WHERE
+          "t1"."b" is null
+      ) as "t2"
+      INNER JOIN "y" as "t3" INDEXED BY "ix_i" ON "t3"."ag" = "t2"."au"
+      and "t3"."cv" = "t2"."cv"
+      INNER JOIN "v" as "t4" INDEXED BY "ix_f" ON "t4"."b" = "t2"."ag"
+      and "t4"."cv" = "t3"."cv"
+      and "t4"."ai" < 0::int
+      INNER JOIN "w" as "t5" INDEXED BY "ix_g" ON "t5"."x" = "t4"."ag"
+      and "t5"."db" is null
+      and "t5"."da" is null
+      and "t5"."cv" = "t4"."cv"
+      INNER JOIN "l" as "t6" INDEXED BY "ix_d" ON "t6"."ag" = "t5"."bs"
+      and "t6"."cv" = "t5"."cv"
+      and coalesce ("t6"."bb"::int, 0::int) <> 1::int
+      LEFT JOIN "f" as "t7" ON "t7"."cw" = "t6"."cw"
+      LEFT JOIN "ad" as "t8" ON "t8"."cv" = "t3"."cv"
+      and "t8"."ay" = "t3"."ay"
+    WHERE
+      "t7"."z" = 7::int
+      and "t3"."aw" = 11::int
+      and "t3"."cq" = 6::int
   ) as "cte1"
-''
-plan:
-    [1] SCAN TABLE _tmp_7826367220410705672_0136 (~1048576 rows)
-    [1] USE TEMP B-TREE FOR GROUP BY
-    [1] USE TEMP B-TREE FOR DISTINCT
-    [0] SCAN SUBQUERY 1 AS cte1 (~1 row)
-''
-buckets = any
-''
-╭─────────────────────────────────────────╮
-│ 3. Query (DYN-FILTERED STORAGE, <= 1/1) │
-╰─────────────────────────────────────────╯
-''
-SELECT
-  "COL_0",
-  "COL_1",
-  "COL_2",
-  "COL_3",
-  "COL_4",
-  "COL_5"
-FROM
-  "_tmp_9052902575771189446_1136"
 UNION ALL
 SELECT
   *
@@ -8306,24 +7832,36 @@ FROM
   ) as "cte2"
 ''
 plan:
-    [1] SCAN TABLE _tmp_9052902575771189446_1136 (~1048576 rows)
-    [3] SEARCH TABLE n AS t9 USING COVERING INDEX ix_ao (cv=?) (~9 rows)
-        [3] SEARCH TABLE y AS t3 USING COVERING INDEX ix_i (cv=? AND ag=?) (~8 rows)
-            [3] SEARCH TABLE f AS t7 USING PRIMARY KEY (cw=?) (~1 row)
-                [3] SEARCH TABLE n AS t10 USING COVERING INDEX ix_e (cv=? AND h=?) (~8 rows)
-                    [3] SEARCH TABLE h AS t11 USING PRIMARY KEY (cu=?) (~1 row)
-                        [3] SEARCH TABLE ad AS t8 USING PRIMARY KEY (cv=? AND ay=?) (~1 row)
-    [3] USE TEMP B-TREE FOR DISTINCT
-    [2] SCAN SUBQUERY 3 AS cte2 (~1 row)
-    [0] COMPOUND SUBQUERIES 1 AND 2 (UNION ALL)
+    [4] SEARCH TABLE l USING COVERING INDEX ix_z (cv=? AND cs>? AND cs<?) (~1 row)
+    [5] SEARCH TABLE l USING COVERING INDEX ix_aa (cv=? AND a>? AND a<?) (~1 row)
+    [3] COMPOUND SUBQUERIES 4 AND 5 (UNION ALL)
+    [2] SCAN SUBQUERY 3 AS t0 (~1 row)
+        [2] SEARCH TABLE x AS t1 USING COVERING INDEX ix_h (cv=? AND b=?) (~1 row)
+            [2] SEARCH TABLE v AS t4 USING COVERING INDEX ix_f (b=? AND cv=?) (~8 rows)
+                [2] SEARCH TABLE y AS t3 USING COVERING INDEX ix_i (cv=? AND ag=?) (~6 rows)
+                    [2] SEARCH TABLE w AS t5 USING COVERING INDEX ix_g (x=? AND cv=?) (~7 rows)
+                        [2] SEARCH TABLE l AS t6 USING COVERING INDEX ix_d (cv=? AND ag=?) (~8 rows)
+                            [2] SEARCH TABLE f AS t7 USING PRIMARY KEY (cw=?) (~1 row)
+                                [2] SEARCH TABLE ad AS t8 USING PRIMARY KEY (cv=? AND ay=?) (~1 row)
+    [2] USE TEMP B-TREE FOR DISTINCT
+    [1] SCAN SUBQUERY 2 AS cte1 (~1 row)
+    [7] SEARCH TABLE n AS t9 USING COVERING INDEX ix_ao (cv=?) (~9 rows)
+        [7] SEARCH TABLE y AS t3 USING COVERING INDEX ix_i (cv=? AND ag=?) (~8 rows)
+            [7] SEARCH TABLE f AS t7 USING PRIMARY KEY (cw=?) (~1 row)
+                [7] SEARCH TABLE n AS t10 USING COVERING INDEX ix_e (cv=? AND h=?) (~8 rows)
+                    [7] SEARCH TABLE h AS t11 USING PRIMARY KEY (cu=?) (~1 row)
+                        [7] SEARCH TABLE ad AS t8 USING PRIMARY KEY (cv=? AND ay=?) (~1 row)
+    [7] USE TEMP B-TREE FOR DISTINCT
+    [6] SCAN SUBQUERY 7 AS cte2 (~1 row)
+    [0] COMPOUND SUBQUERIES 1 AND 6 (UNION ALL)
 ''
-buckets <= [874]
+buckets = [874]
 ''
 ──────────────────────────────────────────────────────────────────────
  # Buckets                                                            
 ──────────────────────────────────────────────────────────────────────
 ''
-buckets <= [1-3000]
+buckets = [874]
 
 -- TEST: corpus-explain-q32
 -- SQL:
@@ -11274,67 +10812,66 @@ subquery $0:
                       scan l
               scan x -> t1
 subquery $1:
-  motion [policy: full, program: ReshardIfNeeded]
-    projection (
-      t6.cv::int -> cv,
-      t6.ag::int -> b,
-      t3.ay::text -> ay,
-      t3.bg::text -> bg,
-      t6.cu::int -> cu,
-      t6.cw::int -> cw,
-      coalesce(t6.co::int::int, t6.cm::int::int, 0::int)::int -> ac,
-      case 
-        when not t6.co::int is null or not t6.cm::int is null then t6.cn::text
-        else '0000'::text
-      end -> ae,
-      to_char(t6.cl::datetime::datetime, '%Y-%m-%d'::text)::text -> ab,
-      case 
-        when not t6.co::int is null then 0::int
-        when not t6.cm::int is null then 1::int
-        else 2::int
-      end -> c9,
-      t5.d::decimal -> d
-    )
-      selection (
-        (
-          t8.z::int = 4::int
-          and t3.aw::int = 3::int
-          and t3.cq::int = 4::int
-        )
+  projection (
+    t6.cv::int -> cv,
+    t6.ag::int -> b,
+    t3.ay::text -> ay,
+    t3.bg::text -> bg,
+    t6.cu::int -> cu,
+    t6.cw::int -> cw,
+    coalesce(t6.co::int::int, t6.cm::int::int, 0::int)::int -> ac,
+    case 
+      when not t6.co::int is null or not t6.cm::int is null then t6.cn::text
+      else '0000'::text
+    end -> ae,
+    to_char(t6.cl::datetime::datetime, '%Y-%m-%d'::text)::text -> ab,
+    case 
+      when not t6.co::int is null then 0::int
+      when not t6.cm::int is null then 1::int
+      else 2::int
+    end -> c9,
+    t5.d::decimal -> d
+  )
+    selection (
+      (
+        t8.z::int = 4::int
+        and t3.aw::int = 3::int
+        and t3.cq::int = 4::int
       )
-        left join on (t8.cw::int = t6.cw::int)
-          left join on (
-            ROW(t6.ag::int, t6.cv::int) = ROW(t7.b::int, t7.cv::int)
+    )
+      left join on (t8.cw::int = t6.cw::int)
+        left join on (
+          ROW(t6.ag::int, t6.cv::int) = ROW(t7.b::int, t7.cv::int)
+        )
+          join on (
+            (
+              ROW(t5.bs::int, t5.cv::int) = ROW(t6.ag::int, t6.cv::int)
+              and coalesce(t6.bb::int::int, 0::int)::int <> 1::int
+            )
           )
             join on (
               (
-                ROW(t5.bs::int, t5.cv::int) = ROW(t6.ag::int, t6.cv::int)
-                and coalesce(t6.bb::int::int, 0::int)::int <> 1::int
+                ROW(t4.ag::int, t4.cv::int) = ROW(t5.x::int, t5.cv::int)
+                and t5.db::int is null
+                and t5.da::int is null
               )
             )
               join on (
                 (
-                  ROW(t4.ag::int, t4.cv::int) = ROW(t5.x::int, t5.cv::int)
-                  and t5.db::int is null
-                  and t5.da::int is null
+                  ROW(t2.ag::int, t3.cv::int) = ROW(t4.b::int, t4.cv::int)
+                  and t4.ai::decimal < 0::int
                 )
               )
                 join on (
-                  (
-                    ROW(t2.ag::int, t3.cv::int) = ROW(t4.b::int, t4.cv::int)
-                    and t4.ai::decimal < 0::int
-                  )
+                  ROW(t2.au::int, t2.cv::int) = ROW(t3.ag::int, t3.cv::int)
                 )
-                  join on (
-                    ROW(t2.au::int, t2.cv::int) = ROW(t3.ag::int, t3.cv::int)
-                  )
-                    scan cte t2($0)
-                    scan y -> t3 (indexed by ix_i)
-                  scan v -> t4 (indexed by ix_f)
-                scan w -> t5 (indexed by ix_g)
-              scan l -> t6 (indexed by ix_d)
-            scan x -> t7
-          scan f -> t8
+                  scan cte t2($0)
+                  scan y -> t3 (indexed by ix_i)
+                scan v -> t4 (indexed by ix_f)
+              scan w -> t5 (indexed by ix_g)
+            scan l -> t6 (indexed by ix_d)
+          scan x -> t7
+        scan f -> t8
 subquery $2:
   projection (
     t9.cv::int -> cv,
@@ -11386,190 +10923,63 @@ subquery $2:
           scan n -> t10 (indexed by ix_e)
         scan h -> t11
 subquery $3:
-  motion [policy: full, program: ReshardIfNeeded]
-    union all
-      motion [policy: local, program: SerializeAsEmptyTable(true)]
-        projection (
-          cte1.cv::int -> cv,
-          cte1.b::int -> b,
-          cte1.ay::text -> ay,
-          cte1.bg::text -> bg,
-          cte1.cu::int -> cu,
-          cte1.cw::int -> cw,
-          cte1.ac::int -> ac,
-          cte1.ae::text -> ae,
-          cte1.ab::text -> ab,
-          cte1.c9::int -> c9,
-          cte1.d::decimal -> d
-        )
-          scan cte cte1($1)
-      projection (
-        cte2.cv::int -> cv,
-        cte2.b::int -> b,
-        cte2.ay::text -> ay,
-        cte2.bg::text -> bg,
-        cte2.cu::int -> cu,
-        cte2.cw::int -> cw,
-        cte2.ac::int -> ac,
-        cte2.ae::text -> ae,
-        cte2.ab::text -> ab,
-        cte2.c9::int -> c9,
-        cte2.d::decimal -> d
-      )
-        scan cte cte2($2)
+  union all
+    projection (
+      cte1.cv::int -> cv,
+      cte1.b::int -> b,
+      cte1.ay::text -> ay,
+      cte1.bg::text -> bg,
+      cte1.cu::int -> cu,
+      cte1.cw::int -> cw,
+      cte1.ac::int -> ac,
+      cte1.ae::text -> ae,
+      cte1.ab::text -> ab,
+      cte1.c9::int -> c9,
+      cte1.d::decimal -> d
+    )
+      scan cte cte1($1)
+    projection (
+      cte2.cv::int -> cv,
+      cte2.b::int -> b,
+      cte2.ay::text -> ay,
+      cte2.bg::text -> bg,
+      cte2.cu::int -> cu,
+      cte2.cw::int -> cw,
+      cte2.ac::int -> ac,
+      cte2.ae::text -> ae,
+      cte2.ab::text -> ab,
+      cte2.c9::int -> c9,
+      cte2.d::decimal -> d
+    )
+      scan cte cte2($2)
 subquery $4:
   projection (
-    unnamed_join.cv::int -> cv,
-    unnamed_join.b::int -> b,
-    unnamed_join.ay::text -> ay,
-    unnamed_join.bg::text -> bg,
-    unnamed_join.cu::int -> cu,
-    unnamed_join.cw::int -> cw,
-    unnamed_join.ac::int -> ac,
-    unnamed_join.ae::text -> ae,
-    unnamed_join.ab::text -> ab,
-    unnamed_join.c9::int -> c9,
-    unnamed_join.d::decimal -> d,
-    unnamed_join.cx::text -> cx,
-    row_number() over (order by (unnamed_join.b::int desc) ) -> c11
+    cte3.cv::int -> cv,
+    cte3.b::int -> b,
+    cte3.ay::text -> ay,
+    cte3.bg::text -> bg,
+    cte3.cu::int -> cu,
+    cte3.cw::int -> cw,
+    cte3.ac::int -> ac,
+    cte3.ae::text -> ae,
+    cte3.ab::text -> ab,
+    cte3.c9::int -> c9,
+    cte3.d::decimal -> d,
+    t12.cx::text -> cx,
+    row_number() over (order by (cte3.b::int desc) ) -> c11
   )
-    motion [policy: full, program: AddMissingRowsForLeftJoin]
-      projection (
-        cte3.cv::int -> cv,
-        cte3.b::int -> b,
-        cte3.ay::text -> ay,
-        cte3.bg::text -> bg,
-        cte3.cu::int -> cu,
-        cte3.cw::int -> cw,
-        cte3.ac::int -> ac,
-        cte3.ae::text -> ae,
-        cte3.ab::text -> ab,
-        cte3.c9::int -> c9,
-        cte3.d::decimal -> d,
-        t12.cv::int -> cv,
-        t12.ay::text -> ay,
-        t12.bucket_id::int -> bucket_id,
-        t12.cx::text -> cx
-      )
-        join on (
-          ROW(cte3.cv::int, cte3.ay::text) = ROW(t12.cv::int, t12.ay::text)
-        )
-          scan cte cte3($3)
-          scan ad -> t12
+    left join on (
+      ROW(cte3.cv::int, cte3.ay::text) = ROW(t12.cv::int, t12.ay::text)
+    )
+      scan cte cte3($3)
+      scan ad -> t12
 ''
 ──────────────────────────────────────────────────────────────────────
  # Raw plan                                                           
 ──────────────────────────────────────────────────────────────────────
 ''
-╭──────────────────────────╮
-│ 1. Query (WHOLE STORAGE) │
-╰──────────────────────────╯
-''
-SELECT
-  "t6"."cv",
-  "t6"."ag" as "b",
-  "t3"."ay",
-  "t3"."bg",
-  "t6"."cu",
-  "t6"."cw",
-  coalesce ("t6"."co"::int, "t6"."cm"::int, 0::int) as "ac",
-  CASE
-    WHEN not "t6"."co" is null
-    or not "t6"."cm" is null THEN "t6"."cn"
-    ELSE '0000'::text
-  END as "ae",
-  to_char ("t6"."cl"::datetime, '%Y-%m-%d'::text) as "ab",
-  CASE
-    WHEN not "t6"."co" is null THEN 0::int
-    WHEN not "t6"."cm" is null THEN 1::int
-    ELSE 2::int
-  END as "c9",
-  "t5"."d"
-FROM
-  (
-    SELECT
-      "ag",
-      "au",
-      "cv"
-    FROM
-      (
-        SELECT
-          "t0"."ag",
-          "t0"."au",
-          "t0"."cv"
-        FROM
-          (
-            SELECT
-              "l"."ag",
-              "l"."au",
-              "l"."cv"
-            FROM
-              "l"
-            WHERE
-              "l"."cv" = 4797271::int
-              and "l"."cs" >= '2023-02-17 0:00:00.0 +00:00:00'::datetime
-              and "l"."cs" < '2023-02-18 0:00:00.0 +00:00:00'::datetime
-              and coalesce ("l"."bb"::int, 0::int) <> 1::int
-            UNION ALL
-            SELECT
-              "l"."ag",
-              "l"."au",
-              "l"."cv"
-            FROM
-              "l"
-            WHERE
-              "l"."cv" = 4797271::int
-              and "l"."cs" is null
-              and "l"."a" >= '2023-02-17 0:00:00.0 +00:00:00'::datetime
-              and "l"."a" < '2023-02-18 0:00:00.0 +00:00:00'::datetime
-              and coalesce ("l"."bb"::int, 0::int) <> 1::int
-          ) as "t0"
-          LEFT JOIN "x" as "t1" ON "t1"."b" = "t0"."ag"
-          and "t1"."cv" = "t0"."cv"
-        WHERE
-          "t1"."b" is null
-      )
-    ORDER BY
-      "ag"
-  ) as "t2"
-  INNER JOIN "y" as "t3" INDEXED BY "ix_i" ON "t3"."ag" = "t2"."au"
-  and "t3"."cv" = "t2"."cv"
-  INNER JOIN "v" as "t4" INDEXED BY "ix_f" ON "t4"."b" = "t2"."ag"
-  and "t4"."cv" = "t3"."cv"
-  and "t4"."ai" < 0::int
-  INNER JOIN "w" as "t5" INDEXED BY "ix_g" ON "t5"."x" = "t4"."ag"
-  and "t5"."cv" = "t4"."cv"
-  and "t5"."db" is null
-  and "t5"."da" is null
-  INNER JOIN "l" as "t6" INDEXED BY "ix_d" ON "t6"."ag" = "t5"."bs"
-  and "t6"."cv" = "t5"."cv"
-  and coalesce ("t6"."bb"::int, 0::int) <> 1::int
-  LEFT JOIN "x" as "t7" ON "t7"."b" = "t6"."ag"
-  and "t7"."cv" = "t6"."cv"
-  LEFT JOIN "f" as "t8" ON "t8"."cw" = "t6"."cw"
-WHERE
-  "t8"."z" = 4::int
-  and "t3"."aw" = 3::int
-  and "t3"."cq" = 4::int
-''
-plan:
-    [2] SEARCH TABLE l USING COVERING INDEX ix_z (cv=? AND cs>? AND cs<?) (~1 row)
-    [3] SEARCH TABLE l USING COVERING INDEX ix_aa (cv=? AND a>? AND a<?) (~1 row)
-    [1] COMPOUND SUBQUERIES 2 AND 3 (UNION ALL)
-    [0] SCAN SUBQUERY 1 AS t0 (~1 row)
-        [0] SEARCH TABLE x AS t1 USING COVERING INDEX ix_h (cv=? AND b=?) (~1 row)
-            [0] SEARCH TABLE v AS t4 USING COVERING INDEX ix_f (b=? AND cv=?) (~8 rows)
-                [0] SEARCH TABLE y AS t3 USING COVERING INDEX ix_i (cv=? AND ag=?) (~6 rows)
-                    [0] SEARCH TABLE w AS t5 USING COVERING INDEX ix_g (x=? AND cv=?) (~7 rows)
-                        [0] SEARCH TABLE l AS t6 USING COVERING INDEX ix_d (cv=? AND ag=?) (~8 rows)
-                            [0] SEARCH TABLE x AS t7 USING COVERING INDEX ix_h (cv=? AND b=?) (~1 row)
-                                [0] SEARCH TABLE f AS t8 USING PRIMARY KEY (cw=?) (~1 row)
-    [0] USE TEMP B-TREE FOR ORDER BY
-''
-buckets <= [1-3000]
-''
 ╭────────────────────────────────────────╮
-│ 2. Query (CONST-FILTERED STORAGE, 1/1) │
+│ 1. Query (CONST-FILTERED STORAGE, 1/1) │
 ╰────────────────────────────────────────╯
 ''
 SELECT
@@ -11577,147 +10987,160 @@ SELECT
 FROM
   (
     SELECT
-      "COL_0",
-      "COL_1",
-      "COL_2",
-      "COL_3",
-      "COL_4",
-      "COL_5",
-      "COL_6",
-      "COL_7",
-      "COL_8",
-      "COL_9",
-      "COL_10"
-    FROM
-      "_tmp_9561785986584625837_1136"
-  ) as "cte1"
-UNION ALL
-SELECT
-  *
-FROM
-  (
-    SELECT
-      "t9"."cv",
-      "t9"."ag" as "b",
-      "t9"."ay",
-      coalesce ("t3"."bg"::text, "t9"."bg"::text) as "bg",
-      coalesce ("t3"."cu"::int, "t9"."cu"::int) as "cu",
-      "t9"."cw",
-      coalesce ("t9"."co"::int, "t9"."cm"::int, 0::int) as "ac",
-      "t9"."cn" as "ae",
-      to_char ("t9"."cl"::datetime, '%Y-%m-%d'::text) as "ab",
-      CASE
-        WHEN not "t9"."co" is null THEN 0::int
-        ELSE 1::int
-      END as "c9",
-      coalesce (
-        (
-          "t9"."d" * coalesce ("t8"."cj"::decimal, 0.0::decimal) * CASE
-            WHEN not "t9"."h" is null THEN (-1)::int
-            ELSE 1::int
-          END
-        )::decimal,
-        0.0::decimal
-      ) as "d"
-    FROM
-      "n" as "t9"
-      LEFT JOIN "y" as "t3" INDEXED BY "ix_i" ON "t9"."au" = "t3"."ag"
-      and "t3"."cv" = "t9"."cv"
-      LEFT JOIN "f" as "t8" ON "t9"."cw" = "t8"."cw"
-      LEFT JOIN "n" as "t10" INDEXED BY "ix_e" ON "t10"."h" = "t9"."ag"
-      and "t10"."cv" = "t3"."cv"
-      LEFT JOIN "h" as "t11" ON "t9"."cu" = "t11"."cu"
-    WHERE
-      "t9"."cv" = 4797271::int
-      and coalesce ("t9"."cs"::datetime, "t9"."a"::datetime) = '2023-02-17 0:00:00.0 +00:00:00'::datetime
-      and "t8"."z" = 4::int
-      and coalesce ("t3"."aw"::int, "t9"."bf"::int) = 3::int
-      and coalesce ("t3"."cq"::int, "t11"."cq"::int) = 4::int
-  ) as "cte2"
-''
-plan:
-    [1] SCAN TABLE _tmp_9561785986584625837_1136 (~1048576 rows)
-    [2] SEARCH TABLE n AS t9 USING COVERING INDEX ix_al (cv=?) (~9 rows)
-        [2] SEARCH TABLE y AS t3 USING COVERING INDEX ix_i (cv=? AND ag=?) (~8 rows)
-            [2] SEARCH TABLE f AS t8 USING PRIMARY KEY (cw=?) (~1 row)
-                [2] SEARCH TABLE n AS t10 USING COVERING INDEX ix_e (cv=? AND h=?) (~8 rows)
-                    [2] SEARCH TABLE h AS t11 USING PRIMARY KEY (cu=?) (~1 row)
-    [0] COMPOUND SUBQUERIES 1 AND 2 (UNION ALL)
-''
-buckets = [874]
-''
-╭──────────────────────────╮
-│ 3. Query (WHOLE STORAGE) │
-╰──────────────────────────╯
-''
-SELECT
-  "cte3"."COL_0" as "cv",
-  "cte3"."COL_1" as "b",
-  "cte3"."COL_2" as "ay",
-  "cte3"."COL_3" as "bg",
-  "cte3"."COL_4" as "cu",
-  "cte3"."COL_5" as "cw",
-  "cte3"."COL_6" as "ac",
-  "cte3"."COL_7" as "ae",
-  "cte3"."COL_8" as "ab",
-  "cte3"."COL_9" as "c9",
-  "cte3"."COL_10" as "d",
-  "t12"."cv",
-  "t12"."ay",
-  "t12"."bucket_id",
-  "t12"."cx"
-FROM
-  (
-    SELECT
-      "COL_0",
-      "COL_1",
-      "COL_2",
-      "COL_3",
-      "COL_4",
-      "COL_5",
-      "COL_6",
-      "COL_7",
-      "COL_8",
-      "COL_9",
-      "COL_10"
-    FROM
-      "_tmp_3319467541960022070_3136"
-  ) as "cte3"
-  INNER JOIN "ad" as "t12" ON "t12"."cv" = "cte3"."COL_0"
-  and "t12"."ay" = "cte3"."COL_2"
-''
-plan:
-    [0] SCAN TABLE _tmp_3319467541960022070_3136 (~1048576 rows)
-        [0] SEARCH TABLE ad AS t12 USING PRIMARY KEY (cv=? AND ay=?) (~1 row)
-''
-buckets <= [1-3000]
-''
-╭───────────────────╮
-│ 4. Query (ROUTER) │
-╰───────────────────╯
-''
-SELECT
-  *
-FROM
-  (
-    SELECT
-      "unnamed_join"."COL_0" as "cv",
-      "unnamed_join"."COL_1" as "b",
-      "unnamed_join"."COL_2" as "ay",
-      "unnamed_join"."COL_3" as "bg",
-      "unnamed_join"."COL_4" as "cu",
-      "unnamed_join"."COL_5" as "cw",
-      "unnamed_join"."COL_6" as "ac",
-      "unnamed_join"."COL_7" as "ae",
-      "unnamed_join"."COL_8" as "ab",
-      "unnamed_join"."COL_9" as "c9",
-      "unnamed_join"."COL_10" as "d",
-      "unnamed_join"."COL_14" as "cx",
+      "cte3"."cv",
+      "cte3"."b",
+      "cte3"."ay",
+      "cte3"."bg",
+      "cte3"."cu",
+      "cte3"."cw",
+      "cte3"."ac",
+      "cte3"."ae",
+      "cte3"."ab",
+      "cte3"."c9",
+      "cte3"."d",
+      "t12"."cx",
       row_number () OVER (
         ORDER BY
-          "unnamed_join"."COL_1" DESC) as "c11"
+          "cte3"."b" DESC) as "c11"
     FROM
-      "_tmp_8421059933281536416_4136" as "unnamed_join"
+      (
+        SELECT
+          *
+        FROM
+          (
+            SELECT
+              "t6"."cv",
+              "t6"."ag" as "b",
+              "t3"."ay",
+              "t3"."bg",
+              "t6"."cu",
+              "t6"."cw",
+              coalesce ("t6"."co"::int, "t6"."cm"::int, 0::int) as "ac",
+              CASE
+                WHEN not "t6"."co" is null
+                or not "t6"."cm" is null THEN "t6"."cn"
+                ELSE '0000'::text
+              END as "ae",
+              to_char ("t6"."cl"::datetime, '%Y-%m-%d'::text) as "ab",
+              CASE
+                WHEN not "t6"."co" is null THEN 0::int
+                WHEN not "t6"."cm" is null THEN 1::int
+                ELSE 2::int
+              END as "c9",
+              "t5"."d"
+            FROM
+              (
+                SELECT
+                  "ag",
+                  "au",
+                  "cv"
+                FROM
+                  (
+                    SELECT
+                      "t0"."ag",
+                      "t0"."au",
+                      "t0"."cv"
+                    FROM
+                      (
+                        SELECT
+                          "l"."ag",
+                          "l"."au",
+                          "l"."cv"
+                        FROM
+                          "l"
+                        WHERE
+                          "l"."cv" = 4797271::int
+                          and "l"."cs" >= '2023-02-17 0:00:00.0 +00:00:00'::datetime
+                          and "l"."cs" < '2023-02-18 0:00:00.0 +00:00:00'::datetime
+                          and coalesce ("l"."bb"::int, 0::int) <> 1::int
+                        UNION ALL
+                        SELECT
+                          "l"."ag",
+                          "l"."au",
+                          "l"."cv"
+                        FROM
+                          "l"
+                        WHERE
+                          "l"."cv" = 4797271::int
+                          and "l"."cs" is null
+                          and "l"."a" >= '2023-02-17 0:00:00.0 +00:00:00'::datetime
+                          and "l"."a" < '2023-02-18 0:00:00.0 +00:00:00'::datetime
+                          and coalesce ("l"."bb"::int, 0::int) <> 1::int
+                      ) as "t0"
+                      LEFT JOIN "x" as "t1" ON "t1"."b" = "t0"."ag"
+                      and "t1"."cv" = "t0"."cv"
+                    WHERE
+                      "t1"."b" is null
+                  )
+                ORDER BY
+                  "ag"
+              ) as "t2"
+              INNER JOIN "y" as "t3" INDEXED BY "ix_i" ON "t3"."ag" = "t2"."au"
+              and "t3"."cv" = "t2"."cv"
+              INNER JOIN "v" as "t4" INDEXED BY "ix_f" ON "t4"."b" = "t2"."ag"
+              and "t4"."cv" = "t3"."cv"
+              and "t4"."ai" < 0::int
+              INNER JOIN "w" as "t5" INDEXED BY "ix_g" ON "t5"."x" = "t4"."ag"
+              and "t5"."cv" = "t4"."cv"
+              and "t5"."db" is null
+              and "t5"."da" is null
+              INNER JOIN "l" as "t6" INDEXED BY "ix_d" ON "t6"."ag" = "t5"."bs"
+              and "t6"."cv" = "t5"."cv"
+              and coalesce ("t6"."bb"::int, 0::int) <> 1::int
+              LEFT JOIN "x" as "t7" ON "t7"."b" = "t6"."ag"
+              and "t7"."cv" = "t6"."cv"
+              LEFT JOIN "f" as "t8" ON "t8"."cw" = "t6"."cw"
+            WHERE
+              "t8"."z" = 4::int
+              and "t3"."aw" = 3::int
+              and "t3"."cq" = 4::int
+          ) as "cte1"
+        UNION ALL
+        SELECT
+          *
+        FROM
+          (
+            SELECT
+              "t9"."cv",
+              "t9"."ag" as "b",
+              "t9"."ay",
+              coalesce ("t3"."bg"::text, "t9"."bg"::text) as "bg",
+              coalesce ("t3"."cu"::int, "t9"."cu"::int) as "cu",
+              "t9"."cw",
+              coalesce ("t9"."co"::int, "t9"."cm"::int, 0::int) as "ac",
+              "t9"."cn" as "ae",
+              to_char ("t9"."cl"::datetime, '%Y-%m-%d'::text) as "ab",
+              CASE
+                WHEN not "t9"."co" is null THEN 0::int
+                ELSE 1::int
+              END as "c9",
+              coalesce (
+                (
+                  "t9"."d" * coalesce ("t8"."cj"::decimal, 0.0::decimal) * CASE
+                    WHEN not "t9"."h" is null THEN (-1)::int
+                    ELSE 1::int
+                  END
+                )::decimal,
+                0.0::decimal
+              ) as "d"
+            FROM
+              "n" as "t9"
+              LEFT JOIN "y" as "t3" INDEXED BY "ix_i" ON "t9"."au" = "t3"."ag"
+              and "t3"."cv" = "t9"."cv"
+              LEFT JOIN "f" as "t8" ON "t9"."cw" = "t8"."cw"
+              LEFT JOIN "n" as "t10" INDEXED BY "ix_e" ON "t10"."h" = "t9"."ag"
+              and "t10"."cv" = "t3"."cv"
+              LEFT JOIN "h" as "t11" ON "t9"."cu" = "t11"."cu"
+            WHERE
+              "t9"."cv" = 4797271::int
+              and coalesce ("t9"."cs"::datetime, "t9"."a"::datetime) = '2023-02-17 0:00:00.0 +00:00:00'::datetime
+              and "t8"."z" = 4::int
+              and coalesce ("t3"."aw"::int, "t9"."bf"::int) = 3::int
+              and coalesce ("t3"."cq"::int, "t11"."cq"::int) = 4::int
+          ) as "cte2"
+      ) as "cte3"
+      LEFT JOIN "ad" as "t12" ON "t12"."cv" = "cte3"."cv"
+      and "t12"."ay" = "cte3"."ay"
   ) as "cte4"
 WHERE
   "cte4"."c11" > 0::int
@@ -11725,18 +11148,37 @@ LIMIT
   10
 ''
 plan:
-    [2] SCAN TABLE _tmp_8421059933281536416_4136 AS unnamed_join (~1048576 rows)
+    [6] SEARCH TABLE l USING COVERING INDEX ix_z (cv=? AND cs>? AND cs<?) (~1 row)
+    [7] SEARCH TABLE l USING COVERING INDEX ix_aa (cv=? AND a>? AND a<?) (~1 row)
+    [5] COMPOUND SUBQUERIES 6 AND 7 (UNION ALL)
+    [4] SCAN SUBQUERY 5 AS t0 (~1 row)
+        [4] SEARCH TABLE x AS t1 USING COVERING INDEX ix_h (cv=? AND b=?) (~1 row)
+            [4] SEARCH TABLE v AS t4 USING COVERING INDEX ix_f (b=? AND cv=?) (~8 rows)
+                [4] SEARCH TABLE y AS t3 USING COVERING INDEX ix_i (cv=? AND ag=?) (~6 rows)
+                    [4] SEARCH TABLE w AS t5 USING COVERING INDEX ix_g (x=? AND cv=?) (~7 rows)
+                        [4] SEARCH TABLE l AS t6 USING COVERING INDEX ix_d (cv=? AND ag=?) (~8 rows)
+                            [4] SEARCH TABLE x AS t7 USING COVERING INDEX ix_h (cv=? AND b=?) (~1 row)
+                                [4] SEARCH TABLE f AS t8 USING PRIMARY KEY (cw=?) (~1 row)
+    [4] USE TEMP B-TREE FOR ORDER BY
+    [8] SEARCH TABLE n AS t9 USING COVERING INDEX ix_al (cv=?) (~9 rows)
+        [8] SEARCH TABLE y AS t3 USING COVERING INDEX ix_i (cv=? AND ag=?) (~8 rows)
+            [8] SEARCH TABLE f AS t8 USING PRIMARY KEY (cw=?) (~1 row)
+                [8] SEARCH TABLE n AS t10 USING COVERING INDEX ix_e (cv=? AND h=?) (~8 rows)
+                    [8] SEARCH TABLE h AS t11 USING PRIMARY KEY (cu=?) (~1 row)
+    [3] COMPOUND SUBQUERIES 4 AND 8 (UNION ALL)
+    [2] SCAN SUBQUERY 3 AS cte3 (~1 row)
+        [2] SEARCH TABLE ad AS t12 USING PRIMARY KEY (cv=? AND ay=?) (~1 row)
     [2] USE TEMP B-TREE FOR ORDER BY
     [1] SCAN SUBQUERY 2 (~1 row)
     [0] SCAN SUBQUERY 1 AS cte4 (~1 row)
 ''
-buckets = any
+buckets = [874]
 ''
 ──────────────────────────────────────────────────────────────────────
  # Buckets                                                            
 ──────────────────────────────────────────────────────────────────────
 ''
-buckets <= [1-3000]
+buckets = [874]
 
 -- TEST: corpus-explain-q50
 -- SQL:
@@ -11835,21 +11277,15 @@ FROM
 ──────────────────────────────────────────────────────────────────────
 ''
 projection (
-  sum(count_1::int::int)::int::int -> c1,
-  sum(sum_2::decimal::decimal)::decimal -> c2
+  count(*)::int -> c1,
+  sum(t12.d::decimal::decimal)::decimal -> c2
 )
-  motion [policy: full, program: ReshardIfNeeded]
-    projection (
-      count(*)::int -> count_1,
-      sum(t12.d::decimal::decimal)::decimal -> sum_2
-    )
-      scan t12
-        union all
-          motion [policy: local, program: SerializeAsEmptyTable(true)]
-            projection (cte1.d::decimal -> d)
-              scan cte cte1($1)
-          projection (cte2.d::decimal -> d)
-            scan cte cte2($2)
+  scan t12
+    union all
+      projection (cte1.d::decimal -> d)
+        scan cte cte1($1)
+      projection (cte2.d::decimal -> d)
+        scan cte cte2($2)
 subquery $0:
   projection (ag::int, au::int, cv::int)
     order by (ag::int)
@@ -11876,48 +11312,47 @@ subquery $0:
               scan l -> t0
               scan x -> t1
 subquery $1:
-  motion [policy: full, program: ReshardIfNeeded]
-    projection (t5.d::decimal -> d)
-      selection (
-        (
-          t8.z::int = 4::int
-          and t3.aw::int = 3::int
-          and t3.cq::int = 4::int
-        )
+  projection (t5.d::decimal -> d)
+    selection (
+      (
+        t8.z::int = 4::int
+        and t3.aw::int = 3::int
+        and t3.cq::int = 4::int
       )
-        left join on (t8.cw::int = t6.cw::int)
-          left join on (
-            ROW(t6.ag::int, t6.cv::int) = ROW(t7.b::int, t7.cv::int)
+    )
+      left join on (t8.cw::int = t6.cw::int)
+        left join on (
+          ROW(t6.ag::int, t6.cv::int) = ROW(t7.b::int, t7.cv::int)
+        )
+          join on (
+            (
+              ROW(t5.bs::int, t5.cv::int) = ROW(t6.ag::int, t6.cv::int)
+              and coalesce(t6.bb::int::int, 0::int)::int <> 1::int
+            )
           )
             join on (
               (
-                ROW(t5.bs::int, t5.cv::int) = ROW(t6.ag::int, t6.cv::int)
-                and coalesce(t6.bb::int::int, 0::int)::int <> 1::int
+                ROW(t4.ag::int, t4.cv::int) = ROW(t5.x::int, t5.cv::int)
+                and t5.db::int is null
+                and t5.da::int is null
               )
             )
               join on (
                 (
-                  ROW(t4.ag::int, t4.cv::int) = ROW(t5.x::int, t5.cv::int)
-                  and t5.db::int is null
-                  and t5.da::int is null
+                  ROW(t2.ag::int, t3.cv::int) = ROW(t4.b::int, t4.cv::int)
+                  and t4.ai::decimal < 0::int
                 )
               )
                 join on (
-                  (
-                    ROW(t2.ag::int, t3.cv::int) = ROW(t4.b::int, t4.cv::int)
-                    and t4.ai::decimal < 0::int
-                  )
+                  ROW(t2.au::int, t2.cv::int) = ROW(t3.ag::int, t3.cv::int)
                 )
-                  join on (
-                    ROW(t2.au::int, t2.cv::int) = ROW(t3.ag::int, t3.cv::int)
-                  )
-                    scan cte t2($0)
-                    scan y -> t3
-                  scan v -> t4
-                scan w -> t5 (indexed by ix_g)
-              scan l -> t6
-            scan x -> t7
-          scan f -> t8
+                  scan cte t2($0)
+                  scan y -> t3
+                scan v -> t4
+              scan w -> t5 (indexed by ix_g)
+            scan l -> t6
+          scan x -> t7
+        scan f -> t8
 subquery $2:
   projection (
     coalesce(
@@ -11960,76 +11395,13 @@ subquery $2:
  # Raw plan                                                           
 ──────────────────────────────────────────────────────────────────────
 ''
-╭──────────────────────────╮
-│ 1. Query (WHOLE STORAGE) │
-╰──────────────────────────╯
-''
-SELECT
-  "t5"."d"
-FROM
-  (
-    SELECT
-      "ag",
-      "au",
-      "cv"
-    FROM
-      (
-        SELECT
-          "t0"."ag",
-          "t0"."au",
-          "t0"."cv"
-        FROM
-          "l" as "t0"
-          LEFT JOIN "x" as "t1" ON "t1"."b" = "t0"."ag"
-          and "t1"."cv" = "t0"."cv"
-        WHERE
-          "t0"."cv" = 4797271::int
-          and coalesce ("t0"."cs"::datetime, "t0"."a"::datetime) = '2023-02-13 0:00:00.0 +00:00:00'::datetime
-          and coalesce ("t0"."bb"::int, 0::int) <> 1::int
-          and "t1"."b" is null
-      )
-    ORDER BY
-      "ag"
-  ) as "t2"
-  INNER JOIN "y" as "t3" ON "t3"."ag" = "t2"."au"
-  and "t3"."cv" = "t2"."cv"
-  INNER JOIN "v" as "t4" ON "t4"."b" = "t2"."ag"
-  and "t4"."cv" = "t3"."cv"
-  and "t4"."ai" < 0::int
-  INNER JOIN "w" as "t5" INDEXED BY "ix_g" ON "t5"."x" = "t4"."ag"
-  and "t5"."cv" = "t4"."cv"
-  and "t5"."db" is null
-  and "t5"."da" is null
-  INNER JOIN "l" as "t6" ON "t6"."ag" = "t5"."bs"
-  and "t6"."cv" = "t5"."cv"
-  and coalesce ("t6"."bb"::int, 0::int) <> 1::int
-  LEFT JOIN "x" as "t7" ON "t7"."b" = "t6"."ag"
-  and "t7"."cv" = "t6"."cv"
-  LEFT JOIN "f" as "t8" ON "t8"."cw" = "t6"."cw"
-WHERE
-  "t8"."z" = 4::int
-  and "t3"."aw" = 3::int
-  and "t3"."cq" = 4::int
-''
-plan:
-    [0] SEARCH TABLE l AS t0 USING COVERING INDEX ix_d (cv=?) (~8 rows)
-        [0] SEARCH TABLE x AS t1 USING COVERING INDEX ix_h (cv=? AND b=?) (~1 row)
-            [0] SEARCH TABLE y AS t3 USING COVERING INDEX ix_i (cv=? AND ag=?) (~1 row)
-                [0] SEARCH TABLE v AS t4 USING COVERING INDEX ix_f (b=? AND cv=?) (~8 rows)
-                    [0] SEARCH TABLE w AS t5 USING COVERING INDEX ix_g (x=? AND cv=?) (~7 rows)
-                        [0] SEARCH TABLE l AS t6 USING COVERING INDEX ix_d (cv=? AND ag=?) (~1 row)
-                            [0] SEARCH TABLE x AS t7 USING COVERING INDEX ix_h (cv=? AND b=?) (~1 row)
-                                [0] SEARCH TABLE f AS t8 USING PRIMARY KEY (cw=?) (~1 row)
-''
-buckets <= [1-3000]
-''
 ╭────────────────────────────────────────╮
-│ 2. Query (CONST-FILTERED STORAGE, 1/1) │
+│ 1. Query (CONST-FILTERED STORAGE, 1/1) │
 ╰────────────────────────────────────────╯
 ''
 SELECT
-  count (*) as "count_1",
-  sum ("t12"."COL_0"::decimal) as "sum_2"
+  count (*) as "c1",
+  sum ("t12"."d"::decimal) as "c2"
 FROM
   (
     SELECT
@@ -12037,9 +11409,51 @@ FROM
     FROM
       (
         SELECT
-          "COL_0"
+          "t5"."d"
         FROM
-          "_tmp_4910050541376512671_0136"
+          (
+            SELECT
+              "ag",
+              "au",
+              "cv"
+            FROM
+              (
+                SELECT
+                  "t0"."ag",
+                  "t0"."au",
+                  "t0"."cv"
+                FROM
+                  "l" as "t0"
+                  LEFT JOIN "x" as "t1" ON "t1"."b" = "t0"."ag"
+                  and "t1"."cv" = "t0"."cv"
+                WHERE
+                  "t0"."cv" = 4797271::int
+                  and coalesce ("t0"."cs"::datetime, "t0"."a"::datetime) = '2023-02-13 0:00:00.0 +00:00:00'::datetime
+                  and coalesce ("t0"."bb"::int, 0::int) <> 1::int
+                  and "t1"."b" is null
+              )
+            ORDER BY
+              "ag"
+          ) as "t2"
+          INNER JOIN "y" as "t3" ON "t3"."ag" = "t2"."au"
+          and "t3"."cv" = "t2"."cv"
+          INNER JOIN "v" as "t4" ON "t4"."b" = "t2"."ag"
+          and "t4"."cv" = "t3"."cv"
+          and "t4"."ai" < 0::int
+          INNER JOIN "w" as "t5" INDEXED BY "ix_g" ON "t5"."x" = "t4"."ag"
+          and "t5"."cv" = "t4"."cv"
+          and "t5"."db" is null
+          and "t5"."da" is null
+          INNER JOIN "l" as "t6" ON "t6"."ag" = "t5"."bs"
+          and "t6"."cv" = "t5"."cv"
+          and coalesce ("t6"."bb"::int, 0::int) <> 1::int
+          LEFT JOIN "x" as "t7" ON "t7"."b" = "t6"."ag"
+          and "t7"."cv" = "t6"."cv"
+          LEFT JOIN "f" as "t8" ON "t8"."cw" = "t6"."cw"
+        WHERE
+          "t8"."z" = 4::int
+          and "t3"."aw" = 3::int
+          and "t3"."cq" = 4::int
       ) as "cte1"
     UNION ALL
     SELECT
@@ -12074,7 +11488,14 @@ FROM
   ) as "t12"
 ''
 plan:
-    [2] SCAN TABLE _tmp_4910050541376512671_0136 (~1048576 rows)
+    [2] SEARCH TABLE l AS t0 USING COVERING INDEX ix_d (cv=?) (~8 rows)
+        [2] SEARCH TABLE x AS t1 USING COVERING INDEX ix_h (cv=? AND b=?) (~1 row)
+            [2] SEARCH TABLE y AS t3 USING COVERING INDEX ix_i (cv=? AND ag=?) (~1 row)
+                [2] SEARCH TABLE v AS t4 USING COVERING INDEX ix_f (b=? AND cv=?) (~8 rows)
+                    [2] SEARCH TABLE w AS t5 USING COVERING INDEX ix_g (x=? AND cv=?) (~7 rows)
+                        [2] SEARCH TABLE l AS t6 USING COVERING INDEX ix_d (cv=? AND ag=?) (~1 row)
+                            [2] SEARCH TABLE x AS t7 USING COVERING INDEX ix_h (cv=? AND b=?) (~1 row)
+                                [2] SEARCH TABLE f AS t8 USING PRIMARY KEY (cw=?) (~1 row)
     [3] SEARCH TABLE n AS t9 USING COVERING INDEX ix_al (cv=?) (~9 rows)
         [3] SEARCH TABLE y AS t3 USING COVERING INDEX ix_i (cv=? AND ag=?) (~1 row)
             [3] SEARCH TABLE f AS t8 USING PRIMARY KEY (cw=?) (~1 row)
@@ -12085,26 +11506,11 @@ plan:
 ''
 buckets = [874]
 ''
-╭───────────────────╮
-│ 3. Query (ROUTER) │
-╰───────────────────╯
-''
-SELECT
-  sum ("COL_0"::int)::int as "c1",
-  sum ("COL_1"::decimal) as "c2"
-FROM
-  "_tmp_14739179749036457554_2136"
-''
-plan:
-    [0] SCAN TABLE _tmp_14739179749036457554_2136 (~1048576 rows)
-''
-buckets = any
-''
 ──────────────────────────────────────────────────────────────────────
  # Buckets                                                            
 ──────────────────────────────────────────────────────────────────────
 ''
-buckets <= [1-3000]
+buckets = [874]
 
 -- TEST: corpus-explain-q51
 -- SQL:
@@ -12221,16 +11627,15 @@ FROM
 ──────────────────────────────────────────────────────────────────────
 ''
 union all
-  motion [policy: segment([ref(cv)]), program: ReshardIfNeeded]
-    projection (
-      cte1.cv::int -> cv,
-      cte1.ay::text -> ay,
-      cte1.bg::text -> bg,
-      cte1.ah::text -> ah,
-      cte1.cu::int -> cu,
-      cte1.cx::text -> cx
-    )
-      scan cte cte1($1)
+  projection (
+    cte1.cv::int -> cv,
+    cte1.ay::text -> ay,
+    cte1.bg::text -> bg,
+    cte1.ah::text -> ah,
+    cte1.cu::int -> cu,
+    cte1.cx::text -> cx
+  )
+    scan cte cte1($1)
   projection (
     cte2.cv::int -> cv,
     cte2.ay::text -> ay,
@@ -12284,78 +11689,53 @@ subquery $0:
         scan x -> t1
 subquery $1:
   projection (
-    gr_expr_1::int -> cv,
-    gr_expr_2::text -> ay,
-    gr_expr_3::text -> bg,
-    gr_expr_4::text -> ah,
-    gr_expr_5::int -> cu,
-    gr_expr_6::text -> cx
+    t6.cv::int -> cv,
+    t3.ay::text -> ay,
+    t3.bg::text -> bg,
+    t3.ah::text -> ah,
+    t6.cu::int -> cu,
+    t8.cx::text -> cx
   )
-    group by (
-      gr_expr_1::int,
-      gr_expr_2::text,
-      gr_expr_3::text,
-      gr_expr_4::text,
-      gr_expr_5::int,
-      gr_expr_6::text
+    selection (
+      (
+        t7.z::int = 4::int
+        and t3.aw::int = 3::int
+        and t3.cq::int = 4::int
+      )
     )
-      motion [policy: full, program: ReshardIfNeeded]
-        projection (
-          t6.cv::int -> gr_expr_1,
-          t3.ay::text -> gr_expr_2,
-          t3.bg::text -> gr_expr_3,
-          t3.ah::text -> gr_expr_4,
-          t6.cu::int -> gr_expr_5,
-          t8.cx::text -> gr_expr_6
-        )
-          group by (
-            t6.cv::int,
-            t3.ay::text,
-            t3.bg::text,
-            t3.ah::text,
-            t6.cu::int,
-            t8.cx::text
+      left join on (
+        ROW(t3.cv::int, t3.ay::text) = ROW(t8.cv::int, t8.ay::text)
+      )
+        left join on (t7.cw::int = t6.cw::int)
+          join on (
+            (
+              ROW(t5.bs::int, t5.cv::int) = ROW(t6.ag::int, t6.cv::int)
+              and coalesce(t6.bb::int::int, 0::int)::int <> 1::int
+            )
           )
-            selection (
+            join on (
               (
-                t7.z::int = 4::int
-                and t3.aw::int = 3::int
-                and t3.cq::int = 4::int
+                ROW(t4.cv::int, t4.ag::int) = ROW(t5.cv::int, t5.x::int)
+                and t5.db::int is null
+                and t5.da::int is null
               )
             )
-              left join on (
-                ROW(t3.cv::int, t3.ay::text) = ROW(t8.cv::int, t8.ay::text)
+              join on (
+                (
+                  ROW(t2.ag::int, t3.cv::int) = ROW(t4.b::int, t4.cv::int)
+                  and t4.ai::decimal < 0::int
+                )
               )
-                left join on (t7.cw::int = t6.cw::int)
-                  join on (
-                    (
-                      ROW(t5.bs::int, t5.cv::int) = ROW(t6.ag::int, t6.cv::int)
-                      and coalesce(t6.bb::int::int, 0::int)::int <> 1::int
-                    )
-                  )
-                    join on (
-                      (
-                        ROW(t4.cv::int, t4.ag::int) = ROW(t5.cv::int, t5.x::int)
-                        and t5.db::int is null
-                        and t5.da::int is null
-                      )
-                    )
-                      join on (
-                        (
-                          ROW(t2.ag::int, t3.cv::int) = ROW(t4.b::int, t4.cv::int)
-                          and t4.ai::decimal < 0::int
-                        )
-                      )
-                        join on (
-                          ROW(t2.au::int, t2.cv::int) = ROW(t3.ag::int, t3.cv::int)
-                        )
-                          scan cte t2($0)
-                          scan y -> t3 (indexed by ix_i)
-                        scan v -> t4 (indexed by ix_f)
-                      scan w -> t5 (indexed by ix_g)
-                    scan l -> t6 (indexed by ix_d)
-                  scan f -> t7
-                scan ad -> t8
+                join on (
+                  ROW(t2.au::int, t2.cv::int) = ROW(t3.ag::int, t3.cv::int)
+                )
+                  scan cte t2($0)
+                  scan y -> t3 (indexed by ix_i)
+                scan v -> t4 (indexed by ix_f)
+              scan w -> t5 (indexed by ix_g)
+            scan l -> t6 (indexed by ix_d)
+          scan f -> t7
+        scan ad -> t8
 subquery $2:
   projection (
     t9.cv::int -> cv,
@@ -12399,145 +11779,79 @@ subquery $2:
  # Raw plan                                                           
 ──────────────────────────────────────────────────────────────────────
 ''
-╭──────────────────────────╮
-│ 1. Query (WHOLE STORAGE) │
-╰──────────────────────────╯
-''
-SELECT
-  "t6"."cv" as "gr_expr_1",
-  "t3"."ay" as "gr_expr_2",
-  "t3"."bg" as "gr_expr_3",
-  "t3"."ah" as "gr_expr_4",
-  "t6"."cu" as "gr_expr_5",
-  "t8"."cx" as "gr_expr_6"
-FROM
-  (
-    SELECT
-      "t0"."ag",
-      "t0"."au",
-      "t0"."cv"
-    FROM
-      (
-        SELECT
-          "l"."ag",
-          "l"."au",
-          "l"."cv"
-        FROM
-          "l"
-        WHERE
-          "l"."cv" = 4797271::int
-          and "l"."cs" >= '2023-02-17 0:00:00.0 +00:00:00'::datetime
-          and "l"."cs" < '2023-02-18 0:00:00.0 +00:00:00'::datetime
-          and coalesce ("l"."bb"::int, 0::int) <> 1::int
-        UNION ALL
-        SELECT
-          "l"."ag",
-          "l"."au",
-          "l"."cv"
-        FROM
-          "l"
-        WHERE
-          "l"."cv" = 4797271::int
-          and "l"."cs" is null
-          and "l"."a" >= '2023-02-17 0:00:00.0 +00:00:00'::datetime
-          and "l"."a" < '2023-02-18 0:00:00.0 +00:00:00'::datetime
-          and coalesce ("l"."bb"::int, 0::int) <> 1::int
-      ) as "t0"
-      LEFT JOIN "x" as "t1" ON "t1"."b" = "t0"."ag"
-      and "t1"."cv" = "t0"."cv"
-    WHERE
-      "t1"."b" is null
-  ) as "t2"
-  INNER JOIN "y" as "t3" INDEXED BY "ix_i" ON "t3"."ag" = "t2"."au"
-  and "t3"."cv" = "t2"."cv"
-  INNER JOIN "v" as "t4" INDEXED BY "ix_f" ON "t4"."b" = "t2"."ag"
-  and "t4"."cv" = "t3"."cv"
-  and "t4"."ai" < 0::int
-  INNER JOIN "w" as "t5" INDEXED BY "ix_g" ON "t5"."x" = "t4"."ag"
-  and "t5"."db" is null
-  and "t5"."da" is null
-  and "t5"."cv" = "t4"."cv"
-  INNER JOIN "l" as "t6" INDEXED BY "ix_d" ON "t6"."ag" = "t5"."bs"
-  and "t6"."cv" = "t5"."cv"
-  and coalesce ("t6"."bb"::int, 0::int) <> 1::int
-  LEFT JOIN "f" as "t7" ON "t7"."cw" = "t6"."cw"
-  LEFT JOIN "ad" as "t8" ON "t8"."cv" = "t3"."cv"
-  and "t8"."ay" = "t3"."ay"
-WHERE
-  "t7"."z" = 4::int
-  and "t3"."aw" = 3::int
-  and "t3"."cq" = 4::int
-GROUP BY
-  "t6"."cv",
-  "t3"."ay",
-  "t3"."bg",
-  "t3"."ah",
-  "t6"."cu",
-  "t8"."cx"
-''
-plan:
-    [2] SEARCH TABLE l USING COVERING INDEX ix_z (cv=? AND cs>? AND cs<?) (~1 row)
-    [3] SEARCH TABLE l USING COVERING INDEX ix_aa (cv=? AND a>? AND a<?) (~1 row)
-    [1] COMPOUND SUBQUERIES 2 AND 3 (UNION ALL)
-    [0] SCAN SUBQUERY 1 AS t0 (~1 row)
-        [0] SEARCH TABLE x AS t1 USING COVERING INDEX ix_h (cv=? AND b=?) (~1 row)
-            [0] SEARCH TABLE v AS t4 USING COVERING INDEX ix_f (b=? AND cv=?) (~8 rows)
-                [0] SEARCH TABLE y AS t3 USING COVERING INDEX ix_i (cv=? AND ag=?) (~6 rows)
-                    [0] SEARCH TABLE w AS t5 USING COVERING INDEX ix_g (x=? AND cv=?) (~7 rows)
-                        [0] SEARCH TABLE l AS t6 USING COVERING INDEX ix_d (cv=? AND ag=?) (~8 rows)
-                            [0] SEARCH TABLE f AS t7 USING PRIMARY KEY (cw=?) (~1 row)
-                                [0] SEARCH TABLE ad AS t8 USING PRIMARY KEY (cv=? AND ay=?) (~1 row)
-    [0] USE TEMP B-TREE FOR GROUP BY
-''
-buckets <= [1-3000]
-''
-╭───────────────────╮
-│ 2. Query (ROUTER) │
-╰───────────────────╯
+╭────────────────────────────────────────╮
+│ 1. Query (CONST-FILTERED STORAGE, 1/1) │
+╰────────────────────────────────────────╯
 ''
 SELECT
   *
 FROM
   (
     SELECT DISTINCT
-      "COL_0" as "cv",
-      "COL_1" as "ay",
-      "COL_2" as "bg",
-      "COL_3" as "ah",
-      "COL_4" as "cu",
-      "COL_5" as "cx"
+      "t6"."cv",
+      "t3"."ay",
+      "t3"."bg",
+      "t3"."ah",
+      "t6"."cu",
+      "t8"."cx"
     FROM
-      "_tmp_7826367220410705672_0136"
-    GROUP BY
-      "COL_0",
-      "COL_1",
-      "COL_2",
-      "COL_3",
-      "COL_4",
-      "COL_5"
+      (
+        SELECT
+          "t0"."ag",
+          "t0"."au",
+          "t0"."cv"
+        FROM
+          (
+            SELECT
+              "l"."ag",
+              "l"."au",
+              "l"."cv"
+            FROM
+              "l"
+            WHERE
+              "l"."cv" = 4797271::int
+              and "l"."cs" >= '2023-02-17 0:00:00.0 +00:00:00'::datetime
+              and "l"."cs" < '2023-02-18 0:00:00.0 +00:00:00'::datetime
+              and coalesce ("l"."bb"::int, 0::int) <> 1::int
+            UNION ALL
+            SELECT
+              "l"."ag",
+              "l"."au",
+              "l"."cv"
+            FROM
+              "l"
+            WHERE
+              "l"."cv" = 4797271::int
+              and "l"."cs" is null
+              and "l"."a" >= '2023-02-17 0:00:00.0 +00:00:00'::datetime
+              and "l"."a" < '2023-02-18 0:00:00.0 +00:00:00'::datetime
+              and coalesce ("l"."bb"::int, 0::int) <> 1::int
+          ) as "t0"
+          LEFT JOIN "x" as "t1" ON "t1"."b" = "t0"."ag"
+          and "t1"."cv" = "t0"."cv"
+        WHERE
+          "t1"."b" is null
+      ) as "t2"
+      INNER JOIN "y" as "t3" INDEXED BY "ix_i" ON "t3"."ag" = "t2"."au"
+      and "t3"."cv" = "t2"."cv"
+      INNER JOIN "v" as "t4" INDEXED BY "ix_f" ON "t4"."b" = "t2"."ag"
+      and "t4"."cv" = "t3"."cv"
+      and "t4"."ai" < 0::int
+      INNER JOIN "w" as "t5" INDEXED BY "ix_g" ON "t5"."x" = "t4"."ag"
+      and "t5"."db" is null
+      and "t5"."da" is null
+      and "t5"."cv" = "t4"."cv"
+      INNER JOIN "l" as "t6" INDEXED BY "ix_d" ON "t6"."ag" = "t5"."bs"
+      and "t6"."cv" = "t5"."cv"
+      and coalesce ("t6"."bb"::int, 0::int) <> 1::int
+      LEFT JOIN "f" as "t7" ON "t7"."cw" = "t6"."cw"
+      LEFT JOIN "ad" as "t8" ON "t8"."cv" = "t3"."cv"
+      and "t8"."ay" = "t3"."ay"
+    WHERE
+      "t7"."z" = 4::int
+      and "t3"."aw" = 3::int
+      and "t3"."cq" = 4::int
   ) as "cte1"
-''
-plan:
-    [1] SCAN TABLE _tmp_7826367220410705672_0136 (~1048576 rows)
-    [1] USE TEMP B-TREE FOR GROUP BY
-    [1] USE TEMP B-TREE FOR DISTINCT
-    [0] SCAN SUBQUERY 1 AS cte1 (~1 row)
-''
-buckets = any
-''
-╭─────────────────────────────────────────╮
-│ 3. Query (DYN-FILTERED STORAGE, <= 1/1) │
-╰─────────────────────────────────────────╯
-''
-SELECT
-  "COL_0",
-  "COL_1",
-  "COL_2",
-  "COL_3",
-  "COL_4",
-  "COL_5"
-FROM
-  "_tmp_9052902575771189446_1136"
 UNION ALL
 SELECT
   *
@@ -12569,24 +11883,36 @@ FROM
   ) as "cte2"
 ''
 plan:
-    [1] SCAN TABLE _tmp_9052902575771189446_1136 (~1048576 rows)
-    [3] SEARCH TABLE n AS t9 USING COVERING INDEX ix_ao (cv=?) (~9 rows)
-        [3] SEARCH TABLE y AS t3 USING COVERING INDEX ix_i (cv=? AND ag=?) (~8 rows)
-            [3] SEARCH TABLE f AS t7 USING PRIMARY KEY (cw=?) (~1 row)
-                [3] SEARCH TABLE n AS t10 USING COVERING INDEX ix_e (cv=? AND h=?) (~8 rows)
-                    [3] SEARCH TABLE h AS t11 USING PRIMARY KEY (cu=?) (~1 row)
-                        [3] SEARCH TABLE ad AS t8 USING PRIMARY KEY (cv=? AND ay=?) (~1 row)
-    [3] USE TEMP B-TREE FOR DISTINCT
-    [2] SCAN SUBQUERY 3 AS cte2 (~1 row)
-    [0] COMPOUND SUBQUERIES 1 AND 2 (UNION ALL)
+    [4] SEARCH TABLE l USING COVERING INDEX ix_z (cv=? AND cs>? AND cs<?) (~1 row)
+    [5] SEARCH TABLE l USING COVERING INDEX ix_aa (cv=? AND a>? AND a<?) (~1 row)
+    [3] COMPOUND SUBQUERIES 4 AND 5 (UNION ALL)
+    [2] SCAN SUBQUERY 3 AS t0 (~1 row)
+        [2] SEARCH TABLE x AS t1 USING COVERING INDEX ix_h (cv=? AND b=?) (~1 row)
+            [2] SEARCH TABLE v AS t4 USING COVERING INDEX ix_f (b=? AND cv=?) (~8 rows)
+                [2] SEARCH TABLE y AS t3 USING COVERING INDEX ix_i (cv=? AND ag=?) (~6 rows)
+                    [2] SEARCH TABLE w AS t5 USING COVERING INDEX ix_g (x=? AND cv=?) (~7 rows)
+                        [2] SEARCH TABLE l AS t6 USING COVERING INDEX ix_d (cv=? AND ag=?) (~8 rows)
+                            [2] SEARCH TABLE f AS t7 USING PRIMARY KEY (cw=?) (~1 row)
+                                [2] SEARCH TABLE ad AS t8 USING PRIMARY KEY (cv=? AND ay=?) (~1 row)
+    [2] USE TEMP B-TREE FOR DISTINCT
+    [1] SCAN SUBQUERY 2 AS cte1 (~1 row)
+    [7] SEARCH TABLE n AS t9 USING COVERING INDEX ix_ao (cv=?) (~9 rows)
+        [7] SEARCH TABLE y AS t3 USING COVERING INDEX ix_i (cv=? AND ag=?) (~8 rows)
+            [7] SEARCH TABLE f AS t7 USING PRIMARY KEY (cw=?) (~1 row)
+                [7] SEARCH TABLE n AS t10 USING COVERING INDEX ix_e (cv=? AND h=?) (~8 rows)
+                    [7] SEARCH TABLE h AS t11 USING PRIMARY KEY (cu=?) (~1 row)
+                        [7] SEARCH TABLE ad AS t8 USING PRIMARY KEY (cv=? AND ay=?) (~1 row)
+    [7] USE TEMP B-TREE FOR DISTINCT
+    [6] SCAN SUBQUERY 7 AS cte2 (~1 row)
+    [0] COMPOUND SUBQUERIES 1 AND 6 (UNION ALL)
 ''
-buckets <= [874]
+buckets = [874]
 ''
 ──────────────────────────────────────────────────────────────────────
  # Buckets                                                            
 ──────────────────────────────────────────────────────────────────────
 ''
-buckets <= [1-3000]
+buckets = [874]
 
 -- TEST: corpus-explain-q52
 -- SQL:
@@ -13456,66 +12782,65 @@ subquery $0:
                       scan l
               scan x -> t1
 subquery $1:
-  motion [policy: full, program: ReshardIfNeeded]
-    projection (
-      t6.cv::int -> cv,
-      t6.ag::int -> b,
-      t3.ay::text -> ay,
-      t3.bg::text -> bg,
-      t6.cu::int -> cu,
-      t6.cw::int -> cw,
-      coalesce(t6.co::int::int, t6.cm::int::int, 0::int)::int -> ac,
-      case 
-        when not t6.co::int is null or not t6.cm::int is null then t6.cn::text
-        else '0000'::text
-      end -> ae,
-      to_char(t6.cl::datetime::datetime, '%Y-%m-%d'::text)::text -> ab,
-      case 
-        when not t6.co::int is null then 0::int
-        when not t6.cm::int is null then 1::int
-        else 2::int
-      end -> c9,
-      t5.d::decimal -> d
-    )
-      selection (
-        (
-          t8.z::int = 8::int
-          and t3.aw::int in ROW(42::int, 45::int)
-        )
+  projection (
+    t6.cv::int -> cv,
+    t6.ag::int -> b,
+    t3.ay::text -> ay,
+    t3.bg::text -> bg,
+    t6.cu::int -> cu,
+    t6.cw::int -> cw,
+    coalesce(t6.co::int::int, t6.cm::int::int, 0::int)::int -> ac,
+    case 
+      when not t6.co::int is null or not t6.cm::int is null then t6.cn::text
+      else '0000'::text
+    end -> ae,
+    to_char(t6.cl::datetime::datetime, '%Y-%m-%d'::text)::text -> ab,
+    case 
+      when not t6.co::int is null then 0::int
+      when not t6.cm::int is null then 1::int
+      else 2::int
+    end -> c9,
+    t5.d::decimal -> d
+  )
+    selection (
+      (
+        t8.z::int = 8::int
+        and t3.aw::int in ROW(42::int, 45::int)
       )
-        left join on (t8.cw::int = t6.cw::int)
-          left join on (
-            ROW(t6.ag::int, t6.cv::int) = ROW(t7.b::int, t7.cv::int)
+    )
+      left join on (t8.cw::int = t6.cw::int)
+        left join on (
+          ROW(t6.ag::int, t6.cv::int) = ROW(t7.b::int, t7.cv::int)
+        )
+          join on (
+            (
+              ROW(t5.bs::int, t5.cv::int) = ROW(t6.ag::int, t6.cv::int)
+              and coalesce(t6.bb::int::int, 0::int)::int <> 1::int
+            )
           )
             join on (
               (
-                ROW(t5.bs::int, t5.cv::int) = ROW(t6.ag::int, t6.cv::int)
-                and coalesce(t6.bb::int::int, 0::int)::int <> 1::int
+                ROW(t4.ag::int, t4.cv::int) = ROW(t5.x::int, t5.cv::int)
+                and t5.db::int is null
+                and t5.da::int is null
               )
             )
               join on (
                 (
-                  ROW(t4.ag::int, t4.cv::int) = ROW(t5.x::int, t5.cv::int)
-                  and t5.db::int is null
-                  and t5.da::int is null
+                  ROW(t2.ag::int, t3.cv::int) = ROW(t4.b::int, t4.cv::int)
+                  and t4.ai::decimal < 0::int
                 )
               )
                 join on (
-                  (
-                    ROW(t2.ag::int, t3.cv::int) = ROW(t4.b::int, t4.cv::int)
-                    and t4.ai::decimal < 0::int
-                  )
+                  ROW(t2.au::int, t2.cv::int) = ROW(t3.ag::int, t3.cv::int)
                 )
-                  join on (
-                    ROW(t2.au::int, t2.cv::int) = ROW(t3.ag::int, t3.cv::int)
-                  )
-                    scan cte t2($0)
-                    scan y -> t3 (indexed by ix_i)
-                  scan v -> t4 (indexed by ix_f)
-                scan w -> t5 (indexed by ix_g)
-              scan l -> t6 (indexed by ix_d)
-            scan x -> t7
-          scan f -> t8
+                  scan cte t2($0)
+                  scan y -> t3 (indexed by ix_i)
+                scan v -> t4 (indexed by ix_f)
+              scan w -> t5 (indexed by ix_g)
+            scan l -> t6 (indexed by ix_d)
+          scan x -> t7
+        scan f -> t8
 subquery $2:
   projection (
     t9.cv::int -> cv,
@@ -13566,189 +12891,63 @@ subquery $2:
           scan n -> t10 (indexed by ix_e)
         scan h -> t11
 subquery $3:
-  motion [policy: full, program: ReshardIfNeeded]
-    union all
-      motion [policy: local, program: SerializeAsEmptyTable(true)]
-        projection (
-          cte1.cv::int -> cv,
-          cte1.b::int -> b,
-          cte1.ay::text -> ay,
-          cte1.bg::text -> bg,
-          cte1.cu::int -> cu,
-          cte1.cw::int -> cw,
-          cte1.ac::int -> ac,
-          cte1.ae::text -> ae,
-          cte1.ab::text -> ab,
-          cte1.c9::int -> c9,
-          cte1.d::decimal -> d
-        )
-          scan cte cte1($1)
-      projection (
-        cte2.cv::int -> cv,
-        cte2.b::int -> b,
-        cte2.ay::text -> ay,
-        cte2.bg::text -> bg,
-        cte2.cu::int -> cu,
-        cte2.cw::int -> cw,
-        cte2.ac::int -> ac,
-        cte2.ae::text -> ae,
-        cte2.ab::text -> ab,
-        cte2.c9::int -> c9,
-        cte2.d::decimal -> d
-      )
-        scan cte cte2($2)
+  union all
+    projection (
+      cte1.cv::int -> cv,
+      cte1.b::int -> b,
+      cte1.ay::text -> ay,
+      cte1.bg::text -> bg,
+      cte1.cu::int -> cu,
+      cte1.cw::int -> cw,
+      cte1.ac::int -> ac,
+      cte1.ae::text -> ae,
+      cte1.ab::text -> ab,
+      cte1.c9::int -> c9,
+      cte1.d::decimal -> d
+    )
+      scan cte cte1($1)
+    projection (
+      cte2.cv::int -> cv,
+      cte2.b::int -> b,
+      cte2.ay::text -> ay,
+      cte2.bg::text -> bg,
+      cte2.cu::int -> cu,
+      cte2.cw::int -> cw,
+      cte2.ac::int -> ac,
+      cte2.ae::text -> ae,
+      cte2.ab::text -> ab,
+      cte2.c9::int -> c9,
+      cte2.d::decimal -> d
+    )
+      scan cte cte2($2)
 subquery $4:
   projection (
-    unnamed_join.cv::int -> cv,
-    unnamed_join.b::int -> b,
-    unnamed_join.ay::text -> ay,
-    unnamed_join.bg::text -> bg,
-    unnamed_join.cu::int -> cu,
-    unnamed_join.cw::int -> cw,
-    unnamed_join.ac::int -> ac,
-    unnamed_join.ae::text -> ae,
-    unnamed_join.ab::text -> ab,
-    unnamed_join.c9::int -> c9,
-    unnamed_join.d::decimal -> d,
-    unnamed_join.cx::text -> cx,
-    row_number() over (order by (unnamed_join.b::int desc) ) -> c11
+    cte3.cv::int -> cv,
+    cte3.b::int -> b,
+    cte3.ay::text -> ay,
+    cte3.bg::text -> bg,
+    cte3.cu::int -> cu,
+    cte3.cw::int -> cw,
+    cte3.ac::int -> ac,
+    cte3.ae::text -> ae,
+    cte3.ab::text -> ab,
+    cte3.c9::int -> c9,
+    cte3.d::decimal -> d,
+    t12.cx::text -> cx,
+    row_number() over (order by (cte3.b::int desc) ) -> c11
   )
-    motion [policy: full, program: AddMissingRowsForLeftJoin]
-      projection (
-        cte3.cv::int -> cv,
-        cte3.b::int -> b,
-        cte3.ay::text -> ay,
-        cte3.bg::text -> bg,
-        cte3.cu::int -> cu,
-        cte3.cw::int -> cw,
-        cte3.ac::int -> ac,
-        cte3.ae::text -> ae,
-        cte3.ab::text -> ab,
-        cte3.c9::int -> c9,
-        cte3.d::decimal -> d,
-        t12.cv::int -> cv,
-        t12.ay::text -> ay,
-        t12.bucket_id::int -> bucket_id,
-        t12.cx::text -> cx
-      )
-        join on (
-          ROW(cte3.cv::int, cte3.ay::text) = ROW(t12.cv::int, t12.ay::text)
-        )
-          scan cte cte3($3)
-          scan ad -> t12
+    left join on (
+      ROW(cte3.cv::int, cte3.ay::text) = ROW(t12.cv::int, t12.ay::text)
+    )
+      scan cte cte3($3)
+      scan ad -> t12
 ''
 ──────────────────────────────────────────────────────────────────────
  # Raw plan                                                           
 ──────────────────────────────────────────────────────────────────────
 ''
-╭──────────────────────────╮
-│ 1. Query (WHOLE STORAGE) │
-╰──────────────────────────╯
-''
-SELECT
-  "t6"."cv",
-  "t6"."ag" as "b",
-  "t3"."ay",
-  "t3"."bg",
-  "t6"."cu",
-  "t6"."cw",
-  coalesce ("t6"."co"::int, "t6"."cm"::int, 0::int) as "ac",
-  CASE
-    WHEN not "t6"."co" is null
-    or not "t6"."cm" is null THEN "t6"."cn"
-    ELSE '0000'::text
-  END as "ae",
-  to_char ("t6"."cl"::datetime, '%Y-%m-%d'::text) as "ab",
-  CASE
-    WHEN not "t6"."co" is null THEN 0::int
-    WHEN not "t6"."cm" is null THEN 1::int
-    ELSE 2::int
-  END as "c9",
-  "t5"."d"
-FROM
-  (
-    SELECT
-      "ag",
-      "au",
-      "cv"
-    FROM
-      (
-        SELECT
-          "t0"."ag",
-          "t0"."au",
-          "t0"."cv"
-        FROM
-          (
-            SELECT
-              "l"."ag",
-              "l"."au",
-              "l"."cv"
-            FROM
-              "l"
-            WHERE
-              "l"."cv" = 3023424::int
-              and "l"."cs" >= '2024-08-14 0:00:00.0 +00:00:00'::datetime
-              and "l"."cs" < '2024-08-15 0:00:00.0 +00:00:00'::datetime
-              and coalesce ("l"."bb"::int, 0::int) <> 1::int
-            UNION ALL
-            SELECT
-              "l"."ag",
-              "l"."au",
-              "l"."cv"
-            FROM
-              "l"
-            WHERE
-              "l"."cv" = 3023424::int
-              and "l"."cs" is null
-              and "l"."a" >= '2024-08-14 0:00:00.0 +00:00:00'::datetime
-              and "l"."a" < '2024-08-15 0:00:00.0 +00:00:00'::datetime
-              and coalesce ("l"."bb"::int, 0::int) <> 1::int
-          ) as "t0"
-          LEFT JOIN "x" as "t1" ON "t1"."b" = "t0"."ag"
-          and "t1"."cv" = "t0"."cv"
-        WHERE
-          "t1"."b" is null
-      )
-    ORDER BY
-      "ag"
-  ) as "t2"
-  INNER JOIN "y" as "t3" INDEXED BY "ix_i" ON "t3"."ag" = "t2"."au"
-  and "t3"."cv" = "t2"."cv"
-  INNER JOIN "v" as "t4" INDEXED BY "ix_f" ON "t4"."b" = "t2"."ag"
-  and "t4"."cv" = "t3"."cv"
-  and "t4"."ai" < 0::int
-  INNER JOIN "w" as "t5" INDEXED BY "ix_g" ON "t5"."x" = "t4"."ag"
-  and "t5"."cv" = "t4"."cv"
-  and "t5"."db" is null
-  and "t5"."da" is null
-  INNER JOIN "l" as "t6" INDEXED BY "ix_d" ON "t6"."ag" = "t5"."bs"
-  and "t6"."cv" = "t5"."cv"
-  and coalesce ("t6"."bb"::int, 0::int) <> 1::int
-  LEFT JOIN "x" as "t7" ON "t7"."b" = "t6"."ag"
-  and "t7"."cv" = "t6"."cv"
-  LEFT JOIN "f" as "t8" ON "t8"."cw" = "t6"."cw"
-WHERE
-  "t8"."z" = 8::int
-  and "t3"."aw" in (42::int, 45::int)
-''
-plan:
-    [2] SEARCH TABLE l USING COVERING INDEX ix_z (cv=? AND cs>? AND cs<?) (~1 row)
-    [3] SEARCH TABLE l USING COVERING INDEX ix_aa (cv=? AND a>? AND a<?) (~1 row)
-    [1] COMPOUND SUBQUERIES 2 AND 3 (UNION ALL)
-    [0] SCAN SUBQUERY 1 AS t0 (~1 row)
-        [0] SEARCH TABLE x AS t1 USING COVERING INDEX ix_h (cv=? AND b=?) (~1 row)
-            [0] SEARCH TABLE v AS t4 USING COVERING INDEX ix_f (b=? AND cv=?) (~8 rows)
-                [0] SEARCH TABLE y AS t3 USING COVERING INDEX ix_i (cv=? AND ag=?) (~7 rows)
-                    [0] SEARCH TABLE w AS t5 USING COVERING INDEX ix_g (x=? AND cv=?) (~7 rows)
-                        [0] SEARCH TABLE l AS t6 USING COVERING INDEX ix_d (cv=? AND ag=?) (~8 rows)
-                            [0] SEARCH TABLE x AS t7 USING COVERING INDEX ix_h (cv=? AND b=?) (~1 row)
-                                [0] SEARCH TABLE f AS t8 USING PRIMARY KEY (cw=?) (~1 row)
-    [0] USE TEMP B-TREE FOR ORDER BY
-''
-buckets <= [1-3000]
-''
 ╭────────────────────────────────────────╮
-│ 2. Query (CONST-FILTERED STORAGE, 1/1) │
+│ 1. Query (CONST-FILTERED STORAGE, 1/1) │
 ╰────────────────────────────────────────╯
 ''
 SELECT
@@ -13756,146 +12955,158 @@ SELECT
 FROM
   (
     SELECT
-      "COL_0",
-      "COL_1",
-      "COL_2",
-      "COL_3",
-      "COL_4",
-      "COL_5",
-      "COL_6",
-      "COL_7",
-      "COL_8",
-      "COL_9",
-      "COL_10"
-    FROM
-      "_tmp_14509981018619769933_1136"
-  ) as "cte1"
-UNION ALL
-SELECT
-  *
-FROM
-  (
-    SELECT
-      "t9"."cv",
-      "t9"."ag" as "b",
-      "t9"."ay",
-      coalesce ("t3"."bg"::text, "t9"."bg"::text) as "bg",
-      coalesce ("t3"."cu"::int, "t9"."cu"::int) as "cu",
-      "t9"."cw",
-      coalesce ("t9"."co"::int, "t9"."cm"::int, 0::int) as "ac",
-      "t9"."cn" as "ae",
-      to_char ("t9"."cl"::datetime, '%Y-%m-%d'::text) as "ab",
-      CASE
-        WHEN not "t9"."co" is null THEN 0::int
-        ELSE 1::int
-      END as "c9",
-      coalesce (
-        (
-          "t9"."d" * coalesce ("t8"."cj"::decimal, 0.0::decimal) * CASE
-            WHEN not "t9"."h" is null THEN (-1)::int
-            ELSE 1::int
-          END
-        )::decimal,
-        0.0::decimal
-      ) as "d"
-    FROM
-      "n" as "t9"
-      LEFT JOIN "y" as "t3" INDEXED BY "ix_i" ON "t9"."au" = "t3"."ag"
-      and "t3"."cv" = "t9"."cv"
-      LEFT JOIN "f" as "t8" ON "t9"."cw" = "t8"."cw"
-      LEFT JOIN "n" as "t10" INDEXED BY "ix_e" ON "t10"."h" = "t9"."ag"
-      and "t10"."cv" = "t3"."cv"
-      LEFT JOIN "h" as "t11" ON "t9"."cu" = "t11"."cu"
-    WHERE
-      "t9"."cv" = 3023424::int
-      and coalesce ("t9"."cs"::datetime, "t9"."a"::datetime) = '2024-08-14 0:00:00.0 +00:00:00'::datetime
-      and "t8"."z" = 8::int
-      and coalesce ("t3"."aw"::int, "t9"."bf"::int) in (42::int, 45::int)
-  ) as "cte2"
-''
-plan:
-    [1] SCAN TABLE _tmp_14509981018619769933_1136 (~1048576 rows)
-    [2] SEARCH TABLE n AS t9 USING COVERING INDEX ix_al (cv=?) (~9 rows)
-        [2] SEARCH TABLE y AS t3 USING COVERING INDEX ix_i (cv=? AND ag=?) (~8 rows)
-            [2] SEARCH TABLE f AS t8 USING PRIMARY KEY (cw=?) (~1 row)
-                [2] SEARCH TABLE n AS t10 USING COVERING INDEX ix_e (cv=? AND h=?) (~8 rows)
-                    [2] SEARCH TABLE h AS t11 USING PRIMARY KEY (cu=?) (~1 row)
-    [0] COMPOUND SUBQUERIES 1 AND 2 (UNION ALL)
-''
-buckets = [1222]
-''
-╭──────────────────────────╮
-│ 3. Query (WHOLE STORAGE) │
-╰──────────────────────────╯
-''
-SELECT
-  "cte3"."COL_0" as "cv",
-  "cte3"."COL_1" as "b",
-  "cte3"."COL_2" as "ay",
-  "cte3"."COL_3" as "bg",
-  "cte3"."COL_4" as "cu",
-  "cte3"."COL_5" as "cw",
-  "cte3"."COL_6" as "ac",
-  "cte3"."COL_7" as "ae",
-  "cte3"."COL_8" as "ab",
-  "cte3"."COL_9" as "c9",
-  "cte3"."COL_10" as "d",
-  "t12"."cv",
-  "t12"."ay",
-  "t12"."bucket_id",
-  "t12"."cx"
-FROM
-  (
-    SELECT
-      "COL_0",
-      "COL_1",
-      "COL_2",
-      "COL_3",
-      "COL_4",
-      "COL_5",
-      "COL_6",
-      "COL_7",
-      "COL_8",
-      "COL_9",
-      "COL_10"
-    FROM
-      "_tmp_3319467541960022070_3136"
-  ) as "cte3"
-  INNER JOIN "ad" as "t12" ON "t12"."cv" = "cte3"."COL_0"
-  and "t12"."ay" = "cte3"."COL_2"
-''
-plan:
-    [0] SCAN TABLE _tmp_3319467541960022070_3136 (~1048576 rows)
-        [0] SEARCH TABLE ad AS t12 USING PRIMARY KEY (cv=? AND ay=?) (~1 row)
-''
-buckets <= [1-3000]
-''
-╭───────────────────╮
-│ 4. Query (ROUTER) │
-╰───────────────────╯
-''
-SELECT
-  *
-FROM
-  (
-    SELECT
-      "unnamed_join"."COL_0" as "cv",
-      "unnamed_join"."COL_1" as "b",
-      "unnamed_join"."COL_2" as "ay",
-      "unnamed_join"."COL_3" as "bg",
-      "unnamed_join"."COL_4" as "cu",
-      "unnamed_join"."COL_5" as "cw",
-      "unnamed_join"."COL_6" as "ac",
-      "unnamed_join"."COL_7" as "ae",
-      "unnamed_join"."COL_8" as "ab",
-      "unnamed_join"."COL_9" as "c9",
-      "unnamed_join"."COL_10" as "d",
-      "unnamed_join"."COL_14" as "cx",
+      "cte3"."cv",
+      "cte3"."b",
+      "cte3"."ay",
+      "cte3"."bg",
+      "cte3"."cu",
+      "cte3"."cw",
+      "cte3"."ac",
+      "cte3"."ae",
+      "cte3"."ab",
+      "cte3"."c9",
+      "cte3"."d",
+      "t12"."cx",
       row_number () OVER (
         ORDER BY
-          "unnamed_join"."COL_1" DESC) as "c11"
+          "cte3"."b" DESC) as "c11"
     FROM
-      "_tmp_8421059933281536416_4136" as "unnamed_join"
+      (
+        SELECT
+          *
+        FROM
+          (
+            SELECT
+              "t6"."cv",
+              "t6"."ag" as "b",
+              "t3"."ay",
+              "t3"."bg",
+              "t6"."cu",
+              "t6"."cw",
+              coalesce ("t6"."co"::int, "t6"."cm"::int, 0::int) as "ac",
+              CASE
+                WHEN not "t6"."co" is null
+                or not "t6"."cm" is null THEN "t6"."cn"
+                ELSE '0000'::text
+              END as "ae",
+              to_char ("t6"."cl"::datetime, '%Y-%m-%d'::text) as "ab",
+              CASE
+                WHEN not "t6"."co" is null THEN 0::int
+                WHEN not "t6"."cm" is null THEN 1::int
+                ELSE 2::int
+              END as "c9",
+              "t5"."d"
+            FROM
+              (
+                SELECT
+                  "ag",
+                  "au",
+                  "cv"
+                FROM
+                  (
+                    SELECT
+                      "t0"."ag",
+                      "t0"."au",
+                      "t0"."cv"
+                    FROM
+                      (
+                        SELECT
+                          "l"."ag",
+                          "l"."au",
+                          "l"."cv"
+                        FROM
+                          "l"
+                        WHERE
+                          "l"."cv" = 3023424::int
+                          and "l"."cs" >= '2024-08-14 0:00:00.0 +00:00:00'::datetime
+                          and "l"."cs" < '2024-08-15 0:00:00.0 +00:00:00'::datetime
+                          and coalesce ("l"."bb"::int, 0::int) <> 1::int
+                        UNION ALL
+                        SELECT
+                          "l"."ag",
+                          "l"."au",
+                          "l"."cv"
+                        FROM
+                          "l"
+                        WHERE
+                          "l"."cv" = 3023424::int
+                          and "l"."cs" is null
+                          and "l"."a" >= '2024-08-14 0:00:00.0 +00:00:00'::datetime
+                          and "l"."a" < '2024-08-15 0:00:00.0 +00:00:00'::datetime
+                          and coalesce ("l"."bb"::int, 0::int) <> 1::int
+                      ) as "t0"
+                      LEFT JOIN "x" as "t1" ON "t1"."b" = "t0"."ag"
+                      and "t1"."cv" = "t0"."cv"
+                    WHERE
+                      "t1"."b" is null
+                  )
+                ORDER BY
+                  "ag"
+              ) as "t2"
+              INNER JOIN "y" as "t3" INDEXED BY "ix_i" ON "t3"."ag" = "t2"."au"
+              and "t3"."cv" = "t2"."cv"
+              INNER JOIN "v" as "t4" INDEXED BY "ix_f" ON "t4"."b" = "t2"."ag"
+              and "t4"."cv" = "t3"."cv"
+              and "t4"."ai" < 0::int
+              INNER JOIN "w" as "t5" INDEXED BY "ix_g" ON "t5"."x" = "t4"."ag"
+              and "t5"."cv" = "t4"."cv"
+              and "t5"."db" is null
+              and "t5"."da" is null
+              INNER JOIN "l" as "t6" INDEXED BY "ix_d" ON "t6"."ag" = "t5"."bs"
+              and "t6"."cv" = "t5"."cv"
+              and coalesce ("t6"."bb"::int, 0::int) <> 1::int
+              LEFT JOIN "x" as "t7" ON "t7"."b" = "t6"."ag"
+              and "t7"."cv" = "t6"."cv"
+              LEFT JOIN "f" as "t8" ON "t8"."cw" = "t6"."cw"
+            WHERE
+              "t8"."z" = 8::int
+              and "t3"."aw" in (42::int, 45::int)
+          ) as "cte1"
+        UNION ALL
+        SELECT
+          *
+        FROM
+          (
+            SELECT
+              "t9"."cv",
+              "t9"."ag" as "b",
+              "t9"."ay",
+              coalesce ("t3"."bg"::text, "t9"."bg"::text) as "bg",
+              coalesce ("t3"."cu"::int, "t9"."cu"::int) as "cu",
+              "t9"."cw",
+              coalesce ("t9"."co"::int, "t9"."cm"::int, 0::int) as "ac",
+              "t9"."cn" as "ae",
+              to_char ("t9"."cl"::datetime, '%Y-%m-%d'::text) as "ab",
+              CASE
+                WHEN not "t9"."co" is null THEN 0::int
+                ELSE 1::int
+              END as "c9",
+              coalesce (
+                (
+                  "t9"."d" * coalesce ("t8"."cj"::decimal, 0.0::decimal) * CASE
+                    WHEN not "t9"."h" is null THEN (-1)::int
+                    ELSE 1::int
+                  END
+                )::decimal,
+                0.0::decimal
+              ) as "d"
+            FROM
+              "n" as "t9"
+              LEFT JOIN "y" as "t3" INDEXED BY "ix_i" ON "t9"."au" = "t3"."ag"
+              and "t3"."cv" = "t9"."cv"
+              LEFT JOIN "f" as "t8" ON "t9"."cw" = "t8"."cw"
+              LEFT JOIN "n" as "t10" INDEXED BY "ix_e" ON "t10"."h" = "t9"."ag"
+              and "t10"."cv" = "t3"."cv"
+              LEFT JOIN "h" as "t11" ON "t9"."cu" = "t11"."cu"
+            WHERE
+              "t9"."cv" = 3023424::int
+              and coalesce ("t9"."cs"::datetime, "t9"."a"::datetime) = '2024-08-14 0:00:00.0 +00:00:00'::datetime
+              and "t8"."z" = 8::int
+              and coalesce ("t3"."aw"::int, "t9"."bf"::int) in (42::int, 45::int)
+          ) as "cte2"
+      ) as "cte3"
+      LEFT JOIN "ad" as "t12" ON "t12"."cv" = "cte3"."cv"
+      and "t12"."ay" = "cte3"."ay"
   ) as "cte4"
 WHERE
   "cte4"."c11" > 0::int
@@ -13903,18 +13114,37 @@ LIMIT
   10
 ''
 plan:
-    [2] SCAN TABLE _tmp_8421059933281536416_4136 AS unnamed_join (~1048576 rows)
+    [6] SEARCH TABLE l USING COVERING INDEX ix_z (cv=? AND cs>? AND cs<?) (~1 row)
+    [7] SEARCH TABLE l USING COVERING INDEX ix_aa (cv=? AND a>? AND a<?) (~1 row)
+    [5] COMPOUND SUBQUERIES 6 AND 7 (UNION ALL)
+    [4] SCAN SUBQUERY 5 AS t0 (~1 row)
+        [4] SEARCH TABLE x AS t1 USING COVERING INDEX ix_h (cv=? AND b=?) (~1 row)
+            [4] SEARCH TABLE v AS t4 USING COVERING INDEX ix_f (b=? AND cv=?) (~8 rows)
+                [4] SEARCH TABLE y AS t3 USING COVERING INDEX ix_i (cv=? AND ag=?) (~7 rows)
+                    [4] SEARCH TABLE w AS t5 USING COVERING INDEX ix_g (x=? AND cv=?) (~7 rows)
+                        [4] SEARCH TABLE l AS t6 USING COVERING INDEX ix_d (cv=? AND ag=?) (~8 rows)
+                            [4] SEARCH TABLE x AS t7 USING COVERING INDEX ix_h (cv=? AND b=?) (~1 row)
+                                [4] SEARCH TABLE f AS t8 USING PRIMARY KEY (cw=?) (~1 row)
+    [4] USE TEMP B-TREE FOR ORDER BY
+    [8] SEARCH TABLE n AS t9 USING COVERING INDEX ix_al (cv=?) (~9 rows)
+        [8] SEARCH TABLE y AS t3 USING COVERING INDEX ix_i (cv=? AND ag=?) (~8 rows)
+            [8] SEARCH TABLE f AS t8 USING PRIMARY KEY (cw=?) (~1 row)
+                [8] SEARCH TABLE n AS t10 USING COVERING INDEX ix_e (cv=? AND h=?) (~8 rows)
+                    [8] SEARCH TABLE h AS t11 USING PRIMARY KEY (cu=?) (~1 row)
+    [3] COMPOUND SUBQUERIES 4 AND 8 (UNION ALL)
+    [2] SCAN SUBQUERY 3 AS cte3 (~1 row)
+        [2] SEARCH TABLE ad AS t12 USING PRIMARY KEY (cv=? AND ay=?) (~1 row)
     [2] USE TEMP B-TREE FOR ORDER BY
     [1] SCAN SUBQUERY 2 (~1 row)
     [0] SCAN SUBQUERY 1 AS cte4 (~1 row)
 ''
-buckets = any
+buckets = [1222]
 ''
 ──────────────────────────────────────────────────────────────────────
  # Buckets                                                            
 ──────────────────────────────────────────────────────────────────────
 ''
-buckets <= [1-3000]
+buckets = [1222]
 
 -- TEST: corpus-explain-q56
 -- SQL:
@@ -14029,21 +13259,15 @@ FROM
 ──────────────────────────────────────────────────────────────────────
 ''
 projection (
-  sum(count_1::int::int)::int::int -> c1,
-  sum(sum_2::decimal::decimal)::decimal -> c2
+  count(*)::int -> c1,
+  sum(t12.d::decimal::decimal)::decimal -> c2
 )
-  motion [policy: full, program: ReshardIfNeeded]
-    projection (
-      count(*)::int -> count_1,
-      sum(t12.d::decimal::decimal)::decimal -> sum_2
-    )
-      scan t12
-        union all
-          motion [policy: local, program: SerializeAsEmptyTable(true)]
-            projection (cte1.d::decimal -> d)
-              scan cte cte1($1)
-          projection (cte2.d::decimal -> d)
-            scan cte cte2($2)
+  scan t12
+    union all
+      projection (cte1.d::decimal -> d)
+        scan cte cte1($1)
+      projection (cte2.d::decimal -> d)
+        scan cte cte2($2)
 subquery $0:
   projection (ag::int, au::int, cv::int)
     order by (ag::int)
@@ -14090,47 +13314,46 @@ subquery $0:
                       scan l
               scan x -> t1
 subquery $1:
-  motion [policy: full, program: ReshardIfNeeded]
-    projection (t5.d::decimal -> d)
-      selection (
-        (
-          t8.z::int = 8::int
-          and t3.aw::int in ROW(42::int, 45::int)
-        )
+  projection (t5.d::decimal -> d)
+    selection (
+      (
+        t8.z::int = 8::int
+        and t3.aw::int in ROW(42::int, 45::int)
       )
-        left join on (t8.cw::int = t6.cw::int)
-          left join on (
-            ROW(t6.ag::int, t6.cv::int) = ROW(t7.b::int, t7.cv::int)
+    )
+      left join on (t8.cw::int = t6.cw::int)
+        left join on (
+          ROW(t6.ag::int, t6.cv::int) = ROW(t7.b::int, t7.cv::int)
+        )
+          join on (
+            (
+              ROW(t5.bs::int, t5.cv::int) = ROW(t6.ag::int, t6.cv::int)
+              and coalesce(t6.bb::int::int, 0::int)::int <> 1::int
+            )
           )
             join on (
               (
-                ROW(t5.bs::int, t5.cv::int) = ROW(t6.ag::int, t6.cv::int)
-                and coalesce(t6.bb::int::int, 0::int)::int <> 1::int
+                ROW(t4.ag::int, t4.cv::int) = ROW(t5.x::int, t5.cv::int)
+                and t5.db::int is null
+                and t5.da::int is null
               )
             )
               join on (
                 (
-                  ROW(t4.ag::int, t4.cv::int) = ROW(t5.x::int, t5.cv::int)
-                  and t5.db::int is null
-                  and t5.da::int is null
+                  ROW(t2.ag::int, t3.cv::int) = ROW(t4.b::int, t4.cv::int)
+                  and t4.ai::decimal < 0::int
                 )
               )
                 join on (
-                  (
-                    ROW(t2.ag::int, t3.cv::int) = ROW(t4.b::int, t4.cv::int)
-                    and t4.ai::decimal < 0::int
-                  )
+                  ROW(t2.au::int, t2.cv::int) = ROW(t3.ag::int, t3.cv::int)
                 )
-                  join on (
-                    ROW(t2.au::int, t2.cv::int) = ROW(t3.ag::int, t3.cv::int)
-                  )
-                    scan cte t2($0)
-                    scan y -> t3 (indexed by ix_i)
-                  scan v -> t4 (indexed by ix_f)
-                scan w -> t5 (indexed by ix_g)
-              scan l -> t6 (indexed by ix_d)
-            scan x -> t7
-          scan f -> t8
+                  scan cte t2($0)
+                  scan y -> t3 (indexed by ix_i)
+                scan v -> t4 (indexed by ix_f)
+              scan w -> t5 (indexed by ix_g)
+            scan l -> t6 (indexed by ix_d)
+          scan x -> t7
+        scan f -> t8
 subquery $2:
   projection (
     coalesce(
@@ -14172,101 +13395,13 @@ subquery $2:
  # Raw plan                                                           
 ──────────────────────────────────────────────────────────────────────
 ''
-╭──────────────────────────╮
-│ 1. Query (WHOLE STORAGE) │
-╰──────────────────────────╯
-''
-SELECT
-  "t5"."d"
-FROM
-  (
-    SELECT
-      "ag",
-      "au",
-      "cv"
-    FROM
-      (
-        SELECT
-          "t0"."ag",
-          "t0"."au",
-          "t0"."cv"
-        FROM
-          (
-            SELECT
-              "l"."ag",
-              "l"."au",
-              "l"."cv"
-            FROM
-              "l"
-            WHERE
-              "l"."cv" = 4797271::int
-              and "l"."cs" >= '2024-08-14 0:00:00.0 +00:00:00'::datetime
-              and "l"."cs" < '2024-08-15 0:00:00.0 +00:00:00'::datetime
-              and coalesce ("l"."bb"::int, 0::int) <> 1::int
-            UNION ALL
-            SELECT
-              "l"."ag",
-              "l"."au",
-              "l"."cv"
-            FROM
-              "l"
-            WHERE
-              "l"."cv" = 4797271::int
-              and "l"."cs" is null
-              and "l"."a" >= '2024-08-14 0:00:00.0 +00:00:00'::datetime
-              and "l"."a" < '2024-08-15 0:00:00.0 +00:00:00'::datetime
-              and coalesce ("l"."bb"::int, 0::int) <> 1::int
-          ) as "t0"
-          LEFT JOIN "x" as "t1" ON "t1"."b" = "t0"."ag"
-          and "t1"."cv" = "t0"."cv"
-        WHERE
-          "t1"."b" is null
-      )
-    ORDER BY
-      "ag"
-  ) as "t2"
-  INNER JOIN "y" as "t3" INDEXED BY "ix_i" ON "t3"."ag" = "t2"."au"
-  and "t3"."cv" = "t2"."cv"
-  INNER JOIN "v" as "t4" INDEXED BY "ix_f" ON "t4"."b" = "t2"."ag"
-  and "t4"."cv" = "t3"."cv"
-  and "t4"."ai" < 0::int
-  INNER JOIN "w" as "t5" INDEXED BY "ix_g" ON "t5"."x" = "t4"."ag"
-  and "t5"."cv" = "t4"."cv"
-  and "t5"."db" is null
-  and "t5"."da" is null
-  INNER JOIN "l" as "t6" INDEXED BY "ix_d" ON "t6"."ag" = "t5"."bs"
-  and "t6"."cv" = "t5"."cv"
-  and coalesce ("t6"."bb"::int, 0::int) <> 1::int
-  LEFT JOIN "x" as "t7" ON "t7"."b" = "t6"."ag"
-  and "t7"."cv" = "t6"."cv"
-  LEFT JOIN "f" as "t8" ON "t8"."cw" = "t6"."cw"
-WHERE
-  "t8"."z" = 8::int
-  and "t3"."aw" in (42::int, 45::int)
-''
-plan:
-    [2] SEARCH TABLE l USING COVERING INDEX ix_z (cv=? AND cs>? AND cs<?) (~1 row)
-    [3] SEARCH TABLE l USING COVERING INDEX ix_aa (cv=? AND a>? AND a<?) (~1 row)
-    [1] COMPOUND SUBQUERIES 2 AND 3 (UNION ALL)
-    [0] SCAN SUBQUERY 1 AS t0 (~1 row)
-        [0] SEARCH TABLE x AS t1 USING COVERING INDEX ix_h (cv=? AND b=?) (~1 row)
-            [0] SEARCH TABLE v AS t4 USING COVERING INDEX ix_f (b=? AND cv=?) (~8 rows)
-                [0] SEARCH TABLE y AS t3 USING COVERING INDEX ix_i (cv=? AND ag=?) (~7 rows)
-                    [0] SEARCH TABLE w AS t5 USING COVERING INDEX ix_g (x=? AND cv=?) (~7 rows)
-                        [0] SEARCH TABLE l AS t6 USING COVERING INDEX ix_d (cv=? AND ag=?) (~8 rows)
-                            [0] SEARCH TABLE x AS t7 USING COVERING INDEX ix_h (cv=? AND b=?) (~1 row)
-                                [0] SEARCH TABLE f AS t8 USING PRIMARY KEY (cw=?) (~1 row)
-    [0] USE TEMP B-TREE FOR ORDER BY
-''
-buckets <= [1-3000]
-''
 ╭────────────────────────────────────────╮
-│ 2. Query (CONST-FILTERED STORAGE, 1/1) │
+│ 1. Query (CONST-FILTERED STORAGE, 1/1) │
 ╰────────────────────────────────────────╯
 ''
 SELECT
-  count (*) as "count_1",
-  sum ("t12"."COL_0"::decimal) as "sum_2"
+  count (*) as "c1",
+  sum ("t12"."d"::decimal) as "c2"
 FROM
   (
     SELECT
@@ -14274,9 +13409,72 @@ FROM
     FROM
       (
         SELECT
-          "COL_0"
+          "t5"."d"
         FROM
-          "_tmp_6759707806233379424_0136"
+          (
+            SELECT
+              "ag",
+              "au",
+              "cv"
+            FROM
+              (
+                SELECT
+                  "t0"."ag",
+                  "t0"."au",
+                  "t0"."cv"
+                FROM
+                  (
+                    SELECT
+                      "l"."ag",
+                      "l"."au",
+                      "l"."cv"
+                    FROM
+                      "l"
+                    WHERE
+                      "l"."cv" = 4797271::int
+                      and "l"."cs" >= '2024-08-14 0:00:00.0 +00:00:00'::datetime
+                      and "l"."cs" < '2024-08-15 0:00:00.0 +00:00:00'::datetime
+                      and coalesce ("l"."bb"::int, 0::int) <> 1::int
+                    UNION ALL
+                    SELECT
+                      "l"."ag",
+                      "l"."au",
+                      "l"."cv"
+                    FROM
+                      "l"
+                    WHERE
+                      "l"."cv" = 4797271::int
+                      and "l"."cs" is null
+                      and "l"."a" >= '2024-08-14 0:00:00.0 +00:00:00'::datetime
+                      and "l"."a" < '2024-08-15 0:00:00.0 +00:00:00'::datetime
+                      and coalesce ("l"."bb"::int, 0::int) <> 1::int
+                  ) as "t0"
+                  LEFT JOIN "x" as "t1" ON "t1"."b" = "t0"."ag"
+                  and "t1"."cv" = "t0"."cv"
+                WHERE
+                  "t1"."b" is null
+              )
+            ORDER BY
+              "ag"
+          ) as "t2"
+          INNER JOIN "y" as "t3" INDEXED BY "ix_i" ON "t3"."ag" = "t2"."au"
+          and "t3"."cv" = "t2"."cv"
+          INNER JOIN "v" as "t4" INDEXED BY "ix_f" ON "t4"."b" = "t2"."ag"
+          and "t4"."cv" = "t3"."cv"
+          and "t4"."ai" < 0::int
+          INNER JOIN "w" as "t5" INDEXED BY "ix_g" ON "t5"."x" = "t4"."ag"
+          and "t5"."cv" = "t4"."cv"
+          and "t5"."db" is null
+          and "t5"."da" is null
+          INNER JOIN "l" as "t6" INDEXED BY "ix_d" ON "t6"."ag" = "t5"."bs"
+          and "t6"."cv" = "t5"."cv"
+          and coalesce ("t6"."bb"::int, 0::int) <> 1::int
+          LEFT JOIN "x" as "t7" ON "t7"."b" = "t6"."ag"
+          and "t7"."cv" = "t6"."cv"
+          LEFT JOIN "f" as "t8" ON "t8"."cw" = "t6"."cw"
+        WHERE
+          "t8"."z" = 8::int
+          and "t3"."aw" in (42::int, 45::int)
       ) as "cte1"
     UNION ALL
     SELECT
@@ -14310,37 +13508,33 @@ FROM
   ) as "t12"
 ''
 plan:
-    [2] SCAN TABLE _tmp_6759707806233379424_0136 (~1048576 rows)
-    [3] SEARCH TABLE n AS t9 USING COVERING INDEX ix_al (cv=?) (~9 rows)
-        [3] SEARCH TABLE y AS t3 USING COVERING INDEX ix_i (cv=? AND ag=?) (~8 rows)
-            [3] SEARCH TABLE f AS t8 USING PRIMARY KEY (cw=?) (~1 row)
-                [3] SEARCH TABLE n AS t10 USING COVERING INDEX ix_e (cv=? AND h=?) (~8 rows)
-                    [3] SEARCH TABLE h AS t11 USING PRIMARY KEY (cu=?) (~1 row)
-    [1] COMPOUND SUBQUERIES 2 AND 3 (UNION ALL)
+    [4] SEARCH TABLE l USING COVERING INDEX ix_z (cv=? AND cs>? AND cs<?) (~1 row)
+    [5] SEARCH TABLE l USING COVERING INDEX ix_aa (cv=? AND a>? AND a<?) (~1 row)
+    [3] COMPOUND SUBQUERIES 4 AND 5 (UNION ALL)
+    [2] SCAN SUBQUERY 3 AS t0 (~1 row)
+        [2] SEARCH TABLE x AS t1 USING COVERING INDEX ix_h (cv=? AND b=?) (~1 row)
+            [2] SEARCH TABLE v AS t4 USING COVERING INDEX ix_f (b=? AND cv=?) (~8 rows)
+                [2] SEARCH TABLE y AS t3 USING COVERING INDEX ix_i (cv=? AND ag=?) (~7 rows)
+                    [2] SEARCH TABLE w AS t5 USING COVERING INDEX ix_g (x=? AND cv=?) (~7 rows)
+                        [2] SEARCH TABLE l AS t6 USING COVERING INDEX ix_d (cv=? AND ag=?) (~8 rows)
+                            [2] SEARCH TABLE x AS t7 USING COVERING INDEX ix_h (cv=? AND b=?) (~1 row)
+                                [2] SEARCH TABLE f AS t8 USING PRIMARY KEY (cw=?) (~1 row)
+    [2] USE TEMP B-TREE FOR ORDER BY
+    [6] SEARCH TABLE n AS t9 USING COVERING INDEX ix_al (cv=?) (~9 rows)
+        [6] SEARCH TABLE y AS t3 USING COVERING INDEX ix_i (cv=? AND ag=?) (~8 rows)
+            [6] SEARCH TABLE f AS t8 USING PRIMARY KEY (cw=?) (~1 row)
+                [6] SEARCH TABLE n AS t10 USING COVERING INDEX ix_e (cv=? AND h=?) (~8 rows)
+                    [6] SEARCH TABLE h AS t11 USING PRIMARY KEY (cu=?) (~1 row)
+    [1] COMPOUND SUBQUERIES 2 AND 6 (UNION ALL)
     [0] SCAN SUBQUERY 1 AS t12 (~1 row)
 ''
 buckets = [874]
-''
-╭───────────────────╮
-│ 3. Query (ROUTER) │
-╰───────────────────╯
-''
-SELECT
-  sum ("COL_0"::int)::int as "c1",
-  sum ("COL_1"::decimal) as "c2"
-FROM
-  "_tmp_14739179749036457554_2136"
-''
-plan:
-    [0] SCAN TABLE _tmp_14739179749036457554_2136 (~1048576 rows)
-''
-buckets = any
 ''
 ──────────────────────────────────────────────────────────────────────
  # Buckets                                                            
 ──────────────────────────────────────────────────────────────────────
 ''
-buckets <= [1-3000]
+buckets = [874]
 
 -- TEST: corpus-explain-q57
 -- SQL:
@@ -14451,16 +13645,15 @@ FROM
 ──────────────────────────────────────────────────────────────────────
 ''
 union all
-  motion [policy: segment([ref(cv)]), program: ReshardIfNeeded]
-    projection (
-      cte1.cv::int -> cv,
-      cte1.ay::text -> ay,
-      cte1.bg::text -> bg,
-      cte1.ah::text -> ah,
-      cte1.cu::int -> cu,
-      cte1.cx::text -> cx
-    )
-      scan cte cte1($1)
+  projection (
+    cte1.cv::int -> cv,
+    cte1.ay::text -> ay,
+    cte1.bg::text -> bg,
+    cte1.ah::text -> ah,
+    cte1.cu::int -> cu,
+    cte1.cx::text -> cx
+  )
+    scan cte cte1($1)
   projection (
     cte2.cv::int -> cv,
     cte2.ay::text -> ay,
@@ -14514,77 +13707,52 @@ subquery $0:
         scan x -> t1
 subquery $1:
   projection (
-    gr_expr_1::int -> cv,
-    gr_expr_2::text -> ay,
-    gr_expr_3::text -> bg,
-    gr_expr_4::text -> ah,
-    gr_expr_5::int -> cu,
-    gr_expr_6::text -> cx
+    t6.cv::int -> cv,
+    t3.ay::text -> ay,
+    t3.bg::text -> bg,
+    t3.ah::text -> ah,
+    t6.cu::int -> cu,
+    t8.cx::text -> cx
   )
-    group by (
-      gr_expr_1::int,
-      gr_expr_2::text,
-      gr_expr_3::text,
-      gr_expr_4::text,
-      gr_expr_5::int,
-      gr_expr_6::text
+    selection (
+      (
+        t7.z::int = 8::int
+        and t3.aw::int in ROW(42::int, 45::int)
+      )
     )
-      motion [policy: full, program: ReshardIfNeeded]
-        projection (
-          t6.cv::int -> gr_expr_1,
-          t3.ay::text -> gr_expr_2,
-          t3.bg::text -> gr_expr_3,
-          t3.ah::text -> gr_expr_4,
-          t6.cu::int -> gr_expr_5,
-          t8.cx::text -> gr_expr_6
-        )
-          group by (
-            t6.cv::int,
-            t3.ay::text,
-            t3.bg::text,
-            t3.ah::text,
-            t6.cu::int,
-            t8.cx::text
+      left join on (
+        ROW(t3.cv::int, t3.ay::text) = ROW(t8.cv::int, t8.ay::text)
+      )
+        left join on (t7.cw::int = t6.cw::int)
+          join on (
+            (
+              ROW(t5.bs::int, t5.cv::int) = ROW(t6.ag::int, t6.cv::int)
+              and coalesce(t6.bb::int::int, 0::int)::int <> 1::int
+            )
           )
-            selection (
+            join on (
               (
-                t7.z::int = 8::int
-                and t3.aw::int in ROW(42::int, 45::int)
+                ROW(t4.cv::int, t4.ag::int) = ROW(t5.cv::int, t5.x::int)
+                and t5.db::int is null
+                and t5.da::int is null
               )
             )
-              left join on (
-                ROW(t3.cv::int, t3.ay::text) = ROW(t8.cv::int, t8.ay::text)
+              join on (
+                (
+                  ROW(t2.ag::int, t3.cv::int) = ROW(t4.b::int, t4.cv::int)
+                  and t4.ai::decimal < 0::int
+                )
               )
-                left join on (t7.cw::int = t6.cw::int)
-                  join on (
-                    (
-                      ROW(t5.bs::int, t5.cv::int) = ROW(t6.ag::int, t6.cv::int)
-                      and coalesce(t6.bb::int::int, 0::int)::int <> 1::int
-                    )
-                  )
-                    join on (
-                      (
-                        ROW(t4.cv::int, t4.ag::int) = ROW(t5.cv::int, t5.x::int)
-                        and t5.db::int is null
-                        and t5.da::int is null
-                      )
-                    )
-                      join on (
-                        (
-                          ROW(t2.ag::int, t3.cv::int) = ROW(t4.b::int, t4.cv::int)
-                          and t4.ai::decimal < 0::int
-                        )
-                      )
-                        join on (
-                          ROW(t2.au::int, t2.cv::int) = ROW(t3.ag::int, t3.cv::int)
-                        )
-                          scan cte t2($0)
-                          scan y -> t3 (indexed by ix_i)
-                        scan v -> t4 (indexed by ix_f)
-                      scan w -> t5 (indexed by ix_g)
-                    scan l -> t6 (indexed by ix_d)
-                  scan f -> t7
-                scan ad -> t8
+                join on (
+                  ROW(t2.au::int, t2.cv::int) = ROW(t3.ag::int, t3.cv::int)
+                )
+                  scan cte t2($0)
+                  scan y -> t3 (indexed by ix_i)
+                scan v -> t4 (indexed by ix_f)
+              scan w -> t5 (indexed by ix_g)
+            scan l -> t6 (indexed by ix_d)
+          scan f -> t7
+        scan ad -> t8
 subquery $2:
   projection (
     t9.cv::int -> cv,
@@ -14627,144 +13795,78 @@ subquery $2:
  # Raw plan                                                           
 ──────────────────────────────────────────────────────────────────────
 ''
-╭──────────────────────────╮
-│ 1. Query (WHOLE STORAGE) │
-╰──────────────────────────╯
-''
-SELECT
-  "t6"."cv" as "gr_expr_1",
-  "t3"."ay" as "gr_expr_2",
-  "t3"."bg" as "gr_expr_3",
-  "t3"."ah" as "gr_expr_4",
-  "t6"."cu" as "gr_expr_5",
-  "t8"."cx" as "gr_expr_6"
-FROM
-  (
-    SELECT
-      "t0"."ag",
-      "t0"."au",
-      "t0"."cv"
-    FROM
-      (
-        SELECT
-          "l"."ag",
-          "l"."au",
-          "l"."cv"
-        FROM
-          "l"
-        WHERE
-          "l"."cv" = 4797271::int
-          and "l"."cs" >= '2024-08-14 0:00:00.0 +00:00:00'::datetime
-          and "l"."cs" < '2024-08-15 0:00:00.0 +00:00:00'::datetime
-          and coalesce ("l"."bb"::int, 0::int) <> 1::int
-        UNION ALL
-        SELECT
-          "l"."ag",
-          "l"."au",
-          "l"."cv"
-        FROM
-          "l"
-        WHERE
-          "l"."cv" = 4797271::int
-          and "l"."cs" is null
-          and "l"."a" >= '2024-08-14 0:00:00.0 +00:00:00'::datetime
-          and "l"."a" < '2024-08-15 0:00:00.0 +00:00:00'::datetime
-          and coalesce ("l"."bb"::int, 0::int) <> 1::int
-      ) as "t0"
-      LEFT JOIN "x" as "t1" ON "t1"."b" = "t0"."ag"
-      and "t1"."cv" = "t0"."cv"
-    WHERE
-      "t1"."b" is null
-  ) as "t2"
-  INNER JOIN "y" as "t3" INDEXED BY "ix_i" ON "t3"."ag" = "t2"."au"
-  and "t3"."cv" = "t2"."cv"
-  INNER JOIN "v" as "t4" INDEXED BY "ix_f" ON "t4"."b" = "t2"."ag"
-  and "t4"."cv" = "t3"."cv"
-  and "t4"."ai" < 0::int
-  INNER JOIN "w" as "t5" INDEXED BY "ix_g" ON "t5"."x" = "t4"."ag"
-  and "t5"."db" is null
-  and "t5"."da" is null
-  and "t5"."cv" = "t4"."cv"
-  INNER JOIN "l" as "t6" INDEXED BY "ix_d" ON "t6"."ag" = "t5"."bs"
-  and "t6"."cv" = "t5"."cv"
-  and coalesce ("t6"."bb"::int, 0::int) <> 1::int
-  LEFT JOIN "f" as "t7" ON "t7"."cw" = "t6"."cw"
-  LEFT JOIN "ad" as "t8" ON "t8"."cv" = "t3"."cv"
-  and "t8"."ay" = "t3"."ay"
-WHERE
-  "t7"."z" = 8::int
-  and "t3"."aw" in (42::int, 45::int)
-GROUP BY
-  "t6"."cv",
-  "t3"."ay",
-  "t3"."bg",
-  "t3"."ah",
-  "t6"."cu",
-  "t8"."cx"
-''
-plan:
-    [2] SEARCH TABLE l USING COVERING INDEX ix_z (cv=? AND cs>? AND cs<?) (~1 row)
-    [3] SEARCH TABLE l USING COVERING INDEX ix_aa (cv=? AND a>? AND a<?) (~1 row)
-    [1] COMPOUND SUBQUERIES 2 AND 3 (UNION ALL)
-    [0] SCAN SUBQUERY 1 AS t0 (~1 row)
-        [0] SEARCH TABLE x AS t1 USING COVERING INDEX ix_h (cv=? AND b=?) (~1 row)
-            [0] SEARCH TABLE v AS t4 USING COVERING INDEX ix_f (b=? AND cv=?) (~8 rows)
-                [0] SEARCH TABLE y AS t3 USING COVERING INDEX ix_i (cv=? AND ag=?) (~7 rows)
-                    [0] SEARCH TABLE w AS t5 USING COVERING INDEX ix_g (x=? AND cv=?) (~7 rows)
-                        [0] SEARCH TABLE l AS t6 USING COVERING INDEX ix_d (cv=? AND ag=?) (~8 rows)
-                            [0] SEARCH TABLE f AS t7 USING PRIMARY KEY (cw=?) (~1 row)
-                                [0] SEARCH TABLE ad AS t8 USING PRIMARY KEY (cv=? AND ay=?) (~1 row)
-    [0] USE TEMP B-TREE FOR GROUP BY
-''
-buckets <= [1-3000]
-''
-╭───────────────────╮
-│ 2. Query (ROUTER) │
-╰───────────────────╯
+╭────────────────────────────────────────╮
+│ 1. Query (CONST-FILTERED STORAGE, 1/1) │
+╰────────────────────────────────────────╯
 ''
 SELECT
   *
 FROM
   (
     SELECT DISTINCT
-      "COL_0" as "cv",
-      "COL_1" as "ay",
-      "COL_2" as "bg",
-      "COL_3" as "ah",
-      "COL_4" as "cu",
-      "COL_5" as "cx"
+      "t6"."cv",
+      "t3"."ay",
+      "t3"."bg",
+      "t3"."ah",
+      "t6"."cu",
+      "t8"."cx"
     FROM
-      "_tmp_7826367220410705672_0136"
-    GROUP BY
-      "COL_0",
-      "COL_1",
-      "COL_2",
-      "COL_3",
-      "COL_4",
-      "COL_5"
+      (
+        SELECT
+          "t0"."ag",
+          "t0"."au",
+          "t0"."cv"
+        FROM
+          (
+            SELECT
+              "l"."ag",
+              "l"."au",
+              "l"."cv"
+            FROM
+              "l"
+            WHERE
+              "l"."cv" = 4797271::int
+              and "l"."cs" >= '2024-08-14 0:00:00.0 +00:00:00'::datetime
+              and "l"."cs" < '2024-08-15 0:00:00.0 +00:00:00'::datetime
+              and coalesce ("l"."bb"::int, 0::int) <> 1::int
+            UNION ALL
+            SELECT
+              "l"."ag",
+              "l"."au",
+              "l"."cv"
+            FROM
+              "l"
+            WHERE
+              "l"."cv" = 4797271::int
+              and "l"."cs" is null
+              and "l"."a" >= '2024-08-14 0:00:00.0 +00:00:00'::datetime
+              and "l"."a" < '2024-08-15 0:00:00.0 +00:00:00'::datetime
+              and coalesce ("l"."bb"::int, 0::int) <> 1::int
+          ) as "t0"
+          LEFT JOIN "x" as "t1" ON "t1"."b" = "t0"."ag"
+          and "t1"."cv" = "t0"."cv"
+        WHERE
+          "t1"."b" is null
+      ) as "t2"
+      INNER JOIN "y" as "t3" INDEXED BY "ix_i" ON "t3"."ag" = "t2"."au"
+      and "t3"."cv" = "t2"."cv"
+      INNER JOIN "v" as "t4" INDEXED BY "ix_f" ON "t4"."b" = "t2"."ag"
+      and "t4"."cv" = "t3"."cv"
+      and "t4"."ai" < 0::int
+      INNER JOIN "w" as "t5" INDEXED BY "ix_g" ON "t5"."x" = "t4"."ag"
+      and "t5"."db" is null
+      and "t5"."da" is null
+      and "t5"."cv" = "t4"."cv"
+      INNER JOIN "l" as "t6" INDEXED BY "ix_d" ON "t6"."ag" = "t5"."bs"
+      and "t6"."cv" = "t5"."cv"
+      and coalesce ("t6"."bb"::int, 0::int) <> 1::int
+      LEFT JOIN "f" as "t7" ON "t7"."cw" = "t6"."cw"
+      LEFT JOIN "ad" as "t8" ON "t8"."cv" = "t3"."cv"
+      and "t8"."ay" = "t3"."ay"
+    WHERE
+      "t7"."z" = 8::int
+      and "t3"."aw" in (42::int, 45::int)
   ) as "cte1"
-''
-plan:
-    [1] SCAN TABLE _tmp_7826367220410705672_0136 (~1048576 rows)
-    [1] USE TEMP B-TREE FOR GROUP BY
-    [1] USE TEMP B-TREE FOR DISTINCT
-    [0] SCAN SUBQUERY 1 AS cte1 (~1 row)
-''
-buckets = any
-''
-╭─────────────────────────────────────────╮
-│ 3. Query (DYN-FILTERED STORAGE, <= 1/1) │
-╰─────────────────────────────────────────╯
-''
-SELECT
-  "COL_0",
-  "COL_1",
-  "COL_2",
-  "COL_3",
-  "COL_4",
-  "COL_5"
-FROM
-  "_tmp_6740943503608806897_1136"
 UNION ALL
 SELECT
   *
@@ -14795,24 +13897,36 @@ FROM
   ) as "cte2"
 ''
 plan:
-    [1] SCAN TABLE _tmp_6740943503608806897_1136 (~1048576 rows)
-    [3] SEARCH TABLE n AS t9 USING COVERING INDEX ix_ao (cv=?) (~9 rows)
-        [3] SEARCH TABLE y AS t3 USING COVERING INDEX ix_i (cv=? AND ag=?) (~8 rows)
-            [3] SEARCH TABLE f AS t7 USING PRIMARY KEY (cw=?) (~1 row)
-                [3] SEARCH TABLE n AS t10 USING COVERING INDEX ix_e (cv=? AND h=?) (~8 rows)
-                    [3] SEARCH TABLE h AS t11 USING PRIMARY KEY (cu=?) (~1 row)
-                        [3] SEARCH TABLE ad AS t8 USING PRIMARY KEY (cv=? AND ay=?) (~1 row)
-    [3] USE TEMP B-TREE FOR DISTINCT
-    [2] SCAN SUBQUERY 3 AS cte2 (~1 row)
-    [0] COMPOUND SUBQUERIES 1 AND 2 (UNION ALL)
+    [4] SEARCH TABLE l USING COVERING INDEX ix_z (cv=? AND cs>? AND cs<?) (~1 row)
+    [5] SEARCH TABLE l USING COVERING INDEX ix_aa (cv=? AND a>? AND a<?) (~1 row)
+    [3] COMPOUND SUBQUERIES 4 AND 5 (UNION ALL)
+    [2] SCAN SUBQUERY 3 AS t0 (~1 row)
+        [2] SEARCH TABLE x AS t1 USING COVERING INDEX ix_h (cv=? AND b=?) (~1 row)
+            [2] SEARCH TABLE v AS t4 USING COVERING INDEX ix_f (b=? AND cv=?) (~8 rows)
+                [2] SEARCH TABLE y AS t3 USING COVERING INDEX ix_i (cv=? AND ag=?) (~7 rows)
+                    [2] SEARCH TABLE w AS t5 USING COVERING INDEX ix_g (x=? AND cv=?) (~7 rows)
+                        [2] SEARCH TABLE l AS t6 USING COVERING INDEX ix_d (cv=? AND ag=?) (~8 rows)
+                            [2] SEARCH TABLE f AS t7 USING PRIMARY KEY (cw=?) (~1 row)
+                                [2] SEARCH TABLE ad AS t8 USING PRIMARY KEY (cv=? AND ay=?) (~1 row)
+    [2] USE TEMP B-TREE FOR DISTINCT
+    [1] SCAN SUBQUERY 2 AS cte1 (~1 row)
+    [7] SEARCH TABLE n AS t9 USING COVERING INDEX ix_ao (cv=?) (~9 rows)
+        [7] SEARCH TABLE y AS t3 USING COVERING INDEX ix_i (cv=? AND ag=?) (~8 rows)
+            [7] SEARCH TABLE f AS t7 USING PRIMARY KEY (cw=?) (~1 row)
+                [7] SEARCH TABLE n AS t10 USING COVERING INDEX ix_e (cv=? AND h=?) (~8 rows)
+                    [7] SEARCH TABLE h AS t11 USING PRIMARY KEY (cu=?) (~1 row)
+                        [7] SEARCH TABLE ad AS t8 USING PRIMARY KEY (cv=? AND ay=?) (~1 row)
+    [7] USE TEMP B-TREE FOR DISTINCT
+    [6] SCAN SUBQUERY 7 AS cte2 (~1 row)
+    [0] COMPOUND SUBQUERIES 1 AND 6 (UNION ALL)
 ''
-buckets <= [874]
+buckets = [874]
 ''
 ──────────────────────────────────────────────────────────────────────
  # Buckets                                                            
 ──────────────────────────────────────────────────────────────────────
 ''
-buckets <= [1-3000]
+buckets = [874]
 
 -- TEST: corpus-explain-q58
 -- SQL:
@@ -17661,329 +16775,230 @@ limit 10
     selection (cte2.c11::int > 0::int)
       scan cte cte2($2)
 subquery $0:
-  motion [policy: full, program: ReshardIfNeeded]
-    projection (
-      t0.ag::int -> ag,
-      t0.au::int -> au,
-      t0.cv::int -> cv
+  projection (
+    t0.ag::int -> ag,
+    t0.au::int -> au,
+    t0.cv::int -> cv
+  )
+    join on (
+      ROW(t0.ag::int, t0.cv::int) = ROW(t1.b::int, t1.cv::int)
     )
-      join on (
-        ROW(t0.ag::int, t0.cv::int) = ROW(t1.b::int, t1.cv::int)
-      )
-        scan t0
-          union all
-            projection (
-              l.ag::int -> ag,
-              l.au::int -> au,
-              l.cv::int -> cv
-            )
-              selection (
-                (
-                  l.cv::int = 4797271::int
-                  and l.cs::datetime >= '2025-08-27 0:00:00.0 +00:00:00'::datetime
-                  and l.cs::datetime < '2025-08-28 0:00:00.0 +00:00:00'::datetime
-                  and coalesce(l.bb::int::int, 0::int)::int <> 1::int
-                )
+      scan t0
+        union all
+          projection (
+            l.ag::int -> ag,
+            l.au::int -> au,
+            l.cv::int -> cv
+          )
+            selection (
+              (
+                l.cv::int = 4797271::int
+                and l.cs::datetime >= '2025-08-27 0:00:00.0 +00:00:00'::datetime
+                and l.cs::datetime < '2025-08-28 0:00:00.0 +00:00:00'::datetime
+                and coalesce(l.bb::int::int, 0::int)::int <> 1::int
               )
-                scan l
-            projection (
-              l.ag::int -> ag,
-              l.au::int -> au,
-              l.cv::int -> cv
             )
-              selection (
-                (
-                  l.cv::int = 4797271::int
-                  and l.cs::datetime is null
-                  and l.a::datetime >= '2025-08-27 0:00:00.0 +00:00:00'::datetime
-                  and l.a::datetime < '2025-08-28 0:00:00.0 +00:00:00'::datetime
-                  and coalesce(l.bb::int::int, 0::int)::int <> 1::int
-                )
+              scan l
+          projection (
+            l.ag::int -> ag,
+            l.au::int -> au,
+            l.cv::int -> cv
+          )
+            selection (
+              (
+                l.cv::int = 4797271::int
+                and l.cs::datetime is null
+                and l.a::datetime >= '2025-08-27 0:00:00.0 +00:00:00'::datetime
+                and l.a::datetime < '2025-08-28 0:00:00.0 +00:00:00'::datetime
+                and coalesce(l.bb::int::int, 0::int)::int <> 1::int
               )
-                scan l
-        scan x -> t1
+            )
+              scan l
+      scan x -> t1
 subquery $1:
-  motion [policy: full, program: ReshardIfNeeded]
-    projection (
-      t6.cv::int -> cv,
-      t6.ag::int -> b,
-      t3.ay::text -> ay,
-      t3.bg::text -> bg,
-      t6.cu::int -> cu,
-      t6.cw::int -> cw,
-      coalesce(t6.co::int::int, t6.cm::int::int, 0::int)::int -> ac,
-      case 
-        when not t6.co::int is null or not t6.cm::int is null then t6.cn::text
-        else '0000'::text
-      end -> ae,
-      t6.cl::datetime -> ab,
-      case 
-        when not t6.co::int is null then 0::int
-        when not t6.cm::int is null then 1::int
-        else 2::int
-      end -> c9,
-      t5.d::decimal -> d
-    )
-      selection ((t8.z::int = 6::int and t3.cq::int = 4::int))
-        left join on (t8.cw::int = t6.cw::int)
-          left join on (
-            ROW(t6.ag::int, t6.cv::int) = ROW(t7.b::int, t7.cv::int)
+  projection (
+    t6.cv::int -> cv,
+    t6.ag::int -> b,
+    t3.ay::text -> ay,
+    t3.bg::text -> bg,
+    t6.cu::int -> cu,
+    t6.cw::int -> cw,
+    coalesce(t6.co::int::int, t6.cm::int::int, 0::int)::int -> ac,
+    case 
+      when not t6.co::int is null or not t6.cm::int is null then t6.cn::text
+      else '0000'::text
+    end -> ae,
+    t6.cl::datetime -> ab,
+    case 
+      when not t6.co::int is null then 0::int
+      when not t6.cm::int is null then 1::int
+      else 2::int
+    end -> c9,
+    t5.d::decimal -> d
+  )
+    selection ((t8.z::int = 6::int and t3.cq::int = 4::int))
+      left join on (t8.cw::int = t6.cw::int)
+        left join on (
+          ROW(t6.ag::int, t6.cv::int) = ROW(t7.b::int, t7.cv::int)
+        )
+          join on (
+            (
+              ROW(t5.bs::int, t5.cv::int) = ROW(t6.ag::int, t6.cv::int)
+              and coalesce(t6.bb::int::int, 0::int)::int <> 1::int
+            )
           )
             join on (
               (
-                ROW(t5.bs::int, t5.cv::int) = ROW(t6.ag::int, t6.cv::int)
-                and coalesce(t6.bb::int::int, 0::int)::int <> 1::int
+                ROW(t4.ag::int, t4.cv::int) = ROW(t5.x::int, t5.cv::int)
+                and t5.db::int is null
+                and t5.da::int is null
               )
             )
               join on (
                 (
-                  ROW(t4.ag::int, t4.cv::int) = ROW(t5.x::int, t5.cv::int)
-                  and t5.db::int is null
-                  and t5.da::int is null
+                  ROW(t2.ag::int, t3.cv::int) = ROW(t4.b::int, t4.cv::int)
+                  and t4.ai::decimal > 0::int
                 )
               )
                 join on (
-                  (
-                    ROW(t2.ag::int, t3.cv::int) = ROW(t4.b::int, t4.cv::int)
-                    and t4.ai::decimal > 0::int
-                  )
+                  ROW(t2.au::int, t2.cv::int) = ROW(t3.ag::int, t3.cv::int)
                 )
-                  join on (
-                    ROW(t2.au::int, t2.cv::int) = ROW(t3.ag::int, t3.cv::int)
-                  )
-                    scan cte t2($0)
-                    scan y -> t3 (indexed by ix_i)
-                  scan v -> t4 (indexed by ix_f)
-                scan w -> t5 (indexed by ix_g)
-              scan l -> t6 (indexed by ix_d)
-            scan x -> t7 (indexed by ix_h)
-          scan f -> t8
+                  scan cte t2($0)
+                  scan y -> t3 (indexed by ix_i)
+                scan v -> t4 (indexed by ix_f)
+              scan w -> t5 (indexed by ix_g)
+            scan l -> t6 (indexed by ix_d)
+          scan x -> t7 (indexed by ix_h)
+        scan f -> t8
 subquery $2:
   projection (
-    unnamed_join.cv::int -> cv,
-    unnamed_join.b::int -> b,
-    unnamed_join.ay::text -> ay,
-    unnamed_join.bg::text -> bg,
-    unnamed_join.cu::int -> cu,
-    unnamed_join.cw::int -> cw,
-    unnamed_join.ac::int -> ac,
-    unnamed_join.ae::text -> ae,
-    unnamed_join.ab::datetime -> ab,
-    unnamed_join.c9::int -> c9,
-    unnamed_join.d::decimal -> d,
-    row_number() over (order by (unnamed_join.b::int desc) ) -> c11,
-    unnamed_join.cx::text -> cx
+    cte1.cv::int -> cv,
+    cte1.b::int -> b,
+    cte1.ay::text -> ay,
+    cte1.bg::text -> bg,
+    cte1.cu::int -> cu,
+    cte1.cw::int -> cw,
+    cte1.ac::int -> ac,
+    cte1.ae::text -> ae,
+    cte1.ab::datetime -> ab,
+    cte1.c9::int -> c9,
+    cte1.d::decimal -> d,
+    row_number() over (order by (cte1.b::int desc) ) -> c11,
+    t9.cx::text -> cx
   )
-    motion [policy: full, program: AddMissingRowsForLeftJoin]
-      projection (
-        cte1.cv::int -> cv,
-        cte1.b::int -> b,
-        cte1.ay::text -> ay,
-        cte1.bg::text -> bg,
-        cte1.cu::int -> cu,
-        cte1.cw::int -> cw,
-        cte1.ac::int -> ac,
-        cte1.ae::text -> ae,
-        cte1.ab::datetime -> ab,
-        cte1.c9::int -> c9,
-        cte1.d::decimal -> d,
-        t9.cv::int -> cv,
-        t9.ay::text -> ay,
-        t9.bucket_id::int -> bucket_id,
-        t9.cx::text -> cx
-      )
-        join on (
-          ROW(cte1.cv::int, cte1.ay::text) = ROW(t9.cv::int, t9.ay::text)
-        )
-          scan cte cte1($1)
-          scan ad -> t9
+    left join on (
+      ROW(cte1.cv::int, cte1.ay::text) = ROW(t9.cv::int, t9.ay::text)
+    )
+      scan cte cte1($1)
+      scan ad -> t9
 ''
 ──────────────────────────────────────────────────────────────────────
  # Raw plan                                                           
 ──────────────────────────────────────────────────────────────────────
 ''
-╭──────────────────────────╮
-│ 1. Query (WHOLE STORAGE) │
-╰──────────────────────────╯
-''
-SELECT
-  "t0"."ag",
-  "t0"."au",
-  "t0"."cv"
-FROM
-  (
-    SELECT
-      "l"."ag",
-      "l"."au",
-      "l"."cv"
-    FROM
-      "l"
-    WHERE
-      "l"."cv" = 4797271::int
-      and "l"."cs" >= '2025-08-27 0:00:00.0 +00:00:00'::datetime
-      and "l"."cs" < '2025-08-28 0:00:00.0 +00:00:00'::datetime
-      and coalesce ("l"."bb"::int, 0::int) <> 1::int
-    UNION ALL
-    SELECT
-      "l"."ag",
-      "l"."au",
-      "l"."cv"
-    FROM
-      "l"
-    WHERE
-      "l"."cv" = 4797271::int
-      and "l"."cs" is null
-      and "l"."a" >= '2025-08-27 0:00:00.0 +00:00:00'::datetime
-      and "l"."a" < '2025-08-28 0:00:00.0 +00:00:00'::datetime
-      and coalesce ("l"."bb"::int, 0::int) <> 1::int
-  ) as "t0"
-  INNER JOIN "x" as "t1" ON "t1"."b" = "t0"."ag"
-  and "t1"."cv" = "t0"."cv"
-''
-plan:
-    [2] SEARCH TABLE l USING COVERING INDEX ix_z (cv=? AND cs>? AND cs<?) (~1 row)
-    [3] SEARCH TABLE l USING COVERING INDEX ix_aa (cv=? AND a>? AND a<?) (~1 row)
-    [1] COMPOUND SUBQUERIES 2 AND 3 (UNION ALL)
-    [0] SCAN SUBQUERY 1 AS t0 (~1 row)
-        [0] SEARCH TABLE x AS t1 USING COVERING INDEX ix_h (cv=? AND b=?) (~1 row)
-''
-buckets <= [1-3000]
-''
-╭──────────────────────────╮
-│ 2. Query (WHOLE STORAGE) │
-╰──────────────────────────╯
-''
-SELECT
-  "t6"."cv",
-  "t6"."ag" as "b",
-  "t3"."ay",
-  "t3"."bg",
-  "t6"."cu",
-  "t6"."cw",
-  coalesce ("t6"."co"::int, "t6"."cm"::int, 0::int) as "ac",
-  CASE
-    WHEN not "t6"."co" is null
-    or not "t6"."cm" is null THEN "t6"."cn"
-    ELSE '0000'::text
-  END as "ae",
-  "t6"."cl" as "ab",
-  CASE
-    WHEN not "t6"."co" is null THEN 0::int
-    WHEN not "t6"."cm" is null THEN 1::int
-    ELSE 2::int
-  END as "c9",
-  "t5"."d"
-FROM
-  (
-    SELECT
-      "COL_0",
-      "COL_1",
-      "COL_2"
-    FROM
-      "_tmp_6576111829454321367_1136"
-  ) as "t2"
-  INNER JOIN "y" as "t3" INDEXED BY "ix_i" ON "t3"."ag" = "t2"."COL_1"
-  and "t3"."cv" = "t2"."COL_2"
-  INNER JOIN "v" as "t4" INDEXED BY "ix_f" ON "t4"."b" = "t2"."COL_0"
-  and "t4"."cv" = "t3"."cv"
-  and "t4"."ai" > 0::int
-  INNER JOIN "w" as "t5" INDEXED BY "ix_g" ON "t5"."x" = "t4"."ag"
-  and "t5"."cv" = "t4"."cv"
-  and "t5"."db" is null
-  and "t5"."da" is null
-  INNER JOIN "l" as "t6" INDEXED BY "ix_d" ON "t6"."ag" = "t5"."bs"
-  and "t6"."cv" = "t5"."cv"
-  and coalesce ("t6"."bb"::int, 0::int) <> 1::int
-  LEFT JOIN "x" as "t7" INDEXED BY "ix_h" ON "t7"."b" = "t6"."ag"
-  and "t7"."cv" = "t6"."cv"
-  LEFT JOIN "f" as "t8" ON "t8"."cw" = "t6"."cw"
-WHERE
-  "t8"."z" = 6::int
-  and "t3"."cq" = 4::int
-''
-plan:
-    [0] SCAN TABLE _tmp_6576111829454321367_1136 (~1048576 rows)
-        [0] SEARCH TABLE y AS t3 USING COVERING INDEX ix_i (cv=? AND ag=?) (~8 rows)
-            [0] SEARCH TABLE v AS t4 USING COVERING INDEX ix_f (b=? AND cv=?) (~8 rows)
-                [0] SEARCH TABLE w AS t5 USING COVERING INDEX ix_g (x=? AND cv=?) (~7 rows)
-                    [0] SEARCH TABLE l AS t6 USING COVERING INDEX ix_d (cv=? AND ag=?) (~8 rows)
-                        [0] SEARCH TABLE x AS t7 USING COVERING INDEX ix_h (cv=? AND b=?) (~8 rows)
-                            [0] SEARCH TABLE f AS t8 USING PRIMARY KEY (cw=?) (~1 row)
-''
-buckets <= [1-3000]
-''
-╭──────────────────────────╮
-│ 3. Query (WHOLE STORAGE) │
-╰──────────────────────────╯
-''
-SELECT
-  "cte1"."COL_0" as "cv",
-  "cte1"."COL_1" as "b",
-  "cte1"."COL_2" as "ay",
-  "cte1"."COL_3" as "bg",
-  "cte1"."COL_4" as "cu",
-  "cte1"."COL_5" as "cw",
-  "cte1"."COL_6" as "ac",
-  "cte1"."COL_7" as "ae",
-  "cte1"."COL_8" as "ab",
-  "cte1"."COL_9" as "c9",
-  "cte1"."COL_10" as "d",
-  "t9"."cv",
-  "t9"."ay",
-  "t9"."bucket_id",
-  "t9"."cx"
-FROM
-  (
-    SELECT
-      "COL_0",
-      "COL_1",
-      "COL_2",
-      "COL_3",
-      "COL_4",
-      "COL_5",
-      "COL_6",
-      "COL_7",
-      "COL_8",
-      "COL_9",
-      "COL_10"
-    FROM
-      "_tmp_15558853580844634306_2136"
-  ) as "cte1"
-  INNER JOIN "ad" as "t9" ON "t9"."cv" = "cte1"."COL_0"
-  and "t9"."ay" = "cte1"."COL_2"
-''
-plan:
-    [0] SCAN TABLE _tmp_15558853580844634306_2136 (~1048576 rows)
-        [0] SEARCH TABLE ad AS t9 USING PRIMARY KEY (cv=? AND ay=?) (~1 row)
-''
-buckets <= [1-3000]
-''
-╭───────────────────╮
-│ 4. Query (ROUTER) │
-╰───────────────────╯
+╭────────────────────────────────────────╮
+│ 1. Query (CONST-FILTERED STORAGE, 1/1) │
+╰────────────────────────────────────────╯
 ''
 SELECT
   *
 FROM
   (
     SELECT
-      "unnamed_join"."COL_0" as "cv",
-      "unnamed_join"."COL_1" as "b",
-      "unnamed_join"."COL_2" as "ay",
-      "unnamed_join"."COL_3" as "bg",
-      "unnamed_join"."COL_4" as "cu",
-      "unnamed_join"."COL_5" as "cw",
-      "unnamed_join"."COL_6" as "ac",
-      "unnamed_join"."COL_7" as "ae",
-      "unnamed_join"."COL_8" as "ab",
-      "unnamed_join"."COL_9" as "c9",
-      "unnamed_join"."COL_10" as "d",
+      "cte1"."cv",
+      "cte1"."b",
+      "cte1"."ay",
+      "cte1"."bg",
+      "cte1"."cu",
+      "cte1"."cw",
+      "cte1"."ac",
+      "cte1"."ae",
+      "cte1"."ab",
+      "cte1"."c9",
+      "cte1"."d",
       row_number () OVER (
         ORDER BY
-          "unnamed_join"."COL_1" DESC) as "c11",
-      "unnamed_join"."COL_14" as "cx"
+          "cte1"."b" DESC) as "c11",
+      "t9"."cx"
     FROM
-      "_tmp_8824118100889413690_3136" as "unnamed_join"
+      (
+        SELECT
+          "t6"."cv",
+          "t6"."ag" as "b",
+          "t3"."ay",
+          "t3"."bg",
+          "t6"."cu",
+          "t6"."cw",
+          coalesce ("t6"."co"::int, "t6"."cm"::int, 0::int) as "ac",
+          CASE
+            WHEN not "t6"."co" is null
+            or not "t6"."cm" is null THEN "t6"."cn"
+            ELSE '0000'::text
+          END as "ae",
+          "t6"."cl" as "ab",
+          CASE
+            WHEN not "t6"."co" is null THEN 0::int
+            WHEN not "t6"."cm" is null THEN 1::int
+            ELSE 2::int
+          END as "c9",
+          "t5"."d"
+        FROM
+          (
+            SELECT
+              "t0"."ag",
+              "t0"."au",
+              "t0"."cv"
+            FROM
+              (
+                SELECT
+                  "l"."ag",
+                  "l"."au",
+                  "l"."cv"
+                FROM
+                  "l"
+                WHERE
+                  "l"."cv" = 4797271::int
+                  and "l"."cs" >= '2025-08-27 0:00:00.0 +00:00:00'::datetime
+                  and "l"."cs" < '2025-08-28 0:00:00.0 +00:00:00'::datetime
+                  and coalesce ("l"."bb"::int, 0::int) <> 1::int
+                UNION ALL
+                SELECT
+                  "l"."ag",
+                  "l"."au",
+                  "l"."cv"
+                FROM
+                  "l"
+                WHERE
+                  "l"."cv" = 4797271::int
+                  and "l"."cs" is null
+                  and "l"."a" >= '2025-08-27 0:00:00.0 +00:00:00'::datetime
+                  and "l"."a" < '2025-08-28 0:00:00.0 +00:00:00'::datetime
+                  and coalesce ("l"."bb"::int, 0::int) <> 1::int
+              ) as "t0"
+              INNER JOIN "x" as "t1" ON "t1"."b" = "t0"."ag"
+              and "t1"."cv" = "t0"."cv"
+          ) as "t2"
+          INNER JOIN "y" as "t3" INDEXED BY "ix_i" ON "t3"."ag" = "t2"."au"
+          and "t3"."cv" = "t2"."cv"
+          INNER JOIN "v" as "t4" INDEXED BY "ix_f" ON "t4"."b" = "t2"."ag"
+          and "t4"."cv" = "t3"."cv"
+          and "t4"."ai" > 0::int
+          INNER JOIN "w" as "t5" INDEXED BY "ix_g" ON "t5"."x" = "t4"."ag"
+          and "t5"."cv" = "t4"."cv"
+          and "t5"."db" is null
+          and "t5"."da" is null
+          INNER JOIN "l" as "t6" INDEXED BY "ix_d" ON "t6"."ag" = "t5"."bs"
+          and "t6"."cv" = "t5"."cv"
+          and coalesce ("t6"."bb"::int, 0::int) <> 1::int
+          LEFT JOIN "x" as "t7" INDEXED BY "ix_h" ON "t7"."b" = "t6"."ag"
+          and "t7"."cv" = "t6"."cv"
+          LEFT JOIN "f" as "t8" ON "t8"."cw" = "t6"."cw"
+        WHERE
+          "t8"."z" = 6::int
+          and "t3"."cq" = 4::int
+      ) as "cte1"
+      LEFT JOIN "ad" as "t9" ON "t9"."cv" = "cte1"."cv"
+      and "t9"."ay" = "cte1"."ay"
   ) as "cte2"
 WHERE
   "cte2"."c11" > 0::int
@@ -17991,18 +17006,29 @@ LIMIT
   10
 ''
 plan:
-    [2] SCAN TABLE _tmp_8824118100889413690_3136 AS unnamed_join (~1048576 rows)
+    [4] SEARCH TABLE l USING COVERING INDEX ix_z (cv=? AND cs>? AND cs<?) (~1 row)
+    [5] SEARCH TABLE l USING COVERING INDEX ix_aa (cv=? AND a>? AND a<?) (~1 row)
+    [3] COMPOUND SUBQUERIES 4 AND 5 (UNION ALL)
+    [2] SCAN SUBQUERY 3 AS t0 (~1 row)
+        [2] SEARCH TABLE x AS t1 USING COVERING INDEX ix_h (cv=? AND b=?) (~1 row)
+            [2] SEARCH TABLE y AS t3 USING COVERING INDEX ix_i (cv=? AND ag=?) (~8 rows)
+                [2] SEARCH TABLE v AS t4 USING COVERING INDEX ix_f (b=? AND cv=?) (~7 rows)
+                    [2] SEARCH TABLE w AS t5 USING COVERING INDEX ix_g (x=? AND cv=?) (~7 rows)
+                        [2] SEARCH TABLE l AS t6 USING COVERING INDEX ix_d (cv=? AND ag=?) (~8 rows)
+                            [2] SEARCH TABLE x AS t7 USING COVERING INDEX ix_h (cv=? AND b=?) (~8 rows)
+                                [2] SEARCH TABLE f AS t8 USING PRIMARY KEY (cw=?) (~1 row)
+                                    [2] SEARCH TABLE ad AS t9 USING PRIMARY KEY (cv=? AND ay=?) (~1 row)
     [2] USE TEMP B-TREE FOR ORDER BY
     [1] SCAN SUBQUERY 2 (~1 row)
     [0] SCAN SUBQUERY 1 AS cte2 (~1 row)
 ''
-buckets = any
+buckets = [874]
 ''
 ──────────────────────────────────────────────────────────────────────
  # Buckets                                                            
 ──────────────────────────────────────────────────────────────────────
 ''
-buckets <= [1-3000]
+buckets = [874]
 
 -- TEST: corpus-explain-q74
 -- SQL:
@@ -18086,131 +17112,161 @@ projection (
 )
   scan cte cte1($1)
 subquery $0:
-  motion [policy: full, program: ReshardIfNeeded]
-    projection (
-      t0.ag::int -> ag,
-      t0.au::int -> au,
-      t0.cv::int -> cv
+  projection (
+    t0.ag::int -> ag,
+    t0.au::int -> au,
+    t0.cv::int -> cv
+  )
+    join on (
+      ROW(t0.ag::int, t0.cv::int) = ROW(t1.b::int, t1.cv::int)
     )
-      join on (
-        ROW(t0.ag::int, t0.cv::int) = ROW(t1.b::int, t1.cv::int)
-      )
-        scan t0
-          union all
-            projection (
-              l.ag::int -> ag,
-              l.au::int -> au,
-              l.cv::int -> cv
-            )
-              selection (
-                (
-                  l.cv::int = 4797271::int
-                  and l.cs::datetime >= '2025-08-27 0:00:00.0 +00:00:00'::datetime
-                  and l.cs::datetime < '2025-08-28 0:00:00.0 +00:00:00'::datetime
-                  and coalesce(l.bb::int::int, 0::int)::int <> 1::int
-                )
+      scan t0
+        union all
+          projection (
+            l.ag::int -> ag,
+            l.au::int -> au,
+            l.cv::int -> cv
+          )
+            selection (
+              (
+                l.cv::int = 4797271::int
+                and l.cs::datetime >= '2025-08-27 0:00:00.0 +00:00:00'::datetime
+                and l.cs::datetime < '2025-08-28 0:00:00.0 +00:00:00'::datetime
+                and coalesce(l.bb::int::int, 0::int)::int <> 1::int
               )
-                scan l
-            projection (
-              l.ag::int -> ag,
-              l.au::int -> au,
-              l.cv::int -> cv
             )
-              selection (
-                (
-                  l.cv::int = 4797271::int
-                  and l.cs::datetime is null
-                  and l.a::datetime >= '2025-08-27 0:00:00.0 +00:00:00'::datetime
-                  and l.a::datetime < '2025-08-28 0:00:00.0 +00:00:00'::datetime
-                  and coalesce(l.bb::int::int, 0::int)::int <> 1::int
-                )
+              scan l
+          projection (
+            l.ag::int -> ag,
+            l.au::int -> au,
+            l.cv::int -> cv
+          )
+            selection (
+              (
+                l.cv::int = 4797271::int
+                and l.cs::datetime is null
+                and l.a::datetime >= '2025-08-27 0:00:00.0 +00:00:00'::datetime
+                and l.a::datetime < '2025-08-28 0:00:00.0 +00:00:00'::datetime
+                and coalesce(l.bb::int::int, 0::int)::int <> 1::int
               )
-                scan l
-        scan x -> t1
+            )
+              scan l
+      scan x -> t1
 subquery $1:
-  motion [policy: full, program: ReshardIfNeeded]
-    projection (
-      t6.d::decimal * t8.cj::int * case 
-        when t6.h::int is null then 1::int
-        else -1::int
-      end -> d
-    )
-      selection ((t8.z::int = 6::int and t3.cq::int = 4::int))
-        left join on (t8.cw::int = t6.cw::int)
-          left join on (
-            ROW(t6.ag::int, t6.cv::int) = ROW(t7.b::int, t7.cv::int)
+  projection (
+    t6.d::decimal * t8.cj::int * case 
+      when t6.h::int is null then 1::int
+      else -1::int
+    end -> d
+  )
+    selection ((t8.z::int = 6::int and t3.cq::int = 4::int))
+      left join on (t8.cw::int = t6.cw::int)
+        left join on (
+          ROW(t6.ag::int, t6.cv::int) = ROW(t7.b::int, t7.cv::int)
+        )
+          join on (
+            (
+              ROW(t5.bs::int, t5.cv::int) = ROW(t6.ag::int, t6.cv::int)
+              and coalesce(t6.bb::int::int, 0::int)::int <> 1::int
+            )
           )
             join on (
               (
-                ROW(t5.bs::int, t5.cv::int) = ROW(t6.ag::int, t6.cv::int)
-                and coalesce(t6.bb::int::int, 0::int)::int <> 1::int
+                ROW(t4.ag::int, t4.cv::int) = ROW(t5.x::int, t5.cv::int)
+                and t5.db::int is null
+                and t5.da::int is null
               )
             )
               join on (
                 (
-                  ROW(t4.ag::int, t4.cv::int) = ROW(t5.x::int, t5.cv::int)
-                  and t5.db::int is null
-                  and t5.da::int is null
+                  ROW(t2.ag::int, t3.cv::int) = ROW(t4.b::int, t4.cv::int)
+                  and t4.ai::decimal > 0::int
                 )
               )
                 join on (
-                  (
-                    ROW(t2.ag::int, t3.cv::int) = ROW(t4.b::int, t4.cv::int)
-                    and t4.ai::decimal > 0::int
-                  )
+                  ROW(t2.au::int, t2.cv::int) = ROW(t3.ag::int, t3.cv::int)
                 )
-                  join on (
-                    ROW(t2.au::int, t2.cv::int) = ROW(t3.ag::int, t3.cv::int)
-                  )
-                    scan cte t2($0)
-                    scan y -> t3 (indexed by ix_i)
-                  scan v -> t4 (indexed by ix_f)
-                scan w -> t5 (indexed by ix_g)
-              scan l -> t6 (indexed by ix_d)
-            scan x -> t7 (indexed by ix_h)
-          scan f -> t8
+                  scan cte t2($0)
+                  scan y -> t3 (indexed by ix_i)
+                scan v -> t4 (indexed by ix_f)
+              scan w -> t5 (indexed by ix_g)
+            scan l -> t6 (indexed by ix_d)
+          scan x -> t7 (indexed by ix_h)
+        scan f -> t8
 ''
 ──────────────────────────────────────────────────────────────────────
  # Raw plan                                                           
 ──────────────────────────────────────────────────────────────────────
 ''
-╭──────────────────────────╮
-│ 1. Query (WHOLE STORAGE) │
-╰──────────────────────────╯
+╭────────────────────────────────────────╮
+│ 1. Query (CONST-FILTERED STORAGE, 1/1) │
+╰────────────────────────────────────────╯
 ''
 SELECT
-  "t0"."ag",
-  "t0"."au",
-  "t0"."cv"
+  count (*) as "c1",
+  sum ("cte1"."d"::decimal) as "c2"
 FROM
   (
     SELECT
-      "l"."ag",
-      "l"."au",
-      "l"."cv"
+      "t6"."d" * "t8"."cj" * CASE
+        WHEN "t6"."h" is null THEN 1::int
+        ELSE (-1)::int
+      END as "d"
     FROM
-      "l"
+      (
+        SELECT
+          "t0"."ag",
+          "t0"."au",
+          "t0"."cv"
+        FROM
+          (
+            SELECT
+              "l"."ag",
+              "l"."au",
+              "l"."cv"
+            FROM
+              "l"
+            WHERE
+              "l"."cv" = 4797271::int
+              and "l"."cs" >= '2025-08-27 0:00:00.0 +00:00:00'::datetime
+              and "l"."cs" < '2025-08-28 0:00:00.0 +00:00:00'::datetime
+              and coalesce ("l"."bb"::int, 0::int) <> 1::int
+            UNION ALL
+            SELECT
+              "l"."ag",
+              "l"."au",
+              "l"."cv"
+            FROM
+              "l"
+            WHERE
+              "l"."cv" = 4797271::int
+              and "l"."cs" is null
+              and "l"."a" >= '2025-08-27 0:00:00.0 +00:00:00'::datetime
+              and "l"."a" < '2025-08-28 0:00:00.0 +00:00:00'::datetime
+              and coalesce ("l"."bb"::int, 0::int) <> 1::int
+          ) as "t0"
+          INNER JOIN "x" as "t1" ON "t1"."b" = "t0"."ag"
+          and "t1"."cv" = "t0"."cv"
+      ) as "t2"
+      INNER JOIN "y" as "t3" INDEXED BY "ix_i" ON "t3"."ag" = "t2"."au"
+      and "t3"."cv" = "t2"."cv"
+      INNER JOIN "v" as "t4" INDEXED BY "ix_f" ON "t4"."b" = "t2"."ag"
+      and "t4"."cv" = "t3"."cv"
+      and "t4"."ai" > 0::int
+      INNER JOIN "w" as "t5" INDEXED BY "ix_g" ON "t5"."x" = "t4"."ag"
+      and "t5"."cv" = "t4"."cv"
+      and "t5"."db" is null
+      and "t5"."da" is null
+      INNER JOIN "l" as "t6" INDEXED BY "ix_d" ON "t6"."ag" = "t5"."bs"
+      and "t6"."cv" = "t5"."cv"
+      and coalesce ("t6"."bb"::int, 0::int) <> 1::int
+      LEFT JOIN "x" as "t7" INDEXED BY "ix_h" ON "t7"."b" = "t6"."ag"
+      and "t7"."cv" = "t6"."cv"
+      LEFT JOIN "f" as "t8" ON "t8"."cw" = "t6"."cw"
     WHERE
-      "l"."cv" = 4797271::int
-      and "l"."cs" >= '2025-08-27 0:00:00.0 +00:00:00'::datetime
-      and "l"."cs" < '2025-08-28 0:00:00.0 +00:00:00'::datetime
-      and coalesce ("l"."bb"::int, 0::int) <> 1::int
-    UNION ALL
-    SELECT
-      "l"."ag",
-      "l"."au",
-      "l"."cv"
-    FROM
-      "l"
-    WHERE
-      "l"."cv" = 4797271::int
-      and "l"."cs" is null
-      and "l"."a" >= '2025-08-27 0:00:00.0 +00:00:00'::datetime
-      and "l"."a" < '2025-08-28 0:00:00.0 +00:00:00'::datetime
-      and coalesce ("l"."bb"::int, 0::int) <> 1::int
-  ) as "t0"
-  INNER JOIN "x" as "t1" ON "t1"."b" = "t0"."ag"
-  and "t1"."cv" = "t0"."cv"
+      "t8"."z" = 6::int
+      and "t3"."cq" = 4::int
+  ) as "cte1"
 ''
 plan:
     [2] SEARCH TABLE l USING COVERING INDEX ix_z (cv=? AND cs>? AND cs<?) (~1 row)
@@ -18218,82 +17274,20 @@ plan:
     [1] COMPOUND SUBQUERIES 2 AND 3 (UNION ALL)
     [0] SCAN SUBQUERY 1 AS t0 (~1 row)
         [0] SEARCH TABLE x AS t1 USING COVERING INDEX ix_h (cv=? AND b=?) (~1 row)
+            [0] SEARCH TABLE y AS t3 USING COVERING INDEX ix_i (cv=? AND ag=?) (~8 rows)
+                [0] SEARCH TABLE v AS t4 USING COVERING INDEX ix_f (b=? AND cv=?) (~7 rows)
+                    [0] SEARCH TABLE w AS t5 USING COVERING INDEX ix_g (x=? AND cv=?) (~7 rows)
+                        [0] SEARCH TABLE l AS t6 USING COVERING INDEX ix_d (cv=? AND ag=?) (~8 rows)
+                            [0] SEARCH TABLE x AS t7 USING COVERING INDEX ix_h (cv=? AND b=?) (~8 rows)
+                                [0] SEARCH TABLE f AS t8 USING PRIMARY KEY (cw=?) (~1 row)
 ''
-buckets <= [1-3000]
-''
-╭──────────────────────────╮
-│ 2. Query (WHOLE STORAGE) │
-╰──────────────────────────╯
-''
-SELECT
-  "t6"."d" * "t8"."cj" * CASE
-    WHEN "t6"."h" is null THEN 1::int
-    ELSE (-1)::int
-  END as "d"
-FROM
-  (
-    SELECT
-      "COL_0",
-      "COL_1",
-      "COL_2"
-    FROM
-      "_tmp_7634884142237441637_0136"
-  ) as "t2"
-  INNER JOIN "y" as "t3" INDEXED BY "ix_i" ON "t3"."ag" = "t2"."COL_1"
-  and "t3"."cv" = "t2"."COL_2"
-  INNER JOIN "v" as "t4" INDEXED BY "ix_f" ON "t4"."b" = "t2"."COL_0"
-  and "t4"."cv" = "t3"."cv"
-  and "t4"."ai" > 0::int
-  INNER JOIN "w" as "t5" INDEXED BY "ix_g" ON "t5"."x" = "t4"."ag"
-  and "t5"."cv" = "t4"."cv"
-  and "t5"."db" is null
-  and "t5"."da" is null
-  INNER JOIN "l" as "t6" INDEXED BY "ix_d" ON "t6"."ag" = "t5"."bs"
-  and "t6"."cv" = "t5"."cv"
-  and coalesce ("t6"."bb"::int, 0::int) <> 1::int
-  LEFT JOIN "x" as "t7" INDEXED BY "ix_h" ON "t7"."b" = "t6"."ag"
-  and "t7"."cv" = "t6"."cv"
-  LEFT JOIN "f" as "t8" ON "t8"."cw" = "t6"."cw"
-WHERE
-  "t8"."z" = 6::int
-  and "t3"."cq" = 4::int
-''
-plan:
-    [0] SCAN TABLE _tmp_7634884142237441637_0136 (~1048576 rows)
-        [0] SEARCH TABLE y AS t3 USING COVERING INDEX ix_i (cv=? AND ag=?) (~8 rows)
-            [0] SEARCH TABLE v AS t4 USING COVERING INDEX ix_f (b=? AND cv=?) (~8 rows)
-                [0] SEARCH TABLE w AS t5 USING COVERING INDEX ix_g (x=? AND cv=?) (~7 rows)
-                    [0] SEARCH TABLE l AS t6 USING COVERING INDEX ix_d (cv=? AND ag=?) (~8 rows)
-                        [0] SEARCH TABLE x AS t7 USING COVERING INDEX ix_h (cv=? AND b=?) (~8 rows)
-                            [0] SEARCH TABLE f AS t8 USING PRIMARY KEY (cw=?) (~1 row)
-''
-buckets <= [1-3000]
-''
-╭───────────────────╮
-│ 3. Query (ROUTER) │
-╰───────────────────╯
-''
-SELECT
-  count (*) as "c1",
-  sum ("cte1"."COL_0"::decimal) as "c2"
-FROM
-  (
-    SELECT
-      "COL_0"
-    FROM
-      "_tmp_3107266436248588351_1136"
-  ) as "cte1"
-''
-plan:
-    [0] SCAN TABLE _tmp_3107266436248588351_1136 (~1048576 rows)
-''
-buckets = any
+buckets = [874]
 ''
 ──────────────────────────────────────────────────────────────────────
  # Buckets                                                            
 ──────────────────────────────────────────────────────────────────────
 ''
-buckets <= [1-3000]
+buckets = [874]
 
 -- TEST: corpus-explain-q75
 -- SQL:
@@ -18389,235 +17383,101 @@ projection (
 )
   scan cte cte1($1)
 subquery $0:
-  motion [policy: full, program: ReshardIfNeeded]
-    projection (
-      t0.ag::int -> ag,
-      t0.au::int -> au,
-      t0.cv::int -> cv
+  projection (
+    t0.ag::int -> ag,
+    t0.au::int -> au,
+    t0.cv::int -> cv
+  )
+    join on (
+      ROW(t0.ag::int, t0.cv::int) = ROW(t1.b::int, t1.cv::int)
     )
-      join on (
-        ROW(t0.ag::int, t0.cv::int) = ROW(t1.b::int, t1.cv::int)
-      )
-        scan t0
-          union all
-            projection (
-              l.ag::int -> ag,
-              l.au::int -> au,
-              l.cv::int -> cv
-            )
-              selection (
-                (
-                  l.cv::int = 4797271::int
-                  and l.cs::datetime >= '2025-08-27 0:00:00.0 +00:00:00'::datetime
-                  and l.cs::datetime < '2025-08-28 0:00:00.0 +00:00:00'::datetime
-                  and coalesce(l.bb::int::int, 0::int)::int <> 1::int
-                )
+      scan t0
+        union all
+          projection (
+            l.ag::int -> ag,
+            l.au::int -> au,
+            l.cv::int -> cv
+          )
+            selection (
+              (
+                l.cv::int = 4797271::int
+                and l.cs::datetime >= '2025-08-27 0:00:00.0 +00:00:00'::datetime
+                and l.cs::datetime < '2025-08-28 0:00:00.0 +00:00:00'::datetime
+                and coalesce(l.bb::int::int, 0::int)::int <> 1::int
               )
-                scan l
-            projection (
-              l.ag::int -> ag,
-              l.au::int -> au,
-              l.cv::int -> cv
             )
-              selection (
-                (
-                  l.cv::int = 4797271::int
-                  and l.cs::datetime is null
-                  and l.a::datetime >= '2025-08-27 0:00:00.0 +00:00:00'::datetime
-                  and l.a::datetime < '2025-08-28 0:00:00.0 +00:00:00'::datetime
-                  and coalesce(l.bb::int::int, 0::int)::int <> 1::int
-                )
+              scan l
+          projection (
+            l.ag::int -> ag,
+            l.au::int -> au,
+            l.cv::int -> cv
+          )
+            selection (
+              (
+                l.cv::int = 4797271::int
+                and l.cs::datetime is null
+                and l.a::datetime >= '2025-08-27 0:00:00.0 +00:00:00'::datetime
+                and l.a::datetime < '2025-08-28 0:00:00.0 +00:00:00'::datetime
+                and coalesce(l.bb::int::int, 0::int)::int <> 1::int
               )
-                scan l
-        scan x -> t1
+            )
+              scan l
+      scan x -> t1
 subquery $1:
   projection (
-    gr_expr_1::int -> cv,
-    gr_expr_2::text -> ay,
-    gr_expr_3::text -> bg,
-    gr_expr_4::text -> ah,
-    gr_expr_5::int -> cu,
-    gr_expr_6::text -> cx
+    t6.cv::int -> cv,
+    t3.ay::text -> ay,
+    t3.bg::text -> bg,
+    t3.ah::text -> ah,
+    t6.cu::int -> cu,
+    t9.cx::text -> cx
   )
-    group by (
-      gr_expr_1::int,
-      gr_expr_2::text,
-      gr_expr_3::text,
-      gr_expr_4::text,
-      gr_expr_5::int,
-      gr_expr_6::text
-    )
-      motion [policy: full, program: ReshardIfNeeded]
-        projection (
-          t6.cv::int -> gr_expr_1,
-          t3.ay::text -> gr_expr_2,
-          t3.bg::text -> gr_expr_3,
-          t3.ah::text -> gr_expr_4,
-          t6.cu::int -> gr_expr_5,
-          t9.cx::text -> gr_expr_6
-        )
-          group by (
-            t6.cv::int,
-            t3.ay::text,
-            t3.bg::text,
-            t3.ah::text,
-            t6.cu::int,
-            t9.cx::text
+    selection ((t8.z::int = 6::int and t3.cq::int = 4::int))
+      left join on (
+        ROW(t3.cv::int, t3.ay::text) = ROW(t9.cv::int, t9.ay::text)
+      )
+        left join on (t8.cw::int = t6.cw::int)
+          left join on (
+            ROW(t6.ag::int, t6.cv::int) = ROW(t7.b::int, t7.cv::int)
           )
-            selection ((t8.z::int = 6::int and t3.cq::int = 4::int))
-              left join on (
-                ROW(t3.cv::int, t3.ay::text) = ROW(t9.cv::int, t9.ay::text)
+            join on (
+              (
+                ROW(t5.bs::int, t5.cv::int) = ROW(t6.ag::int, t6.cv::int)
+                and coalesce(t6.bb::int::int, 0::int)::int <> 1::int
               )
-                left join on (t8.cw::int = t6.cw::int)
-                  left join on (
-                    ROW(t6.ag::int, t6.cv::int) = ROW(t7.b::int, t7.cv::int)
+            )
+              join on (
+                (
+                  ROW(t4.ag::int, t4.cv::int) = ROW(t5.x::int, t5.cv::int)
+                  and t5.db::int is null
+                  and t5.da::int is null
+                )
+              )
+                join on (
+                  (
+                    ROW(t2.ag::int, t3.cv::int) = ROW(t4.b::int, t4.cv::int)
+                    and t4.ai::decimal > 0::int
                   )
-                    join on (
-                      (
-                        ROW(t5.bs::int, t5.cv::int) = ROW(t6.ag::int, t6.cv::int)
-                        and coalesce(t6.bb::int::int, 0::int)::int <> 1::int
-                      )
-                    )
-                      join on (
-                        (
-                          ROW(t4.ag::int, t4.cv::int) = ROW(t5.x::int, t5.cv::int)
-                          and t5.db::int is null
-                          and t5.da::int is null
-                        )
-                      )
-                        join on (
-                          (
-                            ROW(t2.ag::int, t3.cv::int) = ROW(t4.b::int, t4.cv::int)
-                            and t4.ai::decimal > 0::int
-                          )
-                        )
-                          join on (
-                            ROW(t2.au::int, t2.cv::int) = ROW(t3.ag::int, t3.cv::int)
-                          )
-                            scan cte t2($0)
-                            scan y -> t3 (indexed by ix_i)
-                          scan v -> t4 (indexed by ix_f)
-                        scan w -> t5 (indexed by ix_g)
-                      scan l -> t6 (indexed by ix_d)
-                    scan x -> t7 (indexed by ix_h)
-                  scan f -> t8
-                scan ad -> t9
+                )
+                  join on (
+                    ROW(t2.au::int, t2.cv::int) = ROW(t3.ag::int, t3.cv::int)
+                  )
+                    scan cte t2($0)
+                    scan y -> t3 (indexed by ix_i)
+                  scan v -> t4 (indexed by ix_f)
+                scan w -> t5 (indexed by ix_g)
+              scan l -> t6 (indexed by ix_d)
+            scan x -> t7 (indexed by ix_h)
+          scan f -> t8
+        scan ad -> t9
 ''
 ──────────────────────────────────────────────────────────────────────
  # Raw plan                                                           
 ──────────────────────────────────────────────────────────────────────
 ''
-╭──────────────────────────╮
-│ 1. Query (WHOLE STORAGE) │
-╰──────────────────────────╯
-''
-SELECT
-  "t0"."ag",
-  "t0"."au",
-  "t0"."cv"
-FROM
-  (
-    SELECT
-      "l"."ag",
-      "l"."au",
-      "l"."cv"
-    FROM
-      "l"
-    WHERE
-      "l"."cv" = 4797271::int
-      and "l"."cs" >= '2025-08-27 0:00:00.0 +00:00:00'::datetime
-      and "l"."cs" < '2025-08-28 0:00:00.0 +00:00:00'::datetime
-      and coalesce ("l"."bb"::int, 0::int) <> 1::int
-    UNION ALL
-    SELECT
-      "l"."ag",
-      "l"."au",
-      "l"."cv"
-    FROM
-      "l"
-    WHERE
-      "l"."cv" = 4797271::int
-      and "l"."cs" is null
-      and "l"."a" >= '2025-08-27 0:00:00.0 +00:00:00'::datetime
-      and "l"."a" < '2025-08-28 0:00:00.0 +00:00:00'::datetime
-      and coalesce ("l"."bb"::int, 0::int) <> 1::int
-  ) as "t0"
-  INNER JOIN "x" as "t1" ON "t1"."b" = "t0"."ag"
-  and "t1"."cv" = "t0"."cv"
-''
-plan:
-    [2] SEARCH TABLE l USING COVERING INDEX ix_z (cv=? AND cs>? AND cs<?) (~1 row)
-    [3] SEARCH TABLE l USING COVERING INDEX ix_aa (cv=? AND a>? AND a<?) (~1 row)
-    [1] COMPOUND SUBQUERIES 2 AND 3 (UNION ALL)
-    [0] SCAN SUBQUERY 1 AS t0 (~1 row)
-        [0] SEARCH TABLE x AS t1 USING COVERING INDEX ix_h (cv=? AND b=?) (~1 row)
-''
-buckets <= [1-3000]
-''
-╭──────────────────────────╮
-│ 2. Query (WHOLE STORAGE) │
-╰──────────────────────────╯
-''
-SELECT
-  "t6"."cv" as "gr_expr_1",
-  "t3"."ay" as "gr_expr_2",
-  "t3"."bg" as "gr_expr_3",
-  "t3"."ah" as "gr_expr_4",
-  "t6"."cu" as "gr_expr_5",
-  "t9"."cx" as "gr_expr_6"
-FROM
-  (
-    SELECT
-      "COL_0",
-      "COL_1",
-      "COL_2"
-    FROM
-      "_tmp_1947971960382252495_0136"
-  ) as "t2"
-  INNER JOIN "y" as "t3" INDEXED BY "ix_i" ON "t3"."ag" = "t2"."COL_1"
-  and "t3"."cv" = "t2"."COL_2"
-  INNER JOIN "v" as "t4" INDEXED BY "ix_f" ON "t4"."b" = "t2"."COL_0"
-  and "t3"."cv" = "t4"."cv"
-  and "t4"."ai" > 0::int
-  INNER JOIN "w" as "t5" INDEXED BY "ix_g" ON "t5"."x" = "t4"."ag"
-  and "t5"."cv" = "t4"."cv"
-  and "t5"."db" is null
-  and "t5"."da" is null
-  INNER JOIN "l" as "t6" INDEXED BY "ix_d" ON "t6"."ag" = "t5"."bs"
-  and "t6"."cv" = "t5"."cv"
-  and coalesce ("t6"."bb"::int, 0::int) <> 1::int
-  LEFT JOIN "x" as "t7" INDEXED BY "ix_h" ON "t7"."b" = "t6"."ag"
-  and "t7"."cv" = "t6"."cv"
-  LEFT JOIN "f" as "t8" ON "t8"."cw" = "t6"."cw"
-  LEFT JOIN "ad" as "t9" ON "t9"."cv" = "t3"."cv"
-  and "t9"."ay" = "t3"."ay"
-WHERE
-  "t8"."z" = 6::int
-  and "t3"."cq" = 4::int
-GROUP BY
-  "t6"."cv",
-  "t3"."ay",
-  "t3"."bg",
-  "t3"."ah",
-  "t6"."cu",
-  "t9"."cx"
-''
-plan:
-    [0] SCAN TABLE _tmp_1947971960382252495_0136 (~1048576 rows)
-        [0] SEARCH TABLE y AS t3 USING COVERING INDEX ix_i (cv=? AND ag=?) (~8 rows)
-            [0] SEARCH TABLE v AS t4 USING COVERING INDEX ix_f (b=? AND cv=?) (~8 rows)
-                [0] SEARCH TABLE w AS t5 USING COVERING INDEX ix_g (x=? AND cv=?) (~7 rows)
-                    [0] SEARCH TABLE l AS t6 USING COVERING INDEX ix_d (cv=? AND ag=?) (~8 rows)
-                        [0] SEARCH TABLE x AS t7 USING COVERING INDEX ix_h (cv=? AND b=?) (~8 rows)
-                            [0] SEARCH TABLE f AS t8 USING PRIMARY KEY (cw=?) (~1 row)
-                                [0] SEARCH TABLE ad AS t9 USING PRIMARY KEY (cv=? AND ay=?) (~1 row)
-    [0] USE TEMP B-TREE FOR GROUP BY
-''
-buckets <= [1-3000]
-''
-╭───────────────────╮
-│ 3. Query (ROUTER) │
-╰───────────────────╯
+╭────────────────────────────────────────╮
+│ 1. Query (CONST-FILTERED STORAGE, 1/1) │
+╰────────────────────────────────────────╯
 ''
 SELECT
   "cte1"."cv",
@@ -18629,36 +17489,93 @@ SELECT
 FROM
   (
     SELECT DISTINCT
-      "COL_0" as "cv",
-      "COL_1" as "ay",
-      "COL_2" as "bg",
-      "COL_3" as "ah",
-      "COL_4" as "cu",
-      "COL_5" as "cx"
+      "t6"."cv",
+      "t3"."ay",
+      "t3"."bg",
+      "t3"."ah",
+      "t6"."cu",
+      "t9"."cx"
     FROM
-      "_tmp_8210520804057182263_1136"
-    GROUP BY
-      "COL_0",
-      "COL_1",
-      "COL_2",
-      "COL_3",
-      "COL_4",
-      "COL_5"
+      (
+        SELECT
+          "t0"."ag",
+          "t0"."au",
+          "t0"."cv"
+        FROM
+          (
+            SELECT
+              "l"."ag",
+              "l"."au",
+              "l"."cv"
+            FROM
+              "l"
+            WHERE
+              "l"."cv" = 4797271::int
+              and "l"."cs" >= '2025-08-27 0:00:00.0 +00:00:00'::datetime
+              and "l"."cs" < '2025-08-28 0:00:00.0 +00:00:00'::datetime
+              and coalesce ("l"."bb"::int, 0::int) <> 1::int
+            UNION ALL
+            SELECT
+              "l"."ag",
+              "l"."au",
+              "l"."cv"
+            FROM
+              "l"
+            WHERE
+              "l"."cv" = 4797271::int
+              and "l"."cs" is null
+              and "l"."a" >= '2025-08-27 0:00:00.0 +00:00:00'::datetime
+              and "l"."a" < '2025-08-28 0:00:00.0 +00:00:00'::datetime
+              and coalesce ("l"."bb"::int, 0::int) <> 1::int
+          ) as "t0"
+          INNER JOIN "x" as "t1" ON "t1"."b" = "t0"."ag"
+          and "t1"."cv" = "t0"."cv"
+      ) as "t2"
+      INNER JOIN "y" as "t3" INDEXED BY "ix_i" ON "t3"."ag" = "t2"."au"
+      and "t3"."cv" = "t2"."cv"
+      INNER JOIN "v" as "t4" INDEXED BY "ix_f" ON "t4"."b" = "t2"."ag"
+      and "t3"."cv" = "t4"."cv"
+      and "t4"."ai" > 0::int
+      INNER JOIN "w" as "t5" INDEXED BY "ix_g" ON "t5"."x" = "t4"."ag"
+      and "t5"."cv" = "t4"."cv"
+      and "t5"."db" is null
+      and "t5"."da" is null
+      INNER JOIN "l" as "t6" INDEXED BY "ix_d" ON "t6"."ag" = "t5"."bs"
+      and "t6"."cv" = "t5"."cv"
+      and coalesce ("t6"."bb"::int, 0::int) <> 1::int
+      LEFT JOIN "x" as "t7" INDEXED BY "ix_h" ON "t7"."b" = "t6"."ag"
+      and "t7"."cv" = "t6"."cv"
+      LEFT JOIN "f" as "t8" ON "t8"."cw" = "t6"."cw"
+      LEFT JOIN "ad" as "t9" ON "t9"."cv" = "t3"."cv"
+      and "t9"."ay" = "t3"."ay"
+    WHERE
+      "t8"."z" = 6::int
+      and "t3"."cq" = 4::int
   ) as "cte1"
 ''
 plan:
-    [1] SCAN TABLE _tmp_8210520804057182263_1136 (~1048576 rows)
-    [1] USE TEMP B-TREE FOR GROUP BY
+    [3] SEARCH TABLE l USING COVERING INDEX ix_z (cv=? AND cs>? AND cs<?) (~1 row)
+    [4] SEARCH TABLE l USING COVERING INDEX ix_aa (cv=? AND a>? AND a<?) (~1 row)
+    [2] COMPOUND SUBQUERIES 3 AND 4 (UNION ALL)
+    [1] SCAN SUBQUERY 2 AS t0 (~1 row)
+        [1] SEARCH TABLE x AS t1 USING COVERING INDEX ix_h (cv=? AND b=?) (~1 row)
+            [1] SEARCH TABLE y AS t3 USING COVERING INDEX ix_i (cv=? AND ag=?) (~8 rows)
+                [1] SEARCH TABLE v AS t4 USING COVERING INDEX ix_f (b=? AND cv=?) (~7 rows)
+                    [1] SEARCH TABLE w AS t5 USING COVERING INDEX ix_g (x=? AND cv=?) (~7 rows)
+                        [1] SEARCH TABLE l AS t6 USING COVERING INDEX ix_d (cv=? AND ag=?) (~8 rows)
+                            [1] SEARCH TABLE x AS t7 USING COVERING INDEX ix_h (cv=? AND b=?) (~8 rows)
+                                [1] SEARCH TABLE f AS t8 USING PRIMARY KEY (cw=?) (~1 row)
+                                    [1] SEARCH TABLE ad AS t9 USING PRIMARY KEY (cv=? AND ay=?) (~1 row)
     [1] USE TEMP B-TREE FOR DISTINCT
     [0] SCAN SUBQUERY 1 AS cte1 (~1 row)
 ''
-buckets = any
+buckets = [874]
 ''
 ──────────────────────────────────────────────────────────────────────
  # Buckets                                                            
 ──────────────────────────────────────────────────────────────────────
 ''
-buckets <= [1-3000]
+buckets = [874]
 
 -- TEST: corpus-explain-q76
 -- SQL:
@@ -20170,64 +19087,61 @@ subquery $0:
     )
       scan o -> cte0
 subquery $1:
-  motion [policy: full, program: ReshardIfNeeded]
-    projection (
-      cte0.cv::int -> cv,
-      cte0.c1::int -> c1,
-      cte1.ag::int -> c7,
-      cte0.r::text -> r,
-      cte0.n::int -> n,
-      cte0.q::datetime -> q,
-      cte0.ak::text -> ah,
-      cte1.aw::int -> aw,
-      cte0.t::decimal -> t
+  projection (
+    cte0.cv::int -> cv,
+    cte0.c1::int -> c1,
+    cte1.ag::int -> c7,
+    cte0.r::text -> r,
+    cte0.n::int -> n,
+    cte0.q::datetime -> q,
+    cte0.ak::text -> ah,
+    cte1.aw::int -> aw,
+    cte0.t::decimal -> t
+  )
+    join on (
+      ROW(cte0.c1::int, cte0.cv::int) = ROW(cte1.l::int, cte1.cv::int)
     )
-      join on (
-        ROW(cte0.c1::int, cte0.cv::int) = ROW(cte1.l::int, cte1.cv::int)
-      )
-        scan cte cte0($0)
-        scan p -> cte1
+      scan cte cte0($0)
+      scan p -> cte1
 subquery $2:
-  motion [policy: full, program: ReshardIfNeeded]
-    projection (
-      cte1.cv::int -> cv,
-      cte1.c1::int -> c1,
-      cte1.r::text -> r,
-      cte1.n::int -> n,
-      cte1.q::datetime -> q,
-      cte1.ah::text -> ah,
-      cte1.aw::int -> aw,
-      cte1.t::decimal -> t,
-      cte2.ag::int -> c10
+  projection (
+    cte1.cv::int -> cv,
+    cte1.c1::int -> c1,
+    cte1.r::text -> r,
+    cte1.n::int -> n,
+    cte1.q::datetime -> q,
+    cte1.ah::text -> ah,
+    cte1.aw::int -> aw,
+    cte1.t::decimal -> t,
+    cte2.ag::int -> c10
+  )
+    join on (
+      ROW(cte1.c7::int, cte1.cv::int) = ROW(cte2.j::int, cte2.cv::int)
     )
-      join on (
-        ROW(cte1.c7::int, cte1.cv::int) = ROW(cte2.j::int, cte2.cv::int)
-      )
-        scan cte cte1($1)
-        scan q -> cte2
+      scan cte cte1($1)
+      scan q -> cte2
 subquery $3:
-  motion [policy: full, program: ReshardIfNeeded]
-    projection (
-      cte2.cv::int -> cv,
-      cte2.c1::int -> c1,
-      cte2.r::text -> r,
-      cte2.n::int -> n,
-      cte2.q::datetime -> q,
-      cte2.ah::text -> ah,
-      cte2.t::decimal + case 
-        when (
-          cte2.aw::int in ROW(42::int, 45::int)
-          and not cte3.ci::decimal is null
-        ) then cte3.ci::decimal
-        else 0::int
-      end -> c11,
-      cte3.y::decimal -> y
+  projection (
+    cte2.cv::int -> cv,
+    cte2.c1::int -> c1,
+    cte2.r::text -> r,
+    cte2.n::int -> n,
+    cte2.q::datetime -> q,
+    cte2.ah::text -> ah,
+    cte2.t::decimal + case 
+      when (
+        cte2.aw::int in ROW(42::int, 45::int)
+        and not cte3.ci::decimal is null
+      ) then cte3.ci::decimal
+      else 0::int
+    end -> c11,
+    cte3.y::decimal -> y
+  )
+    join on (
+      ROW(cte2.c10::int, cte2.cv::int) = ROW(cte3.k::int, cte3.cv::int)
     )
-      join on (
-        ROW(cte2.c10::int, cte2.cv::int) = ROW(cte3.k::int, cte3.cv::int)
-      )
-        scan cte cte2($2)
-        scan r -> cte3
+      scan cte cte2($2)
+      scan r -> cte3
 subquery $4:
   projection (
     c1::int,
@@ -20270,128 +19184,9 @@ subquery $4:
  # Raw plan                                                           
 ──────────────────────────────────────────────────────────────────────
 ''
-╭──────────────────────────╮
-│ 1. Query (WHOLE STORAGE) │
-╰──────────────────────────╯
-''
-SELECT
-  "cte0"."cv",
-  "cte0"."c1",
-  "cte1"."ag" as "c7",
-  "cte0"."r",
-  "cte0"."n",
-  "cte0"."q",
-  "cte0"."ak" as "ah",
-  "cte1"."aw",
-  "cte0"."t"
-FROM
-  (
-    SELECT
-      "cte0"."cv",
-      "cte0"."ag" as "c1",
-      "cte0"."r",
-      "cte0"."n",
-      "cte0"."q",
-      "cte0"."ak",
-      coalesce ("cte0"."t"::decimal, 0.0::decimal) as "t"
-    FROM
-      "o" as "cte0"
-    WHERE
-      "cte0"."cv" = 4797271::int
-      and "cte0"."s" = 2::int
-      and "cte0"."n" in (1::int, 2::int)
-  ) as "cte0"
-  INNER JOIN "p" as "cte1" ON "cte0"."c1" = "cte1"."l"
-  and "cte0"."cv" = "cte1"."cv"
-''
-plan:
-    [0] SEARCH TABLE p AS cte1 USING COVERING INDEX ix_av (cv=?) (~10 rows)
-        [0] SEARCH TABLE o AS cte0 USING PRIMARY KEY (ag=?) (~1 row)
-''
-buckets <= [1-3000]
-''
-╭──────────────────────────╮
-│ 2. Query (WHOLE STORAGE) │
-╰──────────────────────────╯
-''
-SELECT
-  "cte1"."COL_0" as "cv",
-  "cte1"."COL_1" as "c1",
-  "cte1"."COL_3" as "r",
-  "cte1"."COL_4" as "n",
-  "cte1"."COL_5" as "q",
-  "cte1"."COL_6" as "ah",
-  "cte1"."COL_7" as "aw",
-  "cte1"."COL_8" as "t",
-  "cte2"."ag" as "c10"
-FROM
-  (
-    SELECT
-      "COL_0",
-      "COL_1",
-      "COL_2",
-      "COL_3",
-      "COL_4",
-      "COL_5",
-      "COL_6",
-      "COL_7",
-      "COL_8"
-    FROM
-      "_tmp_6931215199829784102_1136"
-  ) as "cte1"
-  INNER JOIN "q" as "cte2" ON "cte1"."COL_2" = "cte2"."j"
-  and "cte1"."COL_0" = "cte2"."cv"
-''
-plan:
-    [0] SCAN TABLE _tmp_6931215199829784102_1136 (~1048576 rows)
-        [0] SEARCH TABLE q AS cte2 USING COVERING INDEX ix_ba (cv=? AND j=?) (~8 rows)
-''
-buckets <= [1-3000]
-''
-╭──────────────────────────╮
-│ 3. Query (WHOLE STORAGE) │
-╰──────────────────────────╯
-''
-SELECT
-  "cte2"."COL_0" as "cv",
-  "cte2"."COL_1" as "c1",
-  "cte2"."COL_2" as "r",
-  "cte2"."COL_3" as "n",
-  "cte2"."COL_4" as "q",
-  "cte2"."COL_5" as "ah",
-  "cte2"."COL_7" + CASE
-    WHEN "cte2"."COL_6" in (42::int, 45::int)
-    and not "cte3"."ci" is null THEN "cte3"."ci"
-    ELSE 0::int
-  END as "c11",
-  "cte3"."y"
-FROM
-  (
-    SELECT
-      "COL_0",
-      "COL_1",
-      "COL_2",
-      "COL_3",
-      "COL_4",
-      "COL_5",
-      "COL_6",
-      "COL_7",
-      "COL_8"
-    FROM
-      "_tmp_17969922570976145558_2136"
-  ) as "cte2"
-  INNER JOIN "r" as "cte3" ON "cte2"."COL_8" = "cte3"."k"
-  and "cte2"."COL_0" = "cte3"."cv"
-''
-plan:
-    [0] SCAN TABLE _tmp_17969922570976145558_2136 (~1048576 rows)
-        [0] SEARCH TABLE r AS cte3 USING COVERING INDEX ix_bd (cv=? AND k=?) (~8 rows)
-''
-buckets <= [1-3000]
-''
-╭───────────────────╮
-│ 4. Query (ROUTER) │
-╰───────────────────╯
+╭────────────────────────────────────────╮
+│ 1. Query (CONST-FILTERED STORAGE, 1/1) │
+╰────────────────────────────────────────╯
 ''
 SELECT
   *
@@ -20409,42 +19204,93 @@ FROM
     FROM
       (
         SELECT
-          "cte3"."COL_1" as "c1",
-          "cte3"."COL_2" as "r",
+          "cte3"."c1",
+          "cte3"."r",
           CASE
-            WHEN "cte3"."COL_3" = 1::int THEN 'installment'::text
-            WHEN "cte3"."COL_3" = 2::int THEN 'deferral'::text
-            WHEN "cte3"."COL_3" = 4::int THEN 'ink'::text
-            WHEN "cte3"."COL_3" = 5::int THEN 'restructurisation'::text
+            WHEN "cte3"."n" = 1::int THEN 'installment'::text
+            WHEN "cte3"."n" = 2::int THEN 'deferral'::text
+            WHEN "cte3"."n" = 4::int THEN 'ink'::text
+            WHEN "cte3"."n" = 5::int THEN 'restructurisation'::text
             ELSE NULL
           END as "c13",
-          to_char ("cte3"."COL_4"::datetime, '%Y-%m-%d'::text) as "q",
-          "cte3"."COL_5" as "ah",
-          sum ("cte3"."COL_6"::decimal) as "cp",
-          sum ("cte3"."COL_7"::decimal) as "c15",
+          to_char ("cte3"."q"::datetime, '%Y-%m-%d'::text) as "q",
+          "cte3"."ah",
+          sum ("cte3"."c11"::decimal) as "cp",
+          sum ("cte3"."y"::decimal) as "c15",
           row_number () OVER (
             ORDER BY
-              "cte3"."COL_4" ASC, "cte3"."COL_1" ASC) as "c16"
+              "cte3"."q" ASC, "cte3"."c1" ASC) as "c16"
         FROM
           (
             SELECT
-              "COL_0",
-              "COL_1",
-              "COL_2",
-              "COL_3",
-              "COL_4",
-              "COL_5",
-              "COL_6",
-              "COL_7"
+              "cte2"."cv",
+              "cte2"."c1",
+              "cte2"."r",
+              "cte2"."n",
+              "cte2"."q",
+              "cte2"."ah",
+              "cte2"."t" + CASE
+                WHEN "cte2"."aw" in (42::int, 45::int)
+                and not "cte3"."ci" is null THEN "cte3"."ci"
+                ELSE 0::int
+              END as "c11",
+              "cte3"."y"
             FROM
-              "_tmp_9607370367913521407_3136"
+              (
+                SELECT
+                  "cte1"."cv",
+                  "cte1"."c1",
+                  "cte1"."r",
+                  "cte1"."n",
+                  "cte1"."q",
+                  "cte1"."ah",
+                  "cte1"."aw",
+                  "cte1"."t",
+                  "cte2"."ag" as "c10"
+                FROM
+                  (
+                    SELECT
+                      "cte0"."cv",
+                      "cte0"."c1",
+                      "cte1"."ag" as "c7",
+                      "cte0"."r",
+                      "cte0"."n",
+                      "cte0"."q",
+                      "cte0"."ak" as "ah",
+                      "cte1"."aw",
+                      "cte0"."t"
+                    FROM
+                      (
+                        SELECT
+                          "cte0"."cv",
+                          "cte0"."ag" as "c1",
+                          "cte0"."r",
+                          "cte0"."n",
+                          "cte0"."q",
+                          "cte0"."ak",
+                          coalesce ("cte0"."t"::decimal, 0.0::decimal) as "t"
+                        FROM
+                          "o" as "cte0"
+                        WHERE
+                          "cte0"."cv" = 4797271::int
+                          and "cte0"."s" = 2::int
+                          and "cte0"."n" in (1::int, 2::int)
+                      ) as "cte0"
+                      INNER JOIN "p" as "cte1" ON "cte0"."c1" = "cte1"."l"
+                      and "cte0"."cv" = "cte1"."cv"
+                  ) as "cte1"
+                  INNER JOIN "q" as "cte2" ON "cte1"."c7" = "cte2"."j"
+                  and "cte1"."cv" = "cte2"."cv"
+              ) as "cte2"
+              INNER JOIN "r" as "cte3" ON "cte2"."c10" = "cte3"."k"
+              and "cte2"."cv" = "cte3"."cv"
           ) as "cte3"
         GROUP BY
-          "cte3"."COL_1",
-          "cte3"."COL_2",
-          "cte3"."COL_3",
-          "cte3"."COL_4",
-          "cte3"."COL_5"
+          "cte3"."c1",
+          "cte3"."r",
+          "cte3"."n",
+          "cte3"."q",
+          "cte3"."ah"
       )
     ORDER BY
       "q",
@@ -20456,20 +19302,23 @@ LIMIT
   10
 ''
 plan:
-    [2] SCAN TABLE _tmp_9607370367913521407_3136 (~1048576 rows)
+    [2] SEARCH TABLE r AS cte3 USING COVERING INDEX ix_bb (cv=?) (~10 rows)
+        [2] SEARCH TABLE q AS cte2 USING PRIMARY KEY (ag=?) (~1 row)
+            [2] SEARCH TABLE p AS cte1 USING PRIMARY KEY (ag=?) (~1 row)
+                [2] SEARCH TABLE o AS cte0 USING PRIMARY KEY (ag=?) (~1 row)
     [2] USE TEMP B-TREE FOR GROUP BY
     [2] USE TEMP B-TREE FOR ORDER BY
     [1] SCAN SUBQUERY 2 (~1 row)
     [0] SCAN SUBQUERY 1 (~1 row)
     [0] USE TEMP B-TREE FOR ORDER BY
 ''
-buckets = any
+buckets = [874]
 ''
 ──────────────────────────────────────────────────────────────────────
  # Buckets                                                            
 ──────────────────────────────────────────────────────────────────────
 ''
-buckets <= [1-3000]
+buckets = [874]
 
 -- TEST: corpus-explain-q86
 -- SQL:

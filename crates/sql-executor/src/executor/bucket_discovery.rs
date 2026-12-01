@@ -339,6 +339,9 @@ where
                 Relational::Motion(Motion { policy, .. }) => {
                     match policy {
                         MotionPolicy::Full => Buckets::Any,
+                        // EXPLAIN does not run the motion: its table is empty
+                        // because the rows are unknown, not because there are none.
+                        MotionPolicy::Segment(_) if ir_plan.is_explain() => Buckets::All,
                         MotionPolicy::Segment(_) => {
                             Buckets::new_filtered(motion_vtable_buckets(&self.exec_plan, node_id)?)
                         }
@@ -475,28 +478,37 @@ where
                             // already turned empty into Any.
                             let global =
                                 |id| matches!(ir_plan.rel_distr_ref(id), Ok(Distribution::Global));
-                            // A global input reads Any or no bucket, and only then
-                            // does it differ from the union of the inputs.
+                            // An INNER join without Motion is co-located by bucket:
+                            // equal keys in ON, a Segment Motion's buckets or a facts
+                            // proof. A joined row needs both inputs, so the join
+                            // reads only the buckets both of them read; an input
+                            // without rows empties it.
                             let any_or_none = |buckets: &Buckets| match buckets {
                                 Buckets::Any => true,
                                 Buckets::Filtered(set) => set.is_empty(),
                                 Buckets::All => false,
                             };
-                            let input =
-                                if !any_or_none(&inner_buckets) && !any_or_none(&outer_buckets) {
-                                    debug_assert!(
-                                        !global(*left) && !global(*right),
-                                        "global input of {node_id:?} reads {inner_buckets} \
+                            // A global input reads Any or no bucket: only then is
+                            // the distribution read.
+                            let maybe_global =
+                                any_or_none(&inner_buckets) || any_or_none(&outer_buckets);
+                            let input = if maybe_global && global(*right) {
+                                inner_buckets
+                            } else if maybe_global && global(*left) {
+                                outer_buckets
+                            } else if matches!(inner_buckets, Buckets::Any) {
+                                // A Full Motion runs wherever the other input does.
+                                outer_buckets
+                            } else if matches!(outer_buckets, Buckets::Any) {
+                                inner_buckets
+                            } else {
+                                debug_assert!(
+                                    maybe_global || !global(*left) && !global(*right),
+                                    "global input of {node_id:?} reads {inner_buckets} \
                                      or {outer_buckets}"
-                                    );
-                                    inner_buckets.disjunct(&outer_buckets)
-                                } else if global(*right) {
-                                    inner_buckets
-                                } else if global(*left) {
-                                    outer_buckets
-                                } else {
-                                    inner_buckets.disjunct(&outer_buckets)
-                                };
+                                );
+                                inner_buckets.conjunct_owned(outer_buckets)
+                            };
                             input.conjunct_owned(filter_buckets)
                         }
                         // Preserve the left input's buckets, including rows that do

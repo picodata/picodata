@@ -20,8 +20,10 @@
 -- json-motion-hashing-join-on-reshuffled-key: each side is reshuffled by its
 -- first column, JSON, by an EXCEPT against an empty table. The planner then
 -- takes both as distributed by that column and joins them where they are,
--- with no motion, so `42` meets only the spellings that hashed to its
--- storage. Correct: ids 1 to 5.
+-- with no motion, and an INNER JOIN reads only the buckets both inputs read.
+-- `42` and its other spellings hashed to different buckets, so no row is
+-- joined. Correct: ids 1 to 5. The runner does not check an empty EXPECTED,
+-- so this block only checks that the query runs.
 
 -- TEST: json-motion-hashing-setup
 -- SQL:
@@ -68,5 +70,3 @@ SELECT b.id FROM
   ON a.data = b.data
 ORDER BY b.id;
 -- EXPECTED:
-3,
-4

@@ -1902,9 +1902,9 @@ mod false_on_motion_inputs {
 /// A left join yields rows only where its left side has them, whatever the right
 /// side's buckets: matching rows of a co-located join share a bucket, and a
 /// non-co-located side is moved next to the left one by a motion first.
-/// An inner join runs on the union of its sides' buckets, narrowed by ON.
+/// An inner join runs on the intersection of its sides' buckets, narrowed by ON.
 #[test]
-fn join_buckets_left_follow_driving_side_inner_take_union() {
+fn join_buckets_left_follow_driving_side_inner_take_intersection() {
     let s1 = r#"(select "a", "b" from "t5" where "a" = 1) as s"#;
     let r2 = r#"(select "a" from "t5" where "a" = 2) as r"#;
     let coordinator = RouterRuntimeMock::new();
@@ -1943,12 +1943,19 @@ fn join_buckets_left_follow_driving_side_inner_take_union() {
             // empties the join, with or without enrichment.
             Buckets::new_empty(),
         ),
-        // No common pin: the join reads the buckets of both sides.
+        // A joined row needs both sides: only the common bucket.
         (
             r#"(select "a" from "t5" where "a" in (1, 2)) as s
             join (select "a" from "t5" where "a" in (2, 3)) as r on s."a" = r."a""#
                 .to_string(),
-            buckets(&[1, 2, 3]),
+            buckets(&[2]),
+        ),
+        // A restriction on one side only still narrows the join.
+        (
+            r#"(select "a" from "t5" where "a" in (1, 2)) as s
+            join "t5" on s."a" = "t5"."a""#
+                .to_string(),
+            buckets(&[1, 2]),
         ),
         // Not co-located: the other side is broadcast (Any), so s's buckets remain.
         (
@@ -1960,6 +1967,97 @@ fn join_buckets_left_follow_driving_side_inner_take_union() {
         let sql = format!("select * from {from}");
         assert_eq!(expected, discover(&sql, vec![]), "{sql}");
     }
+}
+
+/// An inner join with an empty Segment Motion input is empty: it reads no
+/// bucket, even when the other input scans the whole table.
+#[test]
+fn inner_join_with_an_empty_segment_motion_reads_no_bucket() {
+    use crate::executor::vtable::VirtualTable;
+    use crate::ir::node::relational::Relational;
+    use crate::ir::node::Motion;
+    use crate::ir::transformation::redistribution::MotionPolicy;
+    use crate::test_helpers::vcolumn_integer_user_non_null;
+
+    let sql = r#"SELECT t5.a FROM t5 JOIN (SELECT b FROM t5) q ON t5.a = q.b"#;
+    let coordinator = RouterRuntimeMock::new();
+    let mut query = ExecutingQuery::from_text_and_params(&coordinator, sql, vec![]).unwrap();
+    let motion_id = query.get_motion_id(0, 0);
+    let plan = query.get_exec_plan().get_ir_plan();
+    let Relational::Motion(Motion {
+        policy: MotionPolicy::Segment(_),
+        ..
+    }) = plan.get_relation_node(motion_id).unwrap()
+    else {
+        panic!("expected a segment motion");
+    };
+    let columns = plan
+        .get_row_list(plan.get_relational_output(motion_id).unwrap())
+        .unwrap()
+        .len();
+    let top = plan.get_top().unwrap();
+    let mut vtable = VirtualTable::new();
+    for _ in 0..columns {
+        vtable.add_column(vcolumn_integer_user_non_null());
+    }
+    query
+        .get_mut_exec_plan()
+        .set_motion_vtable(&motion_id, vtable, &coordinator)
+        .unwrap();
+
+    assert_eq!(Buckets::new_empty(), query.bucket_discovery(top).unwrap());
+}
+
+/// A restriction that push-down moves into one input of an inner join still
+/// routes the whole join.
+#[test]
+fn restriction_of_one_join_input_routes_the_join() {
+    let coordinator = RouterRuntimeMock::new();
+    let buckets = |vs: &[i64]| {
+        let set: HashSet<_, _> = vs
+            .iter()
+            .map(|v| {
+                coordinator
+                    .determine_bucket_id(&[&Value::from(*v)])
+                    .unwrap()
+            })
+            .collect();
+        Buckets::new_filtered(set)
+    };
+    assert_eq!(
+        buckets(&[1, 2]),
+        discover(
+            "SELECT q.a FROM (SELECT a, b FROM t5) q JOIN t5 z ON q.a = z.a \
+             WHERE q.a IN (1, 2)",
+            vec![],
+        )
+    );
+    assert_eq!(
+        buckets(&[1]),
+        discover(
+            "SELECT q.a FROM t5 q JOIN t5 z ON q.a = z.a JOIN t5 w ON w.a = z.a \
+             WHERE q.a = $1::int",
+            vec![Value::from(1)],
+        )
+    );
+    // The planner keeps the aggregate over the join on one node: the route
+    // must be that one bucket.
+    assert_eq!(
+        buckets(&[1]),
+        discover(
+            "SELECT count(*) FROM (SELECT a FROM t5 WHERE a = 1 LIMIT 1) AS q \
+             JOIN t5 AS r ON q.a = r.a",
+            vec![],
+        )
+    );
+    // Two inputs on one bucket each, different ones: the join is empty, and
+    // the scalar aggregate over it runs on one node.
+    let route = discover(
+        "SELECT count(*) FROM (SELECT a FROM t5 WHERE a = 1 LIMIT 1) AS q \
+         JOIN (SELECT a FROM t5 WHERE a = 2 LIMIT 1) AS r ON q.a = r.a",
+        vec![],
+    );
+    assert!(route.is_single_node(), "{route:?}");
 }
 
 mod pinned_select_without_scan {
