@@ -161,7 +161,15 @@ fn shift_map_data(rd: &mut Cursor<&[u8]>, mut len: u64) -> Result<()> {
     Ok(())
 }
 
-fn shift_array_data(rd: &mut Cursor<&[u8]>, mut len: u64) -> Result<()> {
+/// Skips `count` values and returns the bytes that they take.
+pub(crate) fn skip_values<'a>(rd: &mut Cursor<&'a [u8]>, count: u64) -> Result<&'a [u8]> {
+    let start = rd.position() as usize;
+    shift_array_data(rd, count)?;
+    let data: &'a [u8] = rd.get_ref();
+    Ok(&data[start..rd.position() as usize])
+}
+
+pub(crate) fn shift_array_data(rd: &mut Cursor<&[u8]>, mut len: u64) -> Result<()> {
     while len > 0 {
         skip_value(rd)?;
         len -= 1;

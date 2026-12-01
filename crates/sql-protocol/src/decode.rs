@@ -1,7 +1,7 @@
 use crate::dml::dml_type::DMLType;
 use crate::error::ProtocolError;
 use crate::message_type::MessageType;
-use crate::msgpack::{shift_pos, skip_value};
+use crate::msgpack::{shift_array_data, shift_pos};
 use rmp::decode::{
     read_array_len, read_bool, read_f32, read_f64, read_int, read_map_len, read_pfix, read_str_len,
     RmpRead,
@@ -224,10 +224,8 @@ impl<'a> Iterator for TupleIter<'a> {
             Ok(len) => len as usize,
             Err(e) => return Some(Err(IoError::other(e))),
         };
-        for _ in 0..tuple_len {
-            if let Err(e) = skip_value(&mut self.msgpack) {
-                return Some(Err(IoError::other(e)));
-            }
+        if let Err(e) = shift_array_data(&mut self.msgpack, tuple_len as u64) {
+            return Some(Err(IoError::other(e)));
         }
 
         let current_pos = self.msgpack.position() as usize;

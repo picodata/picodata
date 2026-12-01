@@ -3,7 +3,7 @@ use crate::error::ProtocolError;
 use crate::iterators::{MsgpackMapIterator, TupleIterator};
 use crate::message_type::write_request_header;
 use crate::message_type::MessageType::DQL;
-use crate::msgpack::{shift_pos, skip_value, ByteCounter};
+use crate::msgpack::{shift_pos, skip_values, ByteCounter};
 use rmp::decode::{read_array_len, read_int, read_map_len, read_str_len, read_u64};
 use rmp::encode::{write_array_len, write_map_len, write_str, write_u64, write_uint};
 use std::io::{Cursor, Write};
@@ -146,18 +146,12 @@ pub(crate) fn get_schema_info<'a>(
     raw_payload: &mut Cursor<&'a [u8]>,
 ) -> Result<MsgpackMapIterator<'a, u32, u64>, ProtocolError> {
     let l = read_map_len(raw_payload)?;
-
-    let start = raw_payload.position() as usize;
-    for _ in 0..l * 2 {
-        skip_value(raw_payload).map_err(|err| ProtocolError::DecodeError(err.to_string()))?;
-    }
-    let end = raw_payload.position() as usize;
-
+    let data = skip_values(raw_payload, 2 * l as u64)?;
     Ok(MsgpackMapIterator::new(
-        &raw_payload.get_ref()[start..end],
+        data,
         l,
-        |r| read_int(r).map_err(|err| ProtocolError::DecodeError(err.to_string())),
-        |r| read_int(r).map_err(|err| ProtocolError::DecodeError(err.to_string())),
+        |r| Ok(read_int(r)?),
+        |r| Ok(read_int(r)?),
     ))
 }
 
@@ -165,31 +159,23 @@ pub(crate) fn get_index_schema_info<'a>(
     raw_payload: &mut Cursor<&'a [u8]>,
 ) -> Result<MsgpackMapIterator<'a, [u32; 2], u64>, ProtocolError> {
     let l = read_map_len(raw_payload)?;
-
-    let start = raw_payload.position() as usize;
-
-    // Skip all keys and values from map.
-    for _ in 0..l * 2 {
-        skip_value(raw_payload).map_err(|err| ProtocolError::DecodeError(err.to_string()))?;
-    }
-    let end = raw_payload.position() as usize;
+    let data = skip_values(raw_payload, 2 * l as u64)?;
 
     let index_schema_decoder = |r: &mut Cursor<&'a [u8]>| -> Result<[u32; 2], ProtocolError> {
-        let l =
-            read_array_len(r).map_err(|err| ProtocolError::DecodeError(err.to_string()))? as usize;
+        let l = read_array_len(r)? as usize;
         debug_assert_eq!(l, 2);
-        let table_id = read_int(r).map_err(|err| ProtocolError::DecodeError(err.to_string()))?;
-        let index_id = read_int(r).map_err(|err| ProtocolError::DecodeError(err.to_string()))?;
+        let table_id = read_int(r)?;
+        let index_id = read_int(r)?;
 
         let pk = [table_id, index_id];
         Ok(pk)
     };
 
     Ok(MsgpackMapIterator::new(
-        &raw_payload.get_ref()[start..end],
+        data,
         l,
         index_schema_decoder,
-        |r| read_int(r).map_err(|err| ProtocolError::DecodeError(err.to_string())),
+        |r| Ok(read_int(r)?),
     ))
 }
 
@@ -197,40 +183,16 @@ pub(crate) fn get_vtables<'a>(
     raw_payload: &mut Cursor<&'a [u8]>,
 ) -> Result<MsgpackMapIterator<'a, &'a str, TupleIterator<'a>>, ProtocolError> {
     let l = read_map_len(raw_payload)?;
-    let start = raw_payload.position() as usize;
-    for _ in 0..l * 2 {
-        skip_value(raw_payload).map_err(|err| ProtocolError::DecodeError(err.to_string()))?;
-    }
-    let end = raw_payload.position() as usize;
+    let data = skip_values(raw_payload, 2 * l as u64)?;
+    Ok(MsgpackMapIterator::new(data, l, read_str, get_tuples))
+}
 
-    let table_name_decoder = |r: &mut Cursor<&'a [u8]>| -> Result<&'a str, ProtocolError> {
-        let l = read_str_len(r)?;
-        let start = r.position() as usize;
-        let end = start + l as usize;
-        let vtable_name = from_utf8(&r.get_ref()[start..end])
-            .map_err(|err| ProtocolError::DecodeError(err.to_string()))?;
-        r.set_position(end as u64);
-        Ok(vtable_name)
-    };
-
-    let tuple_iterator_decoder =
-        |r: &mut Cursor<&'a [u8]>| -> Result<TupleIterator<'a>, ProtocolError> {
-            let l = read_array_len(r)? as usize;
-            let start = r.position() as usize;
-            for _ in 0..l {
-                skip_value(r).map_err(|err| ProtocolError::DecodeError(err.to_string()))?;
-            }
-            let end = r.position() as usize;
-
-            Ok(TupleIterator::new(&r.get_ref()[start..end], l))
-        };
-
-    Ok(MsgpackMapIterator::new(
-        &raw_payload.get_ref()[start..end],
-        l,
-        table_name_decoder,
-        tuple_iterator_decoder,
-    ))
+pub(crate) fn get_tuples<'a>(
+    raw_payload: &mut Cursor<&'a [u8]>,
+) -> Result<TupleIterator<'a>, ProtocolError> {
+    let rows = read_array_len(raw_payload)?;
+    let data = skip_values(raw_payload, rows as u64)?;
+    Ok(TupleIterator::new(data, rows as usize))
 }
 
 pub(crate) fn get_options(raw_payload: &mut Cursor<&[u8]>) -> Result<DQLOptions, ProtocolError> {
@@ -321,11 +283,7 @@ fn get_vtables_metadata<'a>(
     raw_payload: &mut Cursor<&'a [u8]>,
 ) -> Result<VTablesMetadata<'a>, ProtocolError> {
     let l = read_map_len(raw_payload)?;
-    let start = raw_payload.position() as usize;
-    for _ in 0..l * 2 {
-        skip_value(raw_payload).map_err(|err| ProtocolError::DecodeError(err.to_string()))?;
-    }
-    let end = raw_payload.position() as usize;
+    let data = skip_values(raw_payload, 2 * l as u64)?;
 
     let columns_decoder =
         |r: &mut Cursor<&'a [u8]>| -> Result<Vec<(&'a str, ColumnType)>, ProtocolError> {
@@ -348,18 +306,13 @@ fn get_vtables_metadata<'a>(
             Ok(columns)
         };
 
-    Ok(MsgpackMapIterator::new(
-        &raw_payload.get_ref()[start..end],
-        l,
-        read_str,
-        columns_decoder,
-    ))
+    Ok(MsgpackMapIterator::new(data, l, read_str, columns_decoder))
 }
 
 fn read_str<'a>(raw_payload: &mut Cursor<&'a [u8]>) -> Result<&'a str, ProtocolError> {
     let l = read_str_len(raw_payload)?;
     let start = raw_payload.position() as usize;
-    shift_pos(raw_payload, l as u64).map_err(|err| ProtocolError::DecodeError(err.to_string()))?;
+    shift_pos(raw_payload, l as u64)?;
     let end = raw_payload.position() as usize;
     from_utf8(&raw_payload.get_ref()[start..end])
         .map_err(|err| ProtocolError::DecodeError(err.to_string()))

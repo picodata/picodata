@@ -13,6 +13,12 @@ impl From<rmp::decode::ValueReadError> for ProtocolError {
     }
 }
 
+impl From<std::io::Error> for ProtocolError {
+    fn from(value: std::io::Error) -> Self {
+        DecodeError(value.to_string())
+    }
+}
+
 impl From<rmp::decode::NumValueReadError> for ProtocolError {
     fn from(value: rmp::decode::NumValueReadError) -> Self {
         DecodeError(value.to_string())

@@ -1,7 +1,7 @@
 use crate::dml::dml_type::DMLType::Update;
 use crate::dml::dml_type::{write_dml_header, write_dml_with_sql_header};
-use crate::dml::{get_builder, get_column_types, get_tuples, remaining, RawDmlPacket};
-use crate::dql::{write_tuples, DecodedDqlPacket};
+use crate::dml::{get_builder, get_column_types, remaining, write_column_types, RawDmlPacket};
+use crate::dql::{get_tuples, write_tuples, DecodedDqlPacket};
 use crate::dql_encoder::{ColumnType, MsgpackEncode};
 use crate::error::ProtocolError;
 use crate::iterators::{MsgpackArrayIterator, TupleIterator};
@@ -137,10 +137,7 @@ where
         write_uint(w, self.table_id as u64)?;
         write_uint(w, self.table_version)?;
 
-        write_array_len(w, self.column_types.len() as u32)?;
-        for ty in self.column_types.clone() {
-            write_pfix(w, ty as u8)?;
-        }
+        write_column_types(w, self.column_types.clone())?;
 
         self.builder.encode_into(w)?;
         self.dql.encode_into(w)

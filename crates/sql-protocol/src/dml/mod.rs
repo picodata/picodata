@@ -5,10 +5,11 @@ pub mod update;
 
 use crate::dql_encoder::ColumnType;
 use crate::error::ProtocolError;
-use crate::iterators::{MsgpackArrayIterator, TupleIterator};
-use crate::msgpack::skip_value;
+use crate::iterators::MsgpackArrayIterator;
+use crate::msgpack::skip_values;
 use rmp::decode::{read_array_len, read_int, read_pfix};
-use std::io::Cursor;
+use rmp::encode::{write_array_len, write_pfix};
+use std::io::{Cursor, Write};
 
 /// A DML message with only its target table decoded. Each DML message starts
 /// with the table id and its version; the storage checks them against its
@@ -58,29 +59,24 @@ fn remaining<'a>(rest: &Cursor<&'a [u8]>) -> &'a [u8] {
     &data[rest.position() as usize..]
 }
 
-fn get_tuples<'a>(raw_payload: &mut Cursor<&'a [u8]>) -> Result<TupleIterator<'a>, ProtocolError> {
-    let rows = read_array_len(raw_payload)? as usize;
-    let start = raw_payload.position() as usize;
-    for _ in 0..rows {
-        skip_value(raw_payload).map_err(|err| ProtocolError::DecodeError(err.to_string()))?;
+fn write_column_types(
+    w: &mut impl Write,
+    column_types: impl ExactSizeIterator<Item = ColumnType>,
+) -> std::io::Result<()> {
+    write_array_len(w, column_types.len() as u32)?;
+    for ty in column_types {
+        write_pfix(w, ty as u8)?;
     }
-    let end = raw_payload.position() as usize;
-    Ok(TupleIterator::new(&raw_payload.get_ref()[start..end], rows))
+    Ok(())
 }
 
 fn get_column_types<'a>(
     raw_payload: &mut Cursor<&'a [u8]>,
 ) -> Result<MsgpackArrayIterator<'a, ColumnType>, ProtocolError> {
     let size = read_array_len(raw_payload)?;
-    let start = raw_payload.position() as usize;
-    for _ in 0..size {
-        skip_value(raw_payload).map_err(|err| ProtocolError::DecodeError(err.to_string()))?;
-    }
-    let end = raw_payload.position() as usize;
-    let payload = &raw_payload.get_ref()[start..end];
+    let payload = skip_values(raw_payload, size as u64)?;
     Ok(MsgpackArrayIterator::new(payload, size, |cur| {
-        read_pfix(cur)
-            .map_err(ProtocolError::from)?
+        read_pfix(cur)?
             .try_into()
             .map_err(ProtocolError::DecodeError)
     }))
@@ -91,11 +87,9 @@ fn get_column_types<'a>(
 fn get_builder<'a>(raw_payload: &mut Cursor<&'a [u8]>) -> Result<&'a [u8], ProtocolError> {
     let start = raw_payload.position() as usize;
     let size = read_array_len(raw_payload)?;
-    for _ in 0..size {
-        skip_value(raw_payload).map_err(|err| ProtocolError::DecodeError(err.to_string()))?;
-    }
-    let end = raw_payload.position() as usize;
-    Ok(&raw_payload.get_ref()[start..end])
+    skip_values(raw_payload, size as u64)?;
+    let data: &'a [u8] = raw_payload.get_ref();
+    Ok(&data[start..raw_payload.position() as usize])
 }
 
 #[cfg(test)]

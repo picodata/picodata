@@ -1,12 +1,12 @@
 use crate::dml::dml_type::DMLType::Delete;
 use crate::dml::dml_type::{write_dml_header, write_dml_with_sql_header};
-use crate::dml::{get_builder, get_column_types, remaining, RawDmlPacket};
+use crate::dml::{get_builder, get_column_types, remaining, write_column_types, RawDmlPacket};
 use crate::dql::{get_options, write_options, DecodedDqlPacket};
 use crate::dql_encoder::{ColumnType, DQLOptions, MsgpackEncode};
 use crate::error::ProtocolError;
 use crate::iterators::MsgpackArrayIterator;
 use rmp::decode::read_int;
-use rmp::encode::{write_array_len, write_pfix, write_uint};
+use rmp::encode::{write_array_len, write_uint};
 use std::io::Write;
 
 /// A DELETE without a filter: the storage deletes all rows of the table
@@ -88,10 +88,7 @@ where
         write_uint(w, self.table_id as u64)?;
         write_uint(w, self.table_version)?;
 
-        write_array_len(w, self.column_types.len() as u32)?;
-        for ty in self.column_types.clone() {
-            write_pfix(w, ty as u8)?;
-        }
+        write_column_types(w, self.column_types.clone())?;
 
         self.builder.encode_into(w)?;
         self.dql.encode_into(w)
