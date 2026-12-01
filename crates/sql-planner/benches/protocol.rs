@@ -27,7 +27,7 @@ use sql_executor::executor::engine::helpers::{
 use sql_executor::executor::engine::mock::{PortMocked, RouterRuntimeMock};
 use sql_executor::executor::engine::protocol::{
     build_dql_protocol_for_top, DeleteCoreData, DqlProtocol, FilteredDeleteData, InsertCoreData,
-    TupleInsertData,
+    LocalInsertData, TupleInsertData,
 };
 use sql_executor::executor::engine::VersionMap;
 use sql_executor::executor::ir::ExecutionPlan;
@@ -42,7 +42,10 @@ use sql_ir::ir::value::{try_parse_datetime, Value};
 use sql_protocol::decode::{ProtocolMessage, ProtocolMessageType};
 use sql_protocol::dml::delete::{DecodedDeleteFilteredPacket, DeleteFullPacket};
 use sql_protocol::dml::dml_type::DMLType;
-use sql_protocol::dml::insert::{write_insert_packet, InsertIterator, InsertResult};
+use sql_protocol::dml::insert::{
+    write_insert_materialized_packet, write_insert_packet, InsertIterator,
+    InsertMaterializedIterator, InsertMaterializedResult, InsertResult,
+};
 use sql_protocol::dml::RawDmlPacket;
 use sql_protocol::dql::DecodedDqlPacket;
 use sql_protocol::msgpack::ByteCounter;
@@ -167,6 +170,36 @@ fn insert_data(count: usize) -> TupleInsertData {
     TupleInsertData::new(core, vtable, pattern)
 }
 
+/// `INSERT INTO t SELECT ...`: the storage executes the DQL and inserts
+/// its result. The subquery comes as a vtable of `count` rows, see
+/// `materialized_plan`. The DQL is leaked, as in `delete_filtered_data`.
+fn insert_local_data(count: usize) -> LocalInsertData<'static> {
+    let sql = "INSERT INTO t SELECT a, b, c FROM s WHERE c IN (SELECT c FROM t)";
+    let exec_plan = materialized_plan(sql, vec![], count);
+    let ir = exec_plan.get_ir_plan();
+    let top = ir.get_top().unwrap();
+    let Relational::Insert(Insert {
+        relation,
+        conflict_strategy,
+        child,
+        ..
+    }) = ir.get_relation_node(top).unwrap()
+    else {
+        panic!("not an insert");
+    };
+    let table = ir.relations.get(relation).unwrap();
+    let core = InsertCoreData {
+        request_id: SmolStr::new(exec_plan.get_request_id()),
+        space_id: table.id,
+        space_version: ir.table_version_map[&table.id],
+        conflict_policy: conflict_strategy.try_into().unwrap(),
+    };
+    let types = vtable_columns(ir, *child).unwrap();
+    let pattern = init_insert_tuple_builder(ir, &types, top).unwrap();
+    let dql = build_dql_protocol_for_top(Rc::new(exec_plan), top, 1).unwrap();
+    LocalInsertData::new(core, types, pattern, Box::leak(Box::new(dql)))
+}
+
 /// The two passes of `encode_tuple_with_reservation` in the dispatch code.
 /// The router writes into a `TupleBuilder` and then makes a tuple; this
 /// copy is not measured here.
@@ -283,6 +316,15 @@ fn delete_filtered_data(count: usize) -> FilteredDeleteData<'static> {
 }
 
 /// The same two passes as in `encode_insert`.
+fn encode_insert_local(data: &LocalInsertData) -> Vec<u8> {
+    let mut counter = ByteCounter::default();
+    write_insert_materialized_packet(&mut counter, data).unwrap();
+    let mut buf = Vec::with_capacity(counter.bytes());
+    write_insert_materialized_packet(&mut buf, data).unwrap();
+    buf
+}
+
+/// The same two passes as in `encode_insert`.
 fn encode_dql(source: &DqlProtocol) -> Vec<u8> {
     let request_id = source.request_id();
     let packet = source.packet();
@@ -329,6 +371,30 @@ fn decode_insert(bytes: &[u8]) -> usize {
                     total += tuple.unwrap().len();
                 }
             }
+        }
+    }
+    total
+}
+
+/// Read each field of an `INSERT ... SELECT` message and visit each row of
+/// its DQL.
+fn decode_insert_local(bytes: &[u8]) -> usize {
+    let msg = ProtocolMessage::decode_from_bytes(bytes).unwrap();
+    assert_eq!(msg.msg_type, ProtocolMessageType::LocalDml(DMLType::Insert));
+    let iter = InsertMaterializedIterator::new(msg.payload).unwrap();
+    let mut total = msg.request_id.len();
+    for field in iter {
+        match field.unwrap() {
+            InsertMaterializedResult::TableId(id) => total += id as usize,
+            InsertMaterializedResult::TableVersion(version) => total += version as usize,
+            InsertMaterializedResult::ConflictPolicy(policy) => total += policy as usize,
+            InsertMaterializedResult::Columns(types) => {
+                for ty in types {
+                    total += ty.unwrap() as usize;
+                }
+            }
+            InsertMaterializedResult::Builder(builder) => total += builder.len(),
+            InsertMaterializedResult::DqlInfo(packet) => total += visit_dql(packet),
         }
     }
     total
@@ -405,6 +471,13 @@ fn bench(c: &mut Criterion) {
         });
     }
     for rows in [0, 200, 2000] {
+        let data = insert_local_data(rows);
+        group.throughput(Throughput::Elements(rows.max(1) as u64));
+        group.bench_function(BenchmarkId::new("insert_local", rows), |b| {
+            b.iter(|| black_box(encode_insert_local(black_box(&data))));
+        });
+    }
+    for rows in [0, 200, 2000] {
         let source = dql_source(rows);
         group.throughput(Throughput::Elements(rows.max(1) as u64));
         group.bench_function(BenchmarkId::new("dql", rows), |b| {
@@ -431,6 +504,13 @@ fn bench(c: &mut Criterion) {
         group.throughput(Throughput::Elements(rows as u64));
         group.bench_function(BenchmarkId::new("insert", rows), |b| {
             b.iter(|| black_box(decode_insert(black_box(&bytes))));
+        });
+    }
+    for rows in [0, 200, 2000] {
+        let bytes = encode_insert_local(&insert_local_data(rows));
+        group.throughput(Throughput::Elements(rows.max(1) as u64));
+        group.bench_function(BenchmarkId::new("insert_local", rows), |b| {
+            b.iter(|| black_box(decode_insert_local(black_box(&bytes))));
         });
     }
     for rows in [0, 200, 2000] {
@@ -484,6 +564,12 @@ fn main() {
                 black_box(encode_insert(black_box(&data)));
             }
         }
+        "encode/insert_local" => {
+            let data = insert_local_data(rows);
+            for _ in 0..count {
+                black_box(encode_insert_local(black_box(&data)));
+            }
+        }
         "encode/dql" => {
             let source = dql_source(rows);
             for _ in 0..count {
@@ -494,6 +580,12 @@ fn main() {
             let bytes = encode_insert(&insert_data(rows));
             for _ in 0..count {
                 black_box(decode_insert(black_box(&bytes)));
+            }
+        }
+        "decode/insert_local" => {
+            let bytes = encode_insert_local(&insert_local_data(rows));
+            for _ in 0..count {
+                black_box(decode_insert_local(black_box(&bytes)));
             }
         }
         "decode/dql" => {
