@@ -1032,6 +1032,16 @@ table.legend {
             </td>
         </tr>
         <tr>
+            <td><span class="sql-cluster">[raft_wal_mode](db_config.md#raft_wal_mode){.link}</span></td>
+            <td>Режим сброса raft-состояния на диск</td>
+            <td>write</td>
+            <td>
+            ```sql
+            ALTER SYSTEM SET raft_wal_mode = 'sync';
+            ```
+            </td>
+        </tr>
+        <tr>
             <td><span class="sql-cluster">[raft_wal_size_max](db_config.md#raft_wal_size_max){.link}</span></td>
             <td>Максимальный размер raft-журнала в байтах, при превышении которого он будет автоматически компактизирован</td>
             <td>67108864</td>

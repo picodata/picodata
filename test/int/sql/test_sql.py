@@ -660,6 +660,7 @@ def test_read_from_system_tables(cluster: Cluster):
         "raft_snapshot_chunk_size_max",
         "raft_snapshot_read_view_close_timeout",
         "raft_wal_count_max",
+        "raft_wal_mode",
         "raft_wal_size_max",
         "read_preference",
         "replication_mode",

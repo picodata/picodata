@@ -36,7 +36,8 @@ use crate::traft::RaftTerm;
 /// Every write of the term, the vote, a snapshot or the instance identity
 /// must go through this.
 /// Use [`transaction_raft_replayable`] for writes that raft can lose,
-/// including the log entries, which follow `wal_mode`; the current
+/// including the log entries, which follow `wal_mode` unless the
+/// `raft_wal_mode` ALTER SYSTEM parameter is `sync`; the current
 /// status of the acks and the plan to close the gap are documented
 /// there.
 pub fn transaction_raft<T, E, F>(f: F) -> Result<T, TransactionError<E>>
@@ -71,10 +72,12 @@ where
 ///   change that produced it is applied again as well.
 /// - the log entries which the node has acked can be lost with the WAL tail.
 ///   The paper prescribes the opposite - a follower puts an entry on stable
-///   storage before it responds - and fsyncing the log entries here. The fix
-///   is planned behind several batching related optimizations, because otherwise
-///   global table insert performance degrades by 10x+. A topology change
-///   is not one of them: it persists durably, see `persist_needs_sync`.
+///   storage before it responds - and fsyncing the log entries here. The
+///   `raft_wal_mode` ALTER SYSTEM parameter set to `sync` opts in,
+///   see `persist_needs_sync`; the default keeps the hot path free of the
+///   fsync, because otherwise global table insert performance degrades by
+///   10x+. A topology change is not one of them: it persists durably, see
+///   `persist_needs_sync`.
 ///
 /// The term, the vote and snapshots are promises to other nodes, and must go
 /// through [`transaction_raft`] instead.

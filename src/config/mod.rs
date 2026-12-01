@@ -76,6 +76,7 @@ pub(crate) const DEFAULT_SQL_RUNTIME_CONCURRENCY_MAX: u64 = 50;
 pub(crate) const DEFAULT_SQL_PARSE_STEP_MAX: u64 = ::sql::frontend::sql::DEFAULT_STEP_MAX as u64;
 pub const DEFAULT_EXPERIMENTAL_SHARDING_IMPLEMENTATION: bool = false;
 pub const DEFAULT_REPLICATION_MODE: ReplicationMode = ReplicationMode::Async;
+pub(crate) const DEFAULT_RAFT_WAL_MODE: &str = "write";
 pub const DEFAULT_GOVERNOR_DDL_RPC_TIMEOUT: f64 = 30.0;
 pub const DEFAULT_GOVERNOR_COMMON_RPC_TIMEOUT: f64 = 7.0;
 /// 30 minutes.
@@ -110,6 +111,34 @@ impl ReplicationMode {
     #[inline(always)]
     pub fn is_sync(&self) -> bool {
         matches!(self, ReplicationMode::Sync)
+    }
+}
+
+////////////////////////////////////////////////////////////////////////////////
+// RaftWalMode
+////////////////////////////////////////////////////////////////////////////////
+
+::tarantool::define_str_enum! {
+    /// Which part of the raft state must survive a host crash.
+    ///
+    /// [`Write`](Self::Write), the default: the term, the vote, the snapshots,
+    /// the topology changes are made durable, while the log entries and the
+    /// commit/apply indexes follow the tier's `wal_mode`.
+    /// [`Sync`](Self::Sync) fsyncs the log entries as well, so an ack means
+    /// the entry is on disk.
+    #[derive(Default)]
+    pub enum RaftWalMode {
+        #[default]
+        Write = "write",
+        Sync = "sync",
+    }
+}
+
+impl RaftWalMode {
+    /// Returns `true` if this is the [`Sync`](Self::Sync) mode.
+    #[inline(always)]
+    pub fn is_sync(&self) -> bool {
+        matches!(self, RaftWalMode::Sync)
     }
 }
 
@@ -2626,6 +2655,19 @@ pub struct AlterSystemParameters {
     #[introspection(config_default = 16 * 1024)]
     pub raft_wal_count_max: u64,
 
+    /// Which raft state must survive a host crash.
+    /// Allowed values: "write", "sync".
+    /// Default value: "write".
+    ///
+    /// The `write` mode (the default) keeps the term, the vote, the
+    /// snapshots and the topology changes durable. The `sync` mode
+    /// additionally fsyncs the transaction which persists raft log
+    /// entries, so an acknowledgement of an entry means it is on the
+    /// disk. See [`RaftWalMode`].
+    #[introspection(sbroad_type = SbroadType::String)]
+    #[introspection(config_default = DEFAULT_RAFT_WAL_MODE)]
+    pub raft_wal_mode: String,
+
     /// When doing bucket rebalancing the table data will be transferred between
     /// replicasets in chunks. This parameter controls the maximum size (give or
     /// take) of the chunk.
@@ -3101,6 +3143,9 @@ pub struct DynamicConfigProviders {
     pub sql_log: AtomicObserverProvider<bool>,
     pub sql_ddl_timeout_us: AtomicObserverProvider<u64>,
     pub forward: AtomicObserverProvider<u8>,
+    /// `raft_wal_mode` cached as the [`RaftWalMode`] discriminant, so that the
+    /// raft loop does not have to parse the parameter string on every `Ready`.
+    pub raft_wal_mode: AtomicObserverProvider<u8>,
 }
 
 impl DynamicConfigProviders {
@@ -3118,6 +3163,7 @@ impl DynamicConfigProviders {
             sql_log: AtomicObserverProvider::new(),
             sql_ddl_timeout_us: AtomicObserverProvider::new(),
             forward: AtomicObserverProvider::new(),
+            raft_wal_mode: AtomicObserverProvider::new(),
         }
     }
 
@@ -3142,6 +3188,14 @@ impl DynamicConfigProviders {
                 .map(|raw| options::Forward::try_from(raw).expect("invalid forward value"))
                 .unwrap_or_default(),
         })
+    }
+
+    #[inline]
+    pub fn current_raft_wal_mode(&self) -> RaftWalMode {
+        self.raft_wal_mode
+            .try_current_value()
+            .map(|raw| RaftWalMode::try_from(raw).expect("invalid raft_wal_mode value"))
+            .unwrap_or_default()
     }
 }
 
@@ -3296,6 +3350,18 @@ pub fn validate_alter_system_parameter_value<'v>(
             let _ = options::ReadPreference::from_str(s).map_err(|_| {
                 Error::other(format!(
                     "invalid value for '{name}': expected 'leader', 'replica' or 'any'"
+                ))
+            })?;
+        } else {
+            panic!("invalid value for '{name}'")
+        }
+    }
+
+    if name == system_parameter_name!(raft_wal_mode) {
+        if let Value::String(s) = value {
+            let _ = RaftWalMode::from_str(s).map_err(|_| {
+                Error::other(format!(
+                    "invalid value for '{name}': expected 'write' or 'sync', got {s}",
                 ))
             })?;
         } else {
@@ -3634,6 +3700,11 @@ pub fn apply_alter_system_parameter(
         let value = options::ReadPreference::from_str(value).expect("value is already checked");
         // Cache the value.
         DYNAMIC_CONFIG.read_preference.update(value as u8);
+    } else if name == system_parameter_name!(raft_wal_mode) {
+        let value = v.as_str().expect("type is already checked");
+        let mode = RaftWalMode::from_str(value).expect("value is already checked");
+        // Cache the value.
+        DYNAMIC_CONFIG.raft_wal_mode.update(mode as u8);
     } else if name == system_parameter_name!(sql_preemption) {
         let value = v.as_bool().expect("type is already checked");
         // Cache the value.

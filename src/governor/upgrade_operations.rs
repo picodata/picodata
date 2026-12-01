@@ -186,6 +186,8 @@ pub const CATALOG_UPGRADE_LIST: &'static [(
             ("sql", "ALTER SYSTEM RESET resharder_chunk_size_max"),
             // The cap on the parser steps of an SQL query.
             ("sql", "ALTER SYSTEM RESET sql_parse_step_max"),
+            // Which raft state must survive a host crash.
+            ("sql", "ALTER SYSTEM RESET raft_wal_mode"),
             ("sql", RevokedJwt::SQL_CREATE),
             ("sql", "ALTER INDEX \"535_pkey\" RENAME TO _pico_revoked_jwt_pkey"),
             ("sql", RevokedJwt::SQL_CREATE_INDEX),

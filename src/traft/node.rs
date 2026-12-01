@@ -18,6 +18,7 @@ use crate::catalog_cache::CatalogCache;
 use crate::catalog_cache::CatalogChange;
 use crate::config::apply_alter_system_parameter;
 use crate::config::AlterSystemParametersRef;
+use crate::config::DYNAMIC_CONFIG;
 use crate::error_code::ErrorCode;
 use crate::exit_if_expelled;
 use crate::governor;
@@ -3259,10 +3260,10 @@ impl NodeImpl {
             // Strictly speaking we should fsync all entries up to node's `last_index`
             // before the node acks them, so leader record of replica position (`matched`)
             // does not become "in the future" when replica loses tail of the log
-            // due to a failure. That is planned behind batching and group commit
-            // optimizations, but currently we only sync essential state that is not
-            // on the hot path, because otherwise sync affects all global table inserts
-            // and makes them more than 10x slower. The durable transaction is reserved
+            // due to a failure. That is `raft_wal_mode = 'sync'`, an
+            // opt-in: a sync affects all global table inserts and makes them
+            // more than 10x slower, so by default we only sync essential state
+            // that is not on the hot path. The durable transaction is reserved
             // for the state that is the most catastrophic to lose in a crash:
             //
             // - a term or vote change: a host crash must not make the node
@@ -3282,14 +3283,21 @@ impl NodeImpl {
                 Some(hs) => self.raft_storage.term_or_vote_changed(hs)?,
                 None => false,
             };
-            let needs_sync =
-                persist_needs_sync(hard_state_changed, snapshot.is_some(), &entries_to_persist);
-            // Not `Ready::must_sync`: raft-rs sets that flag for any
-            // ready which carries new entries - the library expects the
-            // entries to be synced before they are acked, per the
-            // paper. That is the sync-everything approach we defer behind
-            // batching and group commit. The flag agrees with this decision
-            // on everything else: the term or vote change and the snapshot.
+            let raft_wal_mode = DYNAMIC_CONFIG.current_raft_wal_mode();
+            let needs_sync = persist_needs_sync(
+                hard_state_changed,
+                snapshot.is_some(),
+                raft_wal_mode.is_sync() && ready.must_sync(),
+                &entries_to_persist,
+            );
+            // Not `Ready::must_sync` by default: raft-rs sets that flag for
+            // any ready which carries new entries - the library expects the
+            // entries to be synced before they are acked, per the paper.
+            // That is the sync-everything approach, and it is also
+            // `raft_wal_mode = 'sync'`: there we follow the flag, so an
+            // acknowledgement of an entry means it is on the disk. The
+            // flag agrees with the default decision on everything else:
+            // the term or vote change and the snapshot.
             let persist = || -> Result<(), Error> {
                 // Raft HardState changed, and we need to persist it.
                 if let Some(hard_state) = hard_state {
@@ -4116,9 +4124,13 @@ fn decode_entry(entry: &raft::Entry) -> traft::Entry {
 fn persist_needs_sync(
     hard_state_changed: bool,
     have_snapshot: bool,
+    raft_must_sync: bool,
     entries: &[traft::Entry],
 ) -> bool {
-    hard_state_changed || have_snapshot || entries.iter().any(traft::Entry::is_topology_change)
+    hard_state_changed
+        || have_snapshot
+        || raft_must_sync
+        || entries.iter().any(traft::Entry::is_topology_change)
 }
 
 mod tests {
@@ -4150,16 +4162,35 @@ mod tests {
             ..Default::default()
         };
         assert!(
-            persist_needs_sync(false, false, &[decoded]),
+            persist_needs_sync(false, false, false, &[decoded]),
             "a topology entry must force the durable transaction"
         );
 
         // The negative: an ordinary entry leaves the decision to the
         // hard state and the snapshot.
         let decoded = traft::Entry::default();
-        assert!(!persist_needs_sync(false, false, &[decoded]));
-        assert!(persist_needs_sync(true, false, &[]));
-        assert!(persist_needs_sync(false, true, &[]));
+        assert!(!persist_needs_sync(false, false, false, &[decoded]));
+        assert!(persist_needs_sync(true, false, false, &[]));
+        assert!(persist_needs_sync(false, true, false, &[]));
+    }
+
+    /// The `raft_must_sync` clause forces the durable transaction for
+    /// whatever the caller passes: the helper is content-blind, the
+    /// combination of `raft_wal_mode = 'sync'` with [`Ready::must_sync`]
+    /// happens at the call site.
+    #[test]
+    fn must_sync_forces_sync_in_persist_decision() {
+        assert!(persist_needs_sync(false, false, true, &[]));
+        assert!(persist_needs_sync(
+            false,
+            false,
+            true,
+            &[traft::Entry::default()]
+        ));
+        // The other clauses dominate: they force the sync even when the
+        // caller passes no must-sync flag.
+        assert!(persist_needs_sync(true, false, false, &[]));
+        assert!(persist_needs_sync(false, true, false, &[]));
     }
 
     /// The decode panic must carry the broken entry itself, so there is
