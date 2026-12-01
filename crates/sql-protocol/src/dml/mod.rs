@@ -3,8 +3,11 @@ pub mod dml_type;
 pub mod insert;
 pub mod update;
 
+use crate::dql_encoder::ColumnType;
 use crate::error::ProtocolError;
-use rmp::decode::{read_array_len, read_int};
+use crate::iterators::{MsgpackArrayIterator, TupleIterator};
+use crate::msgpack::skip_value;
+use rmp::decode::{read_array_len, read_int, read_pfix};
 use std::io::Cursor;
 
 /// A DML message with only its target table decoded. Each DML message starts
@@ -53,6 +56,46 @@ impl<'a> RawDmlPacket<'a> {
 fn remaining<'a>(rest: &Cursor<&'a [u8]>) -> &'a [u8] {
     let data: &'a [u8] = rest.get_ref();
     &data[rest.position() as usize..]
+}
+
+fn get_tuples<'a>(raw_payload: &mut Cursor<&'a [u8]>) -> Result<TupleIterator<'a>, ProtocolError> {
+    let rows = read_array_len(raw_payload)? as usize;
+    let start = raw_payload.position() as usize;
+    for _ in 0..rows {
+        skip_value(raw_payload).map_err(|err| ProtocolError::DecodeError(err.to_string()))?;
+    }
+    let end = raw_payload.position() as usize;
+    Ok(TupleIterator::new(&raw_payload.get_ref()[start..end], rows))
+}
+
+fn get_column_types<'a>(
+    raw_payload: &mut Cursor<&'a [u8]>,
+) -> Result<MsgpackArrayIterator<'a, ColumnType>, ProtocolError> {
+    let size = read_array_len(raw_payload)?;
+    let start = raw_payload.position() as usize;
+    for _ in 0..size {
+        skip_value(raw_payload).map_err(|err| ProtocolError::DecodeError(err.to_string()))?;
+    }
+    let end = raw_payload.position() as usize;
+    let payload = &raw_payload.get_ref()[start..end];
+    Ok(MsgpackArrayIterator::new(payload, size, |cur| {
+        read_pfix(cur)
+            .map_err(ProtocolError::from)?
+            .try_into()
+            .map_err(ProtocolError::DecodeError)
+    }))
+}
+
+/// Keeps the array header: the storage decodes the bytes as a
+/// `TupleBuilderPattern`.
+fn get_builder<'a>(raw_payload: &mut Cursor<&'a [u8]>) -> Result<&'a [u8], ProtocolError> {
+    let start = raw_payload.position() as usize;
+    let size = read_array_len(raw_payload)?;
+    for _ in 0..size {
+        skip_value(raw_payload).map_err(|err| ProtocolError::DecodeError(err.to_string()))?;
+    }
+    let end = raw_payload.position() as usize;
+    Ok(&raw_payload.get_ref()[start..end])
 }
 
 #[cfg(test)]

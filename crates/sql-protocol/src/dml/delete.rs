@@ -1,14 +1,13 @@
 use crate::dml::dml_type::DMLType::Delete;
 use crate::dml::dml_type::{write_dml_header, write_dml_with_sql_header};
-use crate::dml::{remaining, RawDmlPacket};
+use crate::dml::{get_builder, get_column_types, remaining, RawDmlPacket};
 use crate::dql::{get_options, write_options, DecodedDqlPacket};
 use crate::dql_encoder::{ColumnType, DQLOptions, MsgpackEncode};
 use crate::error::ProtocolError;
 use crate::iterators::MsgpackArrayIterator;
-use crate::msgpack::skip_value;
-use rmp::decode::{read_array_len, read_int, read_pfix};
+use rmp::decode::read_int;
 use rmp::encode::{write_array_len, write_pfix, write_uint};
-use std::io::{Cursor, Write};
+use std::io::Write;
 
 /// A DELETE without a filter: the storage deletes all rows of the table
 /// with a cached statement.
@@ -120,41 +119,13 @@ impl<'a> DecodedDeleteFilteredPacket<'a> {
     }
 }
 
-fn get_column_types<'a>(
-    raw_payload: &mut Cursor<&'a [u8]>,
-) -> Result<MsgpackArrayIterator<'a, ColumnType>, ProtocolError> {
-    let size = read_array_len(raw_payload)?;
-    let start = raw_payload.position() as usize;
-    for _ in 0..size {
-        skip_value(raw_payload).map_err(|err| ProtocolError::DecodeError(err.to_string()))?;
-    }
-    let end = raw_payload.position() as usize;
-    let payload = &raw_payload.get_ref()[start..end];
-    Ok(MsgpackArrayIterator::new(payload, size, |cur| {
-        read_pfix(cur)
-            .map_err(ProtocolError::from)?
-            .try_into()
-            .map_err(ProtocolError::DecodeError)
-    }))
-}
-
-fn get_builder<'a>(raw_payload: &mut Cursor<&'a [u8]>) -> Result<&'a [u8], ProtocolError> {
-    let start = raw_payload.position() as usize;
-    let size = read_array_len(raw_payload)?;
-    for _ in 0..size {
-        skip_value(raw_payload).map_err(|err| ProtocolError::DecodeError(err.to_string()))?;
-    }
-    let end = raw_payload.position() as usize;
-    Ok(&raw_payload.get_ref()[start..end])
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::dql_encoder::test::{assert_test_dql_packet, TestDQLEncoderBuilder};
     use crate::iterators::TestPureTupleEncoder;
     use crate::message_type::MessageType;
-    use rmp::decode::read_str_len;
+    use rmp::decode::{read_array_len, read_str_len};
     use std::collections::HashMap;
     use std::str::from_utf8;
 

@@ -45,8 +45,7 @@ use sql_protocol::decode::{ProtocolMessage, ProtocolMessageType};
 use sql_protocol::dml::delete::{DecodedDeleteFilteredPacket, DeleteFullPacket};
 use sql_protocol::dml::dml_type::DMLType;
 use sql_protocol::dml::insert::{
-    ConflictPolicy, InsertIterator, InsertMaterializedIterator, InsertMaterializedResult,
-    InsertResult,
+    ConflictPolicy, DecodedInsertMaterializedPacket, DecodedInsertPacket,
 };
 use sql_protocol::dml::update::{
     UpdateIterator, UpdateResult, UpdateSharedKeyIterator, UpdateSharedKeyResult,
@@ -196,7 +195,7 @@ where
     let payload = msg.payload;
     match msg.msg_type {
         ProtocolMessageType::Dml(DMLType::Insert) => {
-            tuple_insert_from_proto(runtime, InsertIterator::new(payload)?, port)?
+            tuple_insert_from_proto(runtime, RawDmlPacket::decode(payload)?, port)?
         }
         ProtocolMessageType::Dml(DMLType::Update) => {
             shared_update_from_proto(runtime, UpdateSharedKeyIterator::new(payload)?, port)?
@@ -205,8 +204,8 @@ where
             full_delete_from_proto(runtime, RawDmlPacket::decode(payload)?, port)?
         }
         ProtocolMessageType::LocalDml(DMLType::Insert) => {
-            let iter = InsertMaterializedIterator::new(payload)?;
-            materialized_insert_from_proto(runtime, msg.request_id, iter, port, timeout)?
+            let raw = RawDmlPacket::decode(payload)?;
+            materialized_insert_from_proto(runtime, msg.request_id, raw, port, timeout)?
         }
         ProtocolMessageType::LocalDml(DMLType::Update) => {
             let iter = UpdateIterator::new(payload)?;
@@ -1504,9 +1503,9 @@ where
     filtered_delete_impl(&space, builder, &vtable)
 }
 
-fn tuple_insert_from_proto<'p, 'ip, R: Vshard + QueryCache>(
+fn tuple_insert_from_proto<'p, R: Vshard + QueryCache>(
     runtime: &R,
-    mut iter: InsertIterator<'ip>,
+    raw: RawDmlPacket<'_>,
     port: &mut impl Port<'p>,
 ) -> Result<(), SbroadError>
 where
@@ -1514,18 +1513,13 @@ where
 {
     let mut result = ConsumerResult::default();
 
-    let space_id = protocol_get!(iter, InsertResult::TableId);
-    let version = protocol_get!(iter, InsertResult::TableVersion);
+    let space = ensure_target_space(runtime, raw.table_id, raw.table_version)?;
+    let DecodedInsertPacket {
+        conflict_policy: conflict_strategy,
+        tuples,
+        ..
+    } = DecodedInsertPacket::decode(raw)?;
 
-    if runtime.get_table_version_by_id(space_id)? != version {
-        return Err(SbroadError::OutdatedStorageSchema());
-    }
-
-    // SAFETY: space_id already exists. Checked by get_table_version_by_id
-    let space = unsafe { Space::from_id_unchecked(space_id) };
-
-    let conflict_strategy = protocol_get!(iter, InsertResult::ConflictPolicy);
-    let tuples = protocol_get!(iter, InsertResult::Tuples);
     transaction(|| -> Result<(), SbroadError> {
         for tuple in tuples {
             let tuple_data = tuple?;
@@ -1610,32 +1604,28 @@ where
     Ok(())
 }
 
-fn materialized_insert_from_proto<'p, 'ip, R: Vshard + QueryCache>(
+fn materialized_insert_from_proto<'p, R: Vshard + QueryCache>(
     runtime: &R,
     request_id: &str,
-    mut iter: InsertMaterializedIterator<'ip>,
+    raw: RawDmlPacket<'_>,
     port: &mut impl Port<'p>,
     timeout: Duration,
 ) -> Result<(), SbroadError>
 where
     R::Cache: StorageCache<LockRef = TempTableLockRef>,
 {
-    let table_id = protocol_get!(iter, InsertMaterializedResult::TableId);
-    let version = protocol_get!(iter, InsertMaterializedResult::TableVersion);
-    let space = ensure_target_space(runtime, table_id, version)?;
-    let conflict_strategy = protocol_get!(iter, InsertMaterializedResult::ConflictPolicy);
-    let columns = protocol_get!(iter, InsertMaterializedResult::Columns);
-    let raw_builder = protocol_get!(iter, InsertMaterializedResult::Builder);
-    let builder: TupleBuilderPattern = msgpack::decode(raw_builder).map_err(|e| {
+    let space = ensure_target_space(runtime, raw.table_id, raw.table_version)?;
+    let packet = DecodedInsertMaterializedPacket::decode(raw)?;
+    let builder: TupleBuilderPattern = msgpack::decode(packet.builder).map_err(|e| {
         SbroadError::DispatchError(format_smolstr!("failed to decode tuple builder: {e}"))
     })?;
 
-    let dql = protocol_get!(iter, InsertMaterializedResult::DqlInfo);
-    let column_types = columns.collect::<Result<Vec<_>, _>>()?;
+    let dql = packet.dql;
+    let column_types = packet.column_types.collect::<Result<Vec<_>, _>>()?;
     let vtable = materialize_with_dql(runtime, &column_types, &builder, |pico_port| {
         dql_execute(runtime, request_id, dql, pico_port, timeout)
     })?;
-    let row_count = tuple_insert_impl(runtime, &space, conflict_strategy, &builder, &vtable)?;
+    let row_count = tuple_insert_impl(runtime, &space, packet.conflict_policy, &builder, &vtable)?;
     port_write_execute_dml(port, row_count);
 
     Ok(())

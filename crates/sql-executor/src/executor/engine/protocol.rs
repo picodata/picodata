@@ -14,10 +14,7 @@ use crate::ir::value::Value;
 use rmp::encode::write_array_len;
 use smol_str::{format_smolstr, SmolStr};
 use sql_protocol::dml::delete::DeleteFilteredPacket;
-use sql_protocol::dml::insert::ConflictPolicy;
-use sql_protocol::dml::insert::{
-    CoreInsertDataSource, InsertDataSource, InsertMaterializedDataSource,
-};
+use sql_protocol::dml::insert::{ConflictPolicy, InsertMaterializedPacket, InsertPacket};
 use sql_protocol::dml::update::UpdateType;
 use sql_protocol::dml::update::{
     CoreUpdateDataSource, UpdateDataSource, UpdateSharedKeyDataSource,
@@ -287,23 +284,42 @@ impl TupleInsertData {
             pattern,
         }
     }
-}
 
-impl CoreInsertDataSource for TupleInsertData {
-    fn get_request_id(&self) -> &str {
+    pub fn request_id(&self) -> &str {
         &self.core.request_id
     }
-    fn get_target_table_id(&self) -> u32 {
-        self.core.space_id
-    }
-    fn get_target_table_version(&self) -> u64 {
-        self.core.space_version
-    }
-    fn get_conflict_policy(&self) -> ConflictPolicy {
-        self.core.conflict_policy
+
+    /// The protocol message for this insert. It borrows the data, so the
+    /// message can be encoded more than one time.
+    pub fn packet(
+        &self,
+    ) -> InsertPacket<impl ExactSizeIterator<Item = impl MsgpackEncode + '_> + Clone + '_> {
+        let iter = self
+            .vtable
+            .get_bucket_index()
+            .iter()
+            .flat_map(|(bid, tuples)| {
+                tuples.iter().map(|idx| {
+                    InsertTupleEncoder::new(
+                        self.vtable
+                            .get_tuples()
+                            .get(*idx)
+                            .expect("tuple must be in vtable"),
+                        &self.pattern,
+                        Some(*bid),
+                    )
+                })
+            });
+        InsertPacket {
+            table_id: self.core.space_id,
+            table_version: self.core.space_version,
+            conflict_policy: self.core.conflict_policy,
+            tuples: VTableTupleIterator::new(iter, self.vtable.get_tuples().len()),
+        }
     }
 }
 
+#[derive(Clone)]
 struct VTableTupleIterator<I, V>
 where
     I: Iterator<Item = V>,
@@ -354,29 +370,8 @@ where
 {
 }
 
-impl InsertDataSource for TupleInsertData {
-    fn get_tuples(&self) -> impl ExactSizeIterator<Item = impl MsgpackEncode> {
-        let iter = self
-            .vtable
-            .get_bucket_index()
-            .iter()
-            .flat_map(|(bid, tuples)| {
-                tuples.iter().map(|idx| {
-                    InsertTupleEncoder::new(
-                        self.vtable
-                            .get_tuples()
-                            .get(*idx)
-                            .expect("tuple must be in vtable"),
-                        &self.pattern,
-                        Some(*bid),
-                    )
-                })
-            });
-        VTableTupleIterator::new(iter, self.vtable.get_tuples().len())
-    }
-}
-
 /// Helper for encoding tuples into msgpack for insert operation
+#[derive(Clone)]
 struct InsertTupleEncoder<'t> {
     tuple: &'t VTableTuple,
     pattern: &'t TupleBuilderPattern,
@@ -430,36 +425,30 @@ impl<'a> LocalInsertData<'a> {
             dql_data,
         }
     }
-}
 
-impl CoreInsertDataSource for LocalInsertData<'_> {
-    fn get_request_id(&self) -> &str {
+    pub fn request_id(&self) -> &str {
         &self.core.request_id
     }
-    fn get_target_table_id(&self) -> u32 {
-        self.core.space_id
-    }
-    fn get_target_table_version(&self) -> u64 {
-        self.core.space_version
-    }
-    fn get_conflict_policy(&self) -> ConflictPolicy {
-        self.core.conflict_policy
+
+    /// The protocol message for this insert. It borrows the data, so the
+    /// message can be encoded more than one time.
+    pub fn packet(&self) -> InsertMaterializedProtocolPacket<'_> {
+        InsertMaterializedPacket {
+            table_id: self.core.space_id,
+            table_version: self.core.space_version,
+            conflict_policy: self.core.conflict_policy,
+            column_types: ColumnTypes(self.types.iter()),
+            builder: ArrayMsgpackEncoder::new(self.pattern.as_slice()),
+            dql: self.dql_data.packet(),
+        }
     }
 }
 
-impl InsertMaterializedDataSource for LocalInsertData<'_> {
-    fn get_column_types(&self) -> impl ExactSizeIterator<Item = ColumnType> {
-        self.types.iter().map(|x| x.r#type.into())
-    }
-
-    fn get_builder(&self) -> impl MsgpackEncode {
-        ArrayMsgpackEncoder::new(self.pattern.as_slice())
-    }
-
-    fn get_dql_packet(&self) -> impl MsgpackEncode {
-        self.dql_data.packet()
-    }
-}
+pub type InsertMaterializedProtocolPacket<'a> = InsertMaterializedPacket<
+    ColumnTypes<'a>,
+    ArrayMsgpackEncoder<'a, TupleBuilderCommand>,
+    DqlProtocolPacket<'a>,
+>;
 
 pub struct UpdateCoreData {
     pub request_id: SmolStr,

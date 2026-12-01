@@ -42,10 +42,7 @@ use sql_ir::ir::value::{try_parse_datetime, Value};
 use sql_protocol::decode::{ProtocolMessage, ProtocolMessageType};
 use sql_protocol::dml::delete::{DecodedDeleteFilteredPacket, DeleteFullPacket};
 use sql_protocol::dml::dml_type::DMLType;
-use sql_protocol::dml::insert::{
-    write_insert_materialized_packet, write_insert_packet, InsertIterator,
-    InsertMaterializedIterator, InsertMaterializedResult, InsertResult,
-};
+use sql_protocol::dml::insert::{DecodedInsertMaterializedPacket, DecodedInsertPacket};
 use sql_protocol::dml::RawDmlPacket;
 use sql_protocol::dql::DecodedDqlPacket;
 use sql_protocol::msgpack::ByteCounter;
@@ -204,10 +201,12 @@ fn insert_local_data(count: usize) -> LocalInsertData<'static> {
 /// The router writes into a `TupleBuilder` and then makes a tuple; this
 /// copy is not measured here.
 fn encode_insert(data: &TupleInsertData) -> Vec<u8> {
+    let request_id = data.request_id();
+    let packet = data.packet();
     let mut counter = ByteCounter::default();
-    write_insert_packet(&mut counter, data).unwrap();
+    packet.encode(&mut counter, request_id).unwrap();
     let mut buf = Vec::with_capacity(counter.bytes());
-    write_insert_packet(&mut buf, data).unwrap();
+    packet.encode(&mut buf, request_id).unwrap();
     buf
 }
 
@@ -317,10 +316,12 @@ fn delete_filtered_data(count: usize) -> FilteredDeleteData<'static> {
 
 /// The same two passes as in `encode_insert`.
 fn encode_insert_local(data: &LocalInsertData) -> Vec<u8> {
+    let request_id = data.request_id();
+    let packet = data.packet();
     let mut counter = ByteCounter::default();
-    write_insert_materialized_packet(&mut counter, data).unwrap();
+    packet.encode(&mut counter, request_id).unwrap();
     let mut buf = Vec::with_capacity(counter.bytes());
-    write_insert_materialized_packet(&mut buf, data).unwrap();
+    packet.encode(&mut buf, request_id).unwrap();
     buf
 }
 
@@ -359,19 +360,14 @@ fn encode_delete(data: &FilteredDeleteData) -> Vec<u8> {
 fn decode_insert(bytes: &[u8]) -> usize {
     let msg = ProtocolMessage::decode_from_bytes(bytes).unwrap();
     assert_eq!(msg.msg_type, ProtocolMessageType::Dml(DMLType::Insert));
-    let iter = InsertIterator::new(msg.payload).unwrap();
+    let raw = RawDmlPacket::decode(msg.payload).unwrap();
+    let packet = DecodedInsertPacket::decode(raw).unwrap();
     let mut total = msg.request_id.len();
-    for field in iter {
-        match field.unwrap() {
-            InsertResult::TableId(id) => total += id as usize,
-            InsertResult::TableVersion(version) => total += version as usize,
-            InsertResult::ConflictPolicy(policy) => total += policy as usize,
-            InsertResult::Tuples(tuples) => {
-                for tuple in tuples {
-                    total += tuple.unwrap().len();
-                }
-            }
-        }
+    total += packet.table_id as usize;
+    total += packet.table_version as usize;
+    total += packet.conflict_policy as usize;
+    for tuple in packet.tuples {
+        total += tuple.unwrap().len();
     }
     total
 }
@@ -381,23 +377,17 @@ fn decode_insert(bytes: &[u8]) -> usize {
 fn decode_insert_local(bytes: &[u8]) -> usize {
     let msg = ProtocolMessage::decode_from_bytes(bytes).unwrap();
     assert_eq!(msg.msg_type, ProtocolMessageType::LocalDml(DMLType::Insert));
-    let iter = InsertMaterializedIterator::new(msg.payload).unwrap();
+    let raw = RawDmlPacket::decode(msg.payload).unwrap();
+    let packet = DecodedInsertMaterializedPacket::decode(raw).unwrap();
     let mut total = msg.request_id.len();
-    for field in iter {
-        match field.unwrap() {
-            InsertMaterializedResult::TableId(id) => total += id as usize,
-            InsertMaterializedResult::TableVersion(version) => total += version as usize,
-            InsertMaterializedResult::ConflictPolicy(policy) => total += policy as usize,
-            InsertMaterializedResult::Columns(types) => {
-                for ty in types {
-                    total += ty.unwrap() as usize;
-                }
-            }
-            InsertMaterializedResult::Builder(builder) => total += builder.len(),
-            InsertMaterializedResult::DqlInfo(packet) => total += visit_dql(packet),
-        }
+    total += packet.table_id as usize;
+    total += packet.table_version as usize;
+    total += packet.conflict_policy as usize;
+    for ty in packet.column_types {
+        total += ty.unwrap() as usize;
     }
-    total
+    total += packet.builder.len();
+    total + visit_dql(packet.dql)
 }
 
 /// Read each field of a DQL message and visit each row of each virtual table.
