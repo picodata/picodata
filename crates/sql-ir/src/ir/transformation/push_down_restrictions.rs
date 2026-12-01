@@ -14,7 +14,9 @@
 //!   through a `Selection` or a `ScanSubQuery` by position, through a
 //!   `Projection` only along a bare column reference, through a join to the
 //!   operand the column comes from;
-//! - an INNER join whose two operands both feed the conjunct hosts it in `ON`;
+//! - an INNER join whose two operands both feed the conjunct hosts it in `ON`,
+//!   the one right under the `WHERE` too, as PostgreSQL makes such a qual a
+//!   join clause;
 //!   a LEFT join is descended into its preserved operand only, and its `ON`
 //!   never hosts;
 //! - a node with several parents (a shared body) is neither changed nor
@@ -385,12 +387,13 @@ impl Plan {
                 _ => break,
             }
         }
-        // The owner's own `ON`, or the `ON` right under its `WHERE`, filters
-        // no earlier than the owner: nothing moves.
+        // The owner's own `ON` filters no earlier than the owner: nothing
+        // moves. A clause does move from the `WHERE` into the INNER `ON`
+        // right under it, as PostgreSQL makes it a join clause: there it
+        // meets the pins enrichment puts in `ON`, and routing and the join
+        // see all the keys.
         if let Some((Placement::InnerJoinOn(join), _)) = best {
-            let under_where = join == source
-                && matches!(self.get_relation_node(owner)?, Relational::Selection(_));
-            if join == owner || under_where {
+            if join == owner {
                 return Ok(None);
             }
         }

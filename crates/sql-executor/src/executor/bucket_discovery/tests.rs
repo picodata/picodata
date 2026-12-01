@@ -2060,6 +2060,35 @@ fn restriction_of_one_join_input_routes_the_join() {
     assert!(route.is_single_node(), "{route:?}");
 }
 
+/// Enrichment pins one part of a composite key in the ON of a join, and
+/// push-down puts the condition on the other part there too: routing sees
+/// the whole key.
+#[test]
+fn composite_key_parts_split_by_a_join_route_together() {
+    let coordinator = RouterRuntimeMock::new();
+    let bucket = |a: i64, b: i64| {
+        coordinator
+            .determine_bucket_id(&[&Value::from(a), &Value::from(b)])
+            .unwrap()
+    };
+    assert_eq!(
+        Buckets::new_filtered([bucket(1, 3), bucket(1, 4)].into_iter().collect()),
+        discover(
+            "SELECT x.a FROM t x JOIN global_t g ON x.c = g.a \
+             WHERE x.a = 1 AND x.b IN (3, 4)",
+            vec![],
+        )
+    );
+    assert_eq!(
+        Buckets::new_single(bucket(1, 3)),
+        discover(
+            "SELECT x.a FROM t x JOIN global_t g ON x.c = g.a \
+             WHERE x.a = $1 AND x.b = $2::int",
+            vec![Value::from(1), Value::from(3)],
+        )
+    );
+}
+
 mod pinned_select_without_scan {
     use super::{discover, single_rel};
     use crate::executor::engine::mock::RouterRuntimeMock;

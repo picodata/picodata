@@ -43,8 +43,8 @@ fn between_halves_part_at_motion() {
     let plan = plan("SELECT t5.a FROM t5 JOIN t3_2 ON true WHERE 5 BETWEEN t5.a AND t3_2.b");
     insta::assert_snapshot!(plan, @r"
     projection (t5.a::int -> a)
-      selection (5::int >= t5.a::int)
-        join on (true::bool)
+      selection (true::bool)
+        join on (5::int >= t5.a::int)
           scan t5
           motion [policy: full, program: ReshardIfNeeded]
             projection (t3_2.bucket_id::int -> bucket_id, t3_2.a::int -> a, t3_2.b::int -> b)
@@ -139,8 +139,8 @@ fn owner_with_subquery_keeps_copies_over_motion() {
     "#);
 }
 
-/// Gap: a subquery conjunct about one operand stays in the `WHERE` over the
-/// Motion: the transfer below a Motion takes no subquery yet.
+/// Gap: a subquery conjunct about one operand moves into the `ON` but stays
+/// over the Motion: the transfer below a Motion takes no subquery yet.
 #[test]
 fn subquery_conjunct_stays_over_motion() {
     let plan = plan(
@@ -150,8 +150,8 @@ fn subquery_conjunct_stays_over_motion() {
     );
     insta::assert_snapshot!(plan, @r#"
     projection (t1.id::int -> id)
-      selection (t2.sys_op::int in ROW($0))
-        join on (t1."sysFrom"::int = t2."sysFrom"::int)
+      selection (true::bool)
+        join on ((t1."sysFrom"::int = t2."sysFrom"::int and t2.sys_op::int in ROW($0)))
           scan test_space -> t1
           motion [policy: full, program: ReshardIfNeeded]
             projection (t2.id::int -> id, t2."sysFrom"::int -> "sysFrom", t2."FIRST_NAME"::text -> "FIRST_NAME", t2.sys_op::int -> sys_op, t2.bucket_id::int -> bucket_id)
