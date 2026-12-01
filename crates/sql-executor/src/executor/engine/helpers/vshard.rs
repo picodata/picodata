@@ -11,6 +11,7 @@ use crate::ir::Plan;
 use ahash::AHashSet;
 use smol_str::format_smolstr;
 use std::collections::HashMap;
+use std::rc::Rc;
 
 // Helper struct to hold information
 // needed to apply SerializeAsEmpty opcode
@@ -161,12 +162,32 @@ pub fn prepare_rs_to_ir_map(
 /// - Failed to apply customization opcodes.
 /// - Failed to filter vtable.
 pub fn prepare_single_rs_ir_plan(
-    sub_plan: ExecutionPlan,
+    sub_plan: Rc<ExecutionPlan>,
     bucket_ids: &[u64],
     top_id: NodeId,
-) -> Result<ExecutionPlan, SbroadError> {
+) -> Result<Rc<ExecutionPlan>, SbroadError> {
     let sae_info = sub_plan.get_ir_plan().serialize_as_empty_info(top_id)?;
+    if sae_info.is_none() && vtables_hold_one_of(&sub_plan, bucket_ids) {
+        return Ok(sub_plan);
+    }
+    let sub_plan = Rc::try_unwrap(sub_plan).unwrap_or_else(|plan| plan.as_ref().clone());
     prepare_single_rs_ir_plan_with_serialize_as_empty_info(sub_plan, bucket_ids, top_id, sae_info)
+        .map(Rc::new)
+}
+
+/// Whether [`filter_vtable`] keeps all the virtual tables unchanged.
+fn vtables_hold_one_of(plan: &ExecutionPlan, bucket_ids: &[u64]) -> bool {
+    plan.get_vtables().values().all(|vtable| {
+        let index = vtable.get_bucket_index();
+        if index.is_empty() {
+            return true;
+        }
+        let mut buckets = index.iter();
+        let (Some((bucket_id, positions)), None) = (buckets.next(), buckets.next()) else {
+            return false;
+        };
+        bucket_ids.contains(bucket_id) && positions.iter().copied().eq(0..vtable.get_tuples().len())
+    })
 }
 
 fn prepare_single_rs_ir_plan_with_serialize_as_empty_info(

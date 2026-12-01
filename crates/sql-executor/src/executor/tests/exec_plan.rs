@@ -2,7 +2,9 @@ use super::*;
 use crate::backend::sql::ir::block_pattern_key;
 use crate::backend::sql::tree::{OrderedSyntaxNodes, SyntaxPlan};
 use crate::executor::engine::helpers::table_name;
-use crate::executor::engine::helpers::vshard::disable_serialize_as_empty_for_subtree;
+use crate::executor::engine::helpers::vshard::{
+    disable_serialize_as_empty_for_subtree, prepare_single_rs_ir_plan,
+};
 use crate::executor::engine::mock::TEMPLATE;
 use crate::executor::engine::mock::{DispatchInfo, PortMocked, RouterRuntimeMock};
 use crate::executor::vtable::VirtualTableMap;
@@ -2127,6 +2129,52 @@ fn normalize_then_hash_matches_hash_then_normalize() {
     let new_plan_id = new_order.set_plan_id(top_id).unwrap();
 
     assert_eq!(old_plan_id, new_plan_id);
+}
+
+/// Whether a replicaset of `bucket_ids` gets the shared plan, not a copy,
+/// for virtual tables of two rows with these bucket indexes.
+fn single_rs_plan_is_shared(indexes: &[&[(u64, &[usize])]], bucket_ids: &[u64]) -> bool {
+    let plan = sql_to_optimized_ir(r#"select "a" from "t5""#, vec![]);
+    let top_id = plan.get_top().unwrap();
+    let mut exec_plan = ExecutionPlan::new(plan);
+    let mut vtables = VirtualTableMap::default();
+    for (i, index) in indexes.iter().enumerate() {
+        let mut vtable = virtual_table_23(None);
+        for (bucket_id, positions) in index.iter() {
+            vtable
+                .get_mut_bucket_index()
+                .insert(*bucket_id, positions.to_vec());
+        }
+        vtables.insert(NodeId::new32(i as u32), Rc::new(vtable));
+    }
+    exec_plan.set_vtables(vtables);
+    let exec_plan = Rc::new(exec_plan);
+    let plan = prepare_single_rs_ir_plan(Rc::clone(&exec_plan), bucket_ids, top_id).unwrap();
+    Rc::ptr_eq(&exec_plan, &plan)
+}
+
+#[test]
+fn single_rs_plan_is_shared_only_when_the_filter_keeps_all() {
+    // All the rows, in order, in one bucket of the replicaset.
+    assert!(single_rs_plan_is_shared(&[&[(1, &[0, 1])]], &[5, 1]));
+    // No bucket index: a table of a full motion is not filtered.
+    assert!(single_rs_plan_is_shared(&[&[]], &[5]));
+    // The bucket is on another replicaset.
+    assert!(!single_rs_plan_is_shared(&[&[(1, &[0, 1])]], &[5]));
+    // Two buckets, both on the replicaset.
+    assert!(!single_rs_plan_is_shared(
+        &[&[(1, &[0]), (2, &[1])]],
+        &[1, 2]
+    ));
+    // The rows are not in order.
+    assert!(!single_rs_plan_is_shared(&[&[(1, &[1, 0])]], &[1]));
+    // A row is in no bucket.
+    assert!(!single_rs_plan_is_shared(&[&[(1, &[0])]], &[1]));
+    // One of two tables needs the filter.
+    assert!(!single_rs_plan_is_shared(
+        &[&[(1, &[0, 1])], &[(2, &[0, 1])]],
+        &[1]
+    ));
 }
 
 #[test]

@@ -452,7 +452,7 @@ pub(crate) fn plan_dispatch<'p>(
     if local {
         let local_plan = match groups.as_deref() {
             Some([(_, bucket_ids)]) if custom => {
-                extract_single_rs_plan(bucket_ids, ex_plan, top_id)?
+                prepare_single_rs_ir_plan(ex_plan, bucket_ids, top_id)?
             }
             _ => ex_plan,
         };
@@ -461,6 +461,11 @@ pub(crate) fn plan_dispatch<'p>(
 
     // An empty list sends a single plan to all the replicasets.
     let mut groups = groups.unwrap_or_default();
+    if custom && groups.is_empty() {
+        return Err(SbroadError::DispatchError(
+            "No replicasets found for the given buckets".into(),
+        ));
+    }
     if custom && groups.len() > 1 {
         // The last group gets the full `serialize_as_empty` plan: spread it.
         let shift = rand::random_range(0..groups.len());
@@ -905,20 +910,6 @@ fn decode_local_dml_row_count(mp: &[u8]) -> SqlResult<u64> {
             "failed to decode local DML affected row count: {e}"
         ))
     })
-}
-
-fn extract_single_rs_plan(
-    bucket_ids: &[u64],
-    ex_plan: Rc<ExecutionPlan>,
-    top_id: NodeId,
-) -> SqlResult<Rc<ExecutionPlan>> {
-    let ex_plan = match Rc::try_unwrap(ex_plan) {
-        Ok(ex_plan) => ex_plan,
-        Err(ex_plan) => ex_plan.as_ref().clone(),
-    };
-    Ok(Rc::new(prepare_single_rs_ir_plan(
-        ex_plan, bucket_ids, top_id,
-    )?))
 }
 
 fn query_type_for_top(ex_plan: &ExecutionPlan, top_id: NodeId) -> SqlResult<QueryType> {
