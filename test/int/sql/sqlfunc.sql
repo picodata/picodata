@@ -178,6 +178,7 @@ OPTION(sql_vdbe_opcode_max = 0, sql_motion_row_max = 0);
 -- SQL:
 select sum(null + null);
 -- EXPECTED:
+null
 
 -- TEST: test-sqlfunc-casts-5.1
 -- SQL:

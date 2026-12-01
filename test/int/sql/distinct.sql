@@ -89,6 +89,9 @@ INSERT INTO t3 VALUES
 -- SQL:
 SELECT DISTINCT a, b FROM t3 ORDER BY a, b;
 -- EXPECTED:
+null, null,
+null, 3,
+6, null
 
 
 -- TEST: init

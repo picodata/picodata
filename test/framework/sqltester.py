@@ -174,11 +174,16 @@ class AbstractRunner(ABC):
 
     def do_execsql(self, query: str, expected: list, params: list[Any] | None = None):
         result = self.run_query(query, params)
-        result_len = len(result[0]) if len(result) > 0 else 0
-        new_expected = list(map(list, zip(*(iter(expected),) * result_len)))
 
         def do_check():
-            compare_results(new_expected, result)
+            # The expectation is flat and split by the width of a result row,
+            # so no rows has no width: check it before splitting.
+            if not result:
+                assert expected == [], f"Query returned no rows, expected {expected}"
+                return
+            width = len(result[0])
+            assert len(expected) % width == 0, f"{len(expected)} expected values do not split into rows of {width}"
+            compare_results(list(map(list, zip(*(iter(expected),) * width))), result)
 
         # TODO: replace None with smth to support `--update-sql-snapshots`
         return None, do_check
@@ -593,9 +598,9 @@ def _run_block(runner: AbstractRunner, block: SqlBlock):
     try:
         if block.is_explain and not block.error:
             output, do_check = runner.do_explain_sql(block.query, block.expected, block.params)
-        elif block.expected and not block.is_exact:
+        elif block.expected is not None and not block.is_exact:
             output, do_check = runner.do_execsql(block.query, block.expected, block.params)
-        elif block.expected and block.is_exact:
+        elif block.expected is not None and block.is_exact:
             output, do_check = runner.do_execsql_exact(block.query, block.expected, block.params)
         else:
             output, do_check = runner.do_catchsql(block.query, block.error, block.params)

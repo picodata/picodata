@@ -22,8 +22,7 @@
 -- takes both as distributed by that column and joins them where they are,
 -- with no motion, and an INNER JOIN reads only the buckets both inputs read.
 -- `42` and its other spellings hashed to different buckets, so no row is
--- joined. Correct: ids 1 to 5. The runner does not check an empty EXPECTED,
--- so this block only checks that the query runs.
+-- joined. Correct: ids 1 to 5.
 
 -- TEST: json-motion-hashing-setup
 -- SQL:

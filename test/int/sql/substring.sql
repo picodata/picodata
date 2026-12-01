@@ -10,3 +10,4 @@ SELECT SUBSTRING('abcdefg', 1, 2);
 -- SQL:
 SELECT SUBSTRING('abcdefg', 'a_c', '#');
 -- EXPECTED:
+null
