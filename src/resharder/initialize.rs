@@ -5,6 +5,7 @@ use crate::replicaset::Replicaset;
 use crate::resharder::action::ReshardingAction;
 use crate::resharder::action::*;
 use crate::resharder::bucket_version::make_actualization_dmls;
+use crate::resharder::find_sharded_bucket_updates::debug_assert_ok;
 use crate::resharder::find_sharded_bucket_updates::find_sharded_bucket_updates;
 use crate::simulation::platform::Platform;
 use crate::tlog;
@@ -57,9 +58,18 @@ pub fn initialize_sharded_states(
 
     for range in ranges.iter().cloned() {
         // Note: must first set as "receiving" because otherwise vshard's on_commit trigger will fail
-        let (from_state, to_state) = (None, VBS::Receiving);
-        let changes =
-            find_sharded_bucket_updates(platform, range.clone(), from_state, to_state, None)?;
+        let (from_state, to_state, ignore_state) = (None, VBS::Receiving, Some(VBS::Active));
+        let ignore_missing = true;
+        let res = find_sharded_bucket_updates(
+            platform,
+            range.clone(),
+            from_state,
+            to_state,
+            ignore_state,
+            None,
+            ignore_missing,
+        )?;
+        let changes = debug_assert_ok(res)?;
         if !changes.is_empty() {
             return Ok(UpdateLocalBucketState {
                 from_state,
@@ -71,9 +81,18 @@ pub fn initialize_sharded_states(
             .into());
         }
 
-        let (from_state, to_state) = (Some(VBS::Receiving), VBS::Active);
-        let changes =
-            find_sharded_bucket_updates(platform, range.clone(), from_state, to_state, None)?;
+        let (from_state, to_state, ignore_state) = (Some(VBS::Receiving), VBS::Active, None);
+        let ignore_missing = false;
+        let res = find_sharded_bucket_updates(
+            platform,
+            range.clone(),
+            from_state,
+            to_state,
+            ignore_state,
+            None,
+            ignore_missing,
+        )?;
+        let changes = debug_assert_ok(res)?;
         if !changes.is_empty() {
             return Ok(UpdateLocalBucketState {
                 from_state,

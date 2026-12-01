@@ -39,5 +39,5 @@ pub fn make_version_bump_dml(replicaset: &Replicaset) -> Result<(u64, Dml)> {
             )?,
     );
 
-    Ok((replicaset.target_bucket_state_version, dml))
+    Ok((replicaset.target_bucket_state_version + 1, dml))
 }

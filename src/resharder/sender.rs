@@ -9,6 +9,7 @@ use crate::replicaset::Replicaset;
 use crate::resharder::action::ReshardingAction;
 use crate::resharder::action::*;
 use crate::resharder::bucket_version::make_version_bump_dml;
+use crate::resharder::find_sharded_bucket_updates::debug_assert_ok;
 use crate::resharder::find_sharded_bucket_updates::find_sharded_bucket_updates;
 use crate::resharder::local_bucket::a_local_bucket_is_transitioning;
 use crate::resharder::local_bucket::check_sharded_buckets_were_removed;
@@ -220,14 +221,19 @@ fn finish_transferring_bucket_range(
     let peer = target_replicaset.uuid.clone();
 
     // Transition from "sending" to "sent" for range which is confirmed as sent
-    let (from_state, to_state) = (Some(VBS::Sending), VBS::Sent);
-    let to_sent = find_sharded_bucket_updates(
+    let (from_state, to_state, ignore_state) = (Some(VBS::Sending), VBS::Sent, Some(VBS::Garbage));
+    let ignore_missing = true;
+    let res = find_sharded_bucket_updates(
         platform,
         range.clone(),
         from_state,
         to_state,
+        ignore_state,
         Some(peer.clone()),
+        ignore_missing,
     )?;
+    let to_sent = debug_assert_ok(res)?;
+
     if !to_sent.is_empty() {
         // Reacquire in case of master switchover.
         if platform.sched_move_state()? != MoveState::Started {
@@ -245,14 +251,18 @@ fn finish_transferring_bucket_range(
     }
 
     // Cannot transition from "sent" to deleted, without first enterring "garbage"
-    let (from_state, to_state) = (Some(VBS::Sent), VBS::Garbage);
-    let to_garbage = find_sharded_bucket_updates(
+    let (from_state, to_state, ignore_state) = (Some(VBS::Sent), VBS::Garbage, None);
+    let ignore_missing = true;
+    let res = find_sharded_bucket_updates(
         platform,
         range.clone(),
         from_state,
         to_state,
+        ignore_state,
         Some(peer.clone()),
+        ignore_missing,
     )?;
+    let to_garbage = debug_assert_ok(res)?;
 
     if !to_garbage.is_empty() {
         // Reacquire in case of master switchover.

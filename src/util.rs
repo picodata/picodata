@@ -88,7 +88,7 @@ macro_rules! eprintln_buffered {
 #[macro_export]
 macro_rules! error_or_panic {
     ($($arg:tt)*) => {{
-        $crate::tlog!(Error, $($arg)*);
+        $crate::tlog_ratelimited!(Error, $($arg)*);
         if cfg!(debug_assertions) {
             panic!($($arg)*);
         }

@@ -861,6 +861,10 @@ impl CatalogCacheMutable {
         Ok(replicaset)
     }
 
+    pub fn replicaset_uuid_by_name(&self, name: &str) -> Option<&SmolStr> {
+        self.replicaset_uuid_by_name.get(name)
+    }
+
     #[inline(always)]
     pub fn try_this_tier(&self) -> Option<&Tier> {
         self.this_tier.get()
