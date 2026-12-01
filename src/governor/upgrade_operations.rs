@@ -144,8 +144,11 @@ pub const CATALOG_UPGRADE_LIST: &'static [(
             ("proc_name", "proc_instance_details"),
             ("proc_name", "proc_resharding"),
             ("exec_script", InternalScript::InsertWalModeIntoPicoDbConfig.as_str()),
+            // Which raft state must survive a host crash.
+            // The block is unreleased, so it may still grow.
+            ("sql", "ALTER SYSTEM RESET raft_wal_mode"),
         ]
-    )
+    ),
 ];
 
 tarantool::define_str_enum! {
