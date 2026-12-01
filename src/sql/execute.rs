@@ -18,7 +18,8 @@ use smol_str::{format_smolstr, SmolStr, ToSmolStr};
 use sql::backend::sql::ADMIN_ID;
 use sql::errors::{Action, Entity, SbroadError};
 use sql::executor::engine::helpers::{
-    build_insert_args, write_shared_update_args, TupleBuilderCommand, TupleBuilderPattern,
+    build_delete_args, build_insert_args, build_update_args, write_shared_update_args,
+    TupleBuilderCommand, TupleBuilderPattern,
 };
 use sql::executor::engine::protocol::{DqlProtocol, ExecutionCacheMissData};
 use sql::executor::engine::{CachedStmt, CachedStmtRef, KeyBuf, QueryCache, StorageCache, Vshard};
@@ -39,7 +40,7 @@ use sql::ir::options::Options;
 use sql::ir::relation::SpaceEngine;
 use sql::ir::relation::{Column, ColumnRole};
 use sql::ir::transformation::redistribution::{MotionKey, Target};
-use sql::ir::value::{EncodedValue, MsgPackValue, Value};
+use sql::ir::value::Value;
 use sql::utils::MutexLike;
 use sql_protocol::decode::{ProtocolMessage, ProtocolMessageType};
 use sql_protocol::dml::delete::{DecodedDeleteFilteredPacket, DeleteFullPacket};
@@ -55,7 +56,6 @@ use sql_protocol::error::ProtocolError;
 use sql_protocol::iterators::{MsgpackArrayIterator, MsgpackMapIterator, TupleIterator};
 use std::collections::HashMap;
 use std::io::{Cursor, Write};
-use std::sync::OnceLock;
 use std::time::Duration;
 use tarantool::error::{Error, TarantoolErrorCode};
 use tarantool::ffi::sql::Port as TarantoolPort;
@@ -906,122 +906,6 @@ where
     build_virtual_table_from_port(runtime, column_types, builder, pico_port.iter())
 }
 
-struct UpdateArgs<'vtable_tuple> {
-    key_tuple: Vec<EncodedValue<'vtable_tuple>>,
-    ops: Vec<[EncodedValue<'vtable_tuple>; 3]>,
-}
-
-fn eq_op() -> &'static Value {
-    // Once lock is used because of concurrent access in tests.
-    static EQ: OnceLock<Value> = OnceLock::new();
-
-    EQ.get_or_init(|| Value::String("=".into()))
-}
-
-fn update_args<'t>(
-    vt_tuple: &'t VTableTuple,
-    builder: &TupleBuilderPattern,
-) -> Result<UpdateArgs<'t>, SbroadError> {
-    let mut ops = Vec::with_capacity(builder.len());
-    let mut key_tuple = Vec::with_capacity(builder.len());
-    for command in builder {
-        match command {
-            TupleBuilderCommand::UpdateColToPos(table_col, pos) => {
-                let value = vt_tuple.get(*pos).ok_or_else(|| {
-                    SbroadError::Invalid(
-                        Entity::Tuple,
-                        Some(format_smolstr!(
-                            "column at position {pos} not found in virtual table"
-                        )),
-                    )
-                })?;
-                let op = [
-                    EncodedValue::Ref(MsgPackValue::from(eq_op())),
-                    // Use `as i64` quite safe here.
-                    EncodedValue::Owned(Value::Integer(*table_col as i64)),
-                    EncodedValue::Ref(MsgPackValue::from(value)),
-                ];
-                ops.push(op);
-            }
-            TupleBuilderCommand::TakePosition(pos) => {
-                let value = vt_tuple.get(*pos).ok_or_else(|| {
-                    SbroadError::Invalid(
-                        Entity::Tuple,
-                        Some(format_smolstr!(
-                            "column at position {pos} not found in virtual table"
-                        )),
-                    )
-                })?;
-                key_tuple.push(EncodedValue::Ref(MsgPackValue::from(value)));
-            }
-            TupleBuilderCommand::TakeAndCastPosition(pos, table_type) => {
-                let value = vt_tuple.get(*pos).ok_or_else(|| {
-                    SbroadError::Invalid(
-                        Entity::Tuple,
-                        Some(format_smolstr!(
-                            "column at position {pos} not found in virtual table"
-                        )),
-                    )
-                })?;
-                key_tuple.push(value.cast_and_encode(table_type)?);
-            }
-            TupleBuilderCommand::UpdateColToCastedPos(table_col, pos, table_type) => {
-                let value = vt_tuple.get(*pos).ok_or_else(|| {
-                    SbroadError::Invalid(
-                        Entity::Tuple,
-                        Some(format_smolstr!(
-                            "column at position {pos} not found in virtual table"
-                        )),
-                    )
-                })?;
-                let op = [
-                    EncodedValue::Ref(MsgPackValue::from(eq_op())),
-                    // Use `as i64` quite safe here.
-                    EncodedValue::Owned(Value::Integer(*table_col as i64)),
-                    value.cast_and_encode(table_type)?,
-                ];
-                ops.push(op);
-            }
-            _ => {
-                return Err(SbroadError::Invalid(
-                    Entity::TupleBuilderCommand,
-                    Some(format_smolstr!("got command {command:?} for update")),
-                ));
-            }
-        }
-    }
-
-    Ok(UpdateArgs { key_tuple, ops })
-}
-
-fn delete_args<'t>(
-    vt_tuple: &'t VTableTuple,
-    builder: &'t TupleBuilderPattern,
-) -> Result<Vec<EncodedValue<'t>>, SbroadError> {
-    let mut delete_tuple = Vec::with_capacity(builder.len());
-    for cmd in builder {
-        if let TupleBuilderCommand::TakePosition(pos) = cmd {
-            let value = vt_tuple.get(*pos).ok_or_else(|| {
-                SbroadError::Invalid(
-                    Entity::Tuple,
-                    Some(format_smolstr!(
-                        "column at position {pos} not found in the delete virtual table"
-                    )),
-                )
-            })?;
-            delete_tuple.push(EncodedValue::Ref(value.into()));
-        } else {
-            return Err(SbroadError::Invalid(
-                Entity::Tuple,
-                Some(format_smolstr!(
-                    "unexpected tuple builder cmd for delete primary key: {cmd:?}"
-                )),
-            ));
-        }
-    }
-    Ok(delete_tuple)
-}
-
 fn ensure_target_space<R: QueryCache>(
     runtime: &R,
     table_id: u32,
@@ -1260,7 +1144,7 @@ fn local_update_impl(
 
     transaction(|| -> Result<(), SbroadError> {
         for vt_tuple in vtable.get_tuples() {
-            let args = update_args(vt_tuple, builder)?;
+            let args = build_update_args(vt_tuple, builder)?;
             let update_res = space.update(&args.key_tuple, &args.ops);
             update_res.map_err(|e| {
                 SbroadError::FailedTo(Action::Update, Some(Entity::Space), format_smolstr!("{e}"))
@@ -1433,7 +1317,7 @@ fn filtered_delete_impl(
 
     transaction(|| -> Result<(), SbroadError> {
         for vt_tuple in vtable.get_tuples() {
-            let delete_tuple = delete_args(vt_tuple, builder)?;
+            let delete_tuple = build_delete_args(vt_tuple, builder)?;
             if let Err(Error::Tarantool(tnt_err)) = space.delete(&delete_tuple) {
                 return Err(SbroadError::FailedTo(
                     Action::Delete,
