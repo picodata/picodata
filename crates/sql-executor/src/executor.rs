@@ -23,6 +23,7 @@
 //! 5. Repeats step 3 till we are done with motion layers.
 //! 6. Executes the final IR top subtree and returns the final result to the user.
 use crate::errors::{Entity, SbroadError, SbroadErrorInner};
+use crate::executor::engine::helpers::dispatch_block;
 use crate::executor::engine::{Router, Vshard};
 use crate::executor::ir::ExecutionPlan;
 use crate::executor::vdbe::ExecutionInsight;
@@ -362,9 +363,7 @@ where
             if !self.write_metadata {
                 self.exec_plan.skip_result_metadata();
             }
-            return self
-                .coordinator
-                .dispatch(&mut self.exec_plan, top_id, &buckets, port);
+            return dispatch_block(self.coordinator, &self.exec_plan, block, &buckets, port);
         }
 
         if let Relational::Insert(Insert {

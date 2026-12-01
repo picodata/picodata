@@ -1,4 +1,3 @@
-use crate::ir::PlanKind;
 use crate::{
     backend::sql::{
         ir::block_pattern_key,
@@ -10,9 +9,8 @@ use crate::{
     },
     ir::{
         node::{
-            block::BlockOwned,
             expression::{Expression, MutExpression},
-            BlockEntries, BlockStatement, Cast,
+            AnonymousBlock, BlockEntries, BlockStatement, Cast,
         },
         tree::Snapshot,
     },
@@ -1258,15 +1256,6 @@ pub fn dispatch_impl<'p>(
     buckets: &Buckets,
     port: &mut impl Port<'p>,
 ) -> Result<(), SbroadError> {
-    if plan.get_ir_plan().is_empty() {
-        empty_plan_write(port, plan)?;
-        return Ok(());
-    }
-
-    if plan.get_ir_plan().top_is(PlanKind::BLOCK)? {
-        return dispatch_block(coordinator, plan, top_id, buckets, port);
-    }
-
     let tier = {
         match plan.get_ir_plan().tier.as_ref() {
             None => coordinator.get_current_tier_name()?,
@@ -1306,12 +1295,11 @@ pub fn dispatch_impl<'p>(
     dispatch_result
 }
 
-/// Dispatches an anonymous block. It is a separate function: in a debug
-/// build its locals would make the frame of `dispatch_impl` big.
-fn dispatch_block<'p>(
+/// Dispatches an anonymous block of `plan` to the replicasets of `buckets`.
+pub fn dispatch_block<'p>(
     coordinator: &impl Router,
-    plan: &mut ExecutionPlan,
-    top_id: NodeId,
+    plan: &ExecutionPlan,
+    block: AnonymousBlock,
     buckets: &Buckets,
     port: &mut impl Port<'p>,
 ) -> Result<(), SbroadError> {
@@ -1323,10 +1311,6 @@ fn dispatch_block<'p>(
     };
 
     let request_id = plan.get_request_id().to_owned();
-
-    let BlockOwned::Anonymous(block) = plan.get_ir_plan().get_owned_block_node(top_id)? else {
-        unreachable!("plan.is_block() returned true");
-    };
 
     let metadata = block
         .return_columns
@@ -1957,14 +1941,6 @@ fn metadata_write<'p>(
     }
     port.add_mp(&mp);
     Ok(())
-}
-
-pub fn empty_plan_write<'p>(
-    port: &mut impl Port<'p>,
-    plan: &ExecutionPlan,
-) -> Result<(), SbroadError> {
-    let top_id = plan.get_ir_plan().get_top()?;
-    empty_plan_write_for_top(port, plan, top_id)
 }
 
 pub fn empty_plan_write_for_top<'p>(
