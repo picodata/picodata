@@ -93,17 +93,17 @@ pub(crate) mod test {
     use std::collections::HashMap;
     use std::io::Write;
 
-    pub(crate) struct TestParamEncoder<'e> {
+    pub(crate) struct TestUintArrayEncoder<'e> {
         data: &'e [u64],
     }
 
-    impl<'e> TestParamEncoder<'e> {
+    impl<'e> TestUintArrayEncoder<'e> {
         pub fn new(data: &'e [u64]) -> Self {
             Self { data }
         }
     }
 
-    impl MsgpackEncode for TestParamEncoder<'_> {
+    impl MsgpackEncode for TestUintArrayEncoder<'_> {
         fn encode_into(&self, w: &mut impl Write) -> std::io::Result<()> {
             rmp::encode::write_array_len(w, self.data.len() as u32)?;
 
@@ -222,7 +222,7 @@ pub(crate) mod test {
                     ),
                 > + Clone
                 + '_,
-            TestParamEncoder<'_>,
+            TestUintArrayEncoder<'_>,
         > {
             DqlPacket {
                 table_schema_info: self.schema_info.0.iter().map(|(k, v)| (*k, *v)),
@@ -235,7 +235,7 @@ pub(crate) mod test {
                     (k.as_str(), rows)
                 }),
                 options: self.options,
-                params: TestParamEncoder::new(&self.params),
+                params: TestUintArrayEncoder::new(&self.params),
             }
         }
 
@@ -260,6 +260,23 @@ pub(crate) mod test {
                 sql: &self.sql,
             }
         }
+    }
+
+    /// The DQL data that [`assert_test_dql_packet`] checks.
+    pub fn test_dql_builder(plan_id: u64) -> TestDQLEncoderBuilder {
+        TestDQLEncoderBuilder::new()
+            .set_plan_id(plan_id)
+            .set_schema_info((HashMap::from([(12, 138)]), HashMap::from([([12, 12], 138)])))
+            .set_sender_id(42)
+            .set_vtables(HashMap::from([(
+                "_tmp_1302_".to_string(),
+                vec![vec![1, 2, 3], vec![3, 2, 1]],
+            )]))
+            .set_options(DQLOptions {
+                sql_motion_row_max: 123,
+                sql_vdbe_opcode_max: 456,
+            })
+            .set_params(vec![138, 123, 432])
     }
 
     /// Checks a decoded packet against the data that the DML tests encode.

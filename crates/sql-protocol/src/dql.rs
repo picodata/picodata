@@ -368,28 +368,18 @@ fn read_str<'a>(raw_payload: &mut Cursor<&'a [u8]>) -> Result<&'a str, ProtocolE
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dql_encoder::test::{assert_test_dql_packet, TestDQLEncoderBuilder};
+    use crate::decode::{ProtocolMessage, ProtocolMessageType};
+    use crate::dql_encoder::test::{
+        assert_test_dql_packet, test_dql_builder, TestDQLEncoderBuilder,
+    };
     use crate::dql_encoder::ColumnType;
 
     use std::collections::HashMap;
-    use std::str::from_utf8;
 
     #[test]
     fn test_encode_dql() {
-        let data = TestDQLEncoderBuilder::new()
-            .set_plan_id(5264743718663535479)
+        let data = test_dql_builder(5264743718663535479)
             .set_request_id("14e84334-71df-4e69-8c85-dc2707a390c6".to_string())
-            .set_schema_info((HashMap::from([(12, 138)]), HashMap::from([([12, 12], 138)])))
-            .set_sender_id(42)
-            .set_vtables(HashMap::from([(
-                "_tmp_1302_".to_string(),
-                vec![vec![1, 2, 3], vec![3, 2, 1]],
-            )]))
-            .set_options(DQLOptions {
-                sql_motion_row_max: 123,
-                sql_vdbe_opcode_max: 456,
-            })
-            .set_params(vec![138, 123, 432])
             .build();
 
         let mut writer = Vec::new();
@@ -402,19 +392,12 @@ mod tests {
 
     #[test]
     fn test_execute_dql_cache_hit() {
-        let mut data: &[u8] = b"\x93\xd9$14e84334-71df-4e69-8c85-dc2707a390c6\x00\x97\x81\x0c\xcc\x8a\x81\x92\x0c\x0c\xcc\x8a\xcfI\x10 \x84\xb0h\xbbw\x2a\x81\xaa_tmp_1302_\x92\xc4\x05\x94\x01\x02\x03\x00\xc4\x05\x94\x03\x02\x01\x01\x92{\xcd\x01\xc8\x93\xcc\x8a{\xcd\x01\xb0";
+        let data: &[u8] = b"\x93\xd9$14e84334-71df-4e69-8c85-dc2707a390c6\x00\x97\x81\x0c\xcc\x8a\x81\x92\x0c\x0c\xcc\x8a\xcfI\x10 \x84\xb0h\xbbw\x2a\x81\xaa_tmp_1302_\x92\xc4\x05\x94\x01\x02\x03\x00\xc4\x05\x94\x03\x02\x01\x01\x92{\xcd\x01\xc8\x93\xcc\x8a{\xcd\x01\xb0";
 
-        let l = read_array_len(&mut data).unwrap();
-        assert_eq!(l, 3);
-        let str_len = read_str_len(&mut data).unwrap();
-        let (request_id, new_data) = data.split_at(str_len as usize);
-        let request_id = from_utf8(request_id).unwrap();
-        assert_eq!(request_id, "14e84334-71df-4e69-8c85-dc2707a390c6");
-        data = new_data;
-        let msg_type = rmp::decode::read_pfix(&mut data).unwrap();
-        assert_eq!(msg_type, DQL as u8);
-
-        let packet = DecodedDqlPacket::decode(data).unwrap();
+        let msg = ProtocolMessage::decode_from_bytes(data).unwrap();
+        assert_eq!(msg.request_id, "14e84334-71df-4e69-8c85-dc2707a390c6");
+        assert_eq!(msg.msg_type, ProtocolMessageType::Dql);
+        let packet = DecodedDqlPacket::decode(msg.payload).unwrap();
         assert_test_dql_packet(packet, 5264743718663535479);
     }
 

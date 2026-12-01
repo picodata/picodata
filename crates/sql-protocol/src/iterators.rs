@@ -1,6 +1,5 @@
-use crate::dql_encoder::MsgpackEncode;
 use crate::error::ProtocolError;
-use std::io::{Cursor, Write};
+use std::io::Cursor;
 
 pub struct MsgpackMapIterator<'a, K, V> {
     count: u32,
@@ -174,30 +173,6 @@ impl<'a> Iterator for TupleIterator<'a> {
     fn size_hint(&self) -> (usize, Option<usize>) {
         let m = self.num_rows - self.current_row;
         (m, Some(m))
-    }
-}
-
-#[allow(dead_code)]
-pub(crate) struct TestPureTupleEncoder<'e> {
-    data: &'e Vec<u64>,
-}
-
-impl<'e> TestPureTupleEncoder<'e> {
-    #[allow(dead_code)]
-    pub(crate) fn new(data: &'e Vec<u64>) -> Self {
-        Self { data }
-    }
-}
-
-impl MsgpackEncode for TestPureTupleEncoder<'_> {
-    fn encode_into(&self, w: &mut impl Write) -> std::io::Result<()> {
-        rmp::encode::write_array_len(w, self.data.len() as u32)?;
-
-        for elem in self.data {
-            rmp::encode::write_uint(w, *elem)?;
-        }
-
-        Ok(())
     }
 }
 
