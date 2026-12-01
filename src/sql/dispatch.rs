@@ -19,13 +19,12 @@ use crate::traft::node;
 use crate::util::MpValueAsJson;
 use crate::vshard;
 use rmp::decode::{read_array_len, read_bool, read_int};
-use smallvec::SmallVec;
 use smol_str::{format_smolstr, SmolStr, ToSmolStr};
 use sql::errors::{Action, Entity, SbroadError};
 use sql::executor::engine::helpers::vshard::{prepare_rs_to_ir_map, prepare_single_rs_ir_plan};
 use sql::executor::engine::helpers::{
     init_delete_tuple_builder, init_insert_tuple_builder, init_local_update_tuple_builder,
-    init_sharded_update_tuple_builder, vtable_columns,
+    init_sharded_update_tuple_builder, port_write_metadata_for_top, vtable_columns,
 };
 use sql::executor::engine::protocol::{
     build_dql_protocol_for_top, DeleteCoreData, DqlProtocol, ExecutionCacheMissData,
@@ -34,7 +33,7 @@ use sql::executor::engine::protocol::{
 };
 use sql::executor::engine::{BlockExecData, Vshard};
 use sql::executor::ir::{ExecutionPlan, QueryType};
-use sql::executor::result::{metadata_type_name, MetadataColumn};
+use sql::executor::result::MetadataColumn;
 use sql::executor::vtable::VirtualTable;
 use sql::executor::Port;
 use sql::ir::bucket::Buckets;
@@ -50,7 +49,6 @@ use sql_protocol::decode::{execute_read_response, SqlExecute, TupleIter};
 use sql_protocol::dml::delete::DeleteFullPacket;
 use sql_protocol::dql_encoder::{DQLOptions, MsgpackEncode};
 use sql_protocol::encode::write_metadata;
-use std::borrow::Cow;
 use std::cell::{Cell, LazyCell};
 use std::collections::hash_map::Entry;
 use std::collections::HashMap;
@@ -654,43 +652,6 @@ fn port_write_block_metadata<'p>(
             format_smolstr!("{e:?}"),
         )
     })?;
-    Ok(())
-}
-
-pub(crate) fn port_write_metadata_for_top<'p>(
-    port: &mut impl Port<'p>,
-    ex_plan: &ExecutionPlan,
-    top_id: NodeId,
-) -> SqlResult<()> {
-    let ir = ex_plan.get_ir_plan();
-    if ir.get_relation_node(top_id)?.is_dml() || ir.is_raw_explain() {
-        return Err(SbroadError::FailedTo(
-            Action::Get,
-            Some(Entity::Query),
-            "Failed to get metadata from execution plan".into(),
-        ));
-    }
-    if !ex_plan.must_write_result_metadata() {
-        return Ok(());
-    }
-    // `write_metadata` walks the columns twice and the column types are
-    // derived lazily, so keep them in a buffer. The buffer is on the stack
-    // for up to eight columns, the names borrow from the plan and the type
-    // names are inline, so a usual query writes its metadata without an
-    // allocation.
-    let mut metadata: SmallVec<[(Cow<'_, str>, SmolStr); 8]> = SmallVec::new();
-    for column in ir.columns_of(top_id)? {
-        let column = column?;
-        metadata.push((column.name, metadata_type_name(column.r#type)));
-    }
-    write_metadata(
-        port,
-        metadata
-            .iter()
-            .map(|(name, ty)| (name.as_ref(), ty.as_str())),
-        metadata.len() as u32,
-    )
-    .map_err(|e| SbroadError::DispatchError(format_smolstr!("{e}")))?;
     Ok(())
 }
 

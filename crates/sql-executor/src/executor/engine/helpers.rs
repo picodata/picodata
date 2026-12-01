@@ -53,7 +53,10 @@ use crate::{
         Plan,
     },
 };
-use rmp::encode::{write_array_len, write_map_len, write_pfix, write_str};
+use rmp::encode::write_pfix;
+use smallvec::SmallVec;
+use sql_protocol::encode::write_metadata;
+use std::borrow::Cow;
 use std::io::Write;
 use tarantool::msgpack;
 use tarantool::msgpack::rmp;
@@ -1910,36 +1913,41 @@ pub fn sharding_key_from_map<'rec, S: ::std::hash::BuildHasher>(
     Ok(tuple)
 }
 
-#[inline(always)]
-fn to_mp_err(msg: SmolStr) -> SbroadError {
-    SbroadError::FailedTo(Action::Encode, Some(Entity::MsgPack), msg)
-}
-
-fn metadata_write<'p>(
+/// Writes the column metadata of the subtree `top_id` to `port`.
+pub fn port_write_metadata_for_top<'p>(
     port: &mut impl Port<'p>,
-    plan: &Plan,
+    ex_plan: &ExecutionPlan,
     top_id: NodeId,
 ) -> Result<(), SbroadError> {
-    let columns = plan.columns_of(top_id)?;
-    let mut mp: Vec<u8> = Vec::new();
-    let len = u32::try_from(columns.len()).map_err(|e| {
-        SbroadError::Invalid(
-            Entity::Plan,
-            Some(format_smolstr!("Too many columns to dump metadata: {e}")),
-        )
-    })?;
-    write_array_len(&mut mp, len).map_err(|e| to_mp_err(format_smolstr!("{e}")))?;
-    for column in columns {
-        let column = column?;
-        let col_type = metadata_type_name(column.r#type);
-
-        write_map_len(&mut mp, 2).map_err(|e| to_mp_err(format_smolstr!("{e}")))?;
-        write_str(&mut mp, "name").map_err(|e| to_mp_err(format_smolstr!("{e}")))?;
-        write_str(&mut mp, &column.name).map_err(|e| to_mp_err(format_smolstr!("{e}")))?;
-        write_str(&mut mp, "type").map_err(|e| to_mp_err(format_smolstr!("{e}")))?;
-        write_str(&mut mp, &col_type).map_err(|e| to_mp_err(format_smolstr!("{e}")))?;
+    let ir = ex_plan.get_ir_plan();
+    if ir.get_relation_node(top_id)?.is_dml() || ir.is_raw_explain() {
+        return Err(SbroadError::FailedTo(
+            Action::Get,
+            Some(Entity::Query),
+            "Failed to get metadata from execution plan".into(),
+        ));
     }
-    port.add_mp(&mp);
+    if !ex_plan.must_write_result_metadata() {
+        return Ok(());
+    }
+    // `write_metadata` walks the columns twice and the column types are
+    // derived lazily, so keep them in a buffer. The buffer is on the stack
+    // for up to eight columns, the names borrow from the plan and the type
+    // names are inline, so a usual query writes its metadata without an
+    // allocation.
+    let mut metadata: SmallVec<[(Cow<'_, str>, SmolStr); 8]> = SmallVec::new();
+    for column in ir.columns_of(top_id)? {
+        let column = column?;
+        metadata.push((column.name, metadata_type_name(column.r#type)));
+    }
+    write_metadata(
+        port,
+        metadata
+            .iter()
+            .map(|(name, ty)| (name.as_ref(), ty.as_str())),
+        metadata.len() as u32,
+    )
+    .map_err(|e| SbroadError::DispatchError(format_smolstr!("{e}")))?;
     Ok(())
 }
 
@@ -1953,11 +1961,7 @@ pub fn empty_plan_write_for_top<'p>(
         true => {
             port.add_mp(b"\xcc\x00".as_ref());
         }
-        false => {
-            if plan.must_write_result_metadata() {
-                metadata_write(port, plan.get_ir_plan(), top_id)?;
-            }
-        }
+        false => port_write_metadata_for_top(port, plan, top_id)?,
     }
     Ok(())
 }

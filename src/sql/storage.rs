@@ -2,7 +2,6 @@
 //! Implements the `sbroad` crate infrastructure
 //! for execution of the dispatched query plan subtrees.
 
-use crate::sql::dispatch::port_write_metadata_for_top;
 use crate::sql::router::{
     calculate_bucket_id, catalog_cache, get_index_version_by_pk, get_table_name_and_version,
     get_table_version, get_table_version_by_id, replicasets_by_buckets, VersionMap,
@@ -11,6 +10,7 @@ use crate::traft::node;
 use serde::{Deserialize, Serialize};
 use sql::backend::sql::tree::{OrderedSyntaxNodes, SyntaxPlan};
 use sql::errors::{Entity, SbroadError};
+use sql::executor::engine::helpers::port_write_metadata_for_top;
 use sql::executor::engine::helpers::vshard::disable_serialize_as_empty_for_subtree;
 use sql::executor::engine::helpers::{
     set_block_pattern_cache_hooks, table_name, vshard::get_random_bucket, BlockPatternCacheHooks,
