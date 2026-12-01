@@ -164,34 +164,30 @@ pub(crate) fn dml_execute<'p, R: Vshard + QueryCache>(
 where
     R::Cache: StorageCache<LockRef = TempTableLockRef>,
 {
-    let payload = msg.payload;
-    match msg.msg_type {
-        ProtocolMessageType::Dml(DMLType::Insert) => {
-            tuple_insert_from_proto(runtime, RawDmlPacket::decode(payload)?, port)?
-        }
-        ProtocolMessageType::Dml(DMLType::Update) => {
-            shared_update_from_proto(runtime, RawDmlPacket::decode(payload)?, port)?
-        }
-        ProtocolMessageType::Dml(DMLType::Delete) => {
-            full_delete_from_proto(runtime, RawDmlPacket::decode(payload)?, port)?
-        }
-        ProtocolMessageType::LocalDml(DMLType::Insert) => {
-            let raw = RawDmlPacket::decode(payload)?;
-            materialized_insert_from_proto(runtime, msg.request_id, raw, port, timeout)?
-        }
-        ProtocolMessageType::LocalDml(DMLType::Update) => {
-            let raw = RawDmlPacket::decode(payload)?;
-            materialized_update_from_proto(runtime, msg.request_id, raw, port, timeout)?
-        }
-        ProtocolMessageType::LocalDml(DMLType::Delete) => {
-            let raw = RawDmlPacket::decode(payload)?;
-            filtered_delete_from_proto(runtime, msg.request_id, raw, port, timeout)?
-        }
+    let (local, dml_type) = match msg.msg_type {
+        ProtocolMessageType::Dml(dml_type) => (false, dml_type),
+        ProtocolMessageType::LocalDml(dml_type) => (true, dml_type),
         ProtocolMessageType::Dql | ProtocolMessageType::Block => {
             return Err(SbroadError::Invalid(
                 Entity::Plan,
                 Some("Expected a DML plan.".to_smolstr()),
             ))
+        }
+    };
+    let raw = RawDmlPacket::decode(msg.payload)?;
+    let space = ensure_target_space(runtime, raw.table_id, raw.table_version)?;
+    match (local, dml_type) {
+        (false, DMLType::Insert) => tuple_insert_from_proto(&space, raw, port)?,
+        (false, DMLType::Update) => shared_update_from_proto(&space, raw, port)?,
+        (false, DMLType::Delete) => full_delete_from_proto(runtime, raw, port)?,
+        (true, DMLType::Insert) => {
+            materialized_insert_from_proto(runtime, msg.request_id, &space, raw, port, timeout)?
+        }
+        (true, DMLType::Update) => {
+            materialized_update_from_proto(runtime, msg.request_id, &space, raw, port, timeout)?
+        }
+        (true, DMLType::Delete) => {
+            filtered_delete_from_proto(runtime, msg.request_id, &space, raw, port, timeout)?
         }
     }
     port.set_type(PortType::ExecuteDml);
@@ -1475,17 +1471,13 @@ where
     filtered_delete_impl(&space, builder, &vtable)
 }
 
-fn tuple_insert_from_proto<'p, R: Vshard + QueryCache>(
-    runtime: &R,
+fn tuple_insert_from_proto<'p>(
+    space: &Space,
     raw: RawDmlPacket<'_>,
     port: &mut impl Port<'p>,
-) -> Result<(), SbroadError>
-where
-    R::Cache: StorageCache<LockRef = TempTableLockRef>,
-{
+) -> Result<(), SbroadError> {
     let mut result = ConsumerResult::default();
 
-    let space = ensure_target_space(runtime, raw.table_id, raw.table_version)?;
     let DecodedInsertPacket {
         conflict_policy: conflict_strategy,
         tuples,
@@ -1520,17 +1512,13 @@ where
     Ok(())
 }
 
-fn shared_update_from_proto<'p, R: Vshard + QueryCache>(
-    runtime: &R,
+fn shared_update_from_proto<'p>(
+    space: &Space,
     raw: RawDmlPacket<'_>,
     port: &mut impl Port<'p>,
-) -> Result<(), SbroadError>
-where
-    R::Cache: StorageCache<LockRef = TempTableLockRef>,
-{
+) -> Result<(), SbroadError> {
     let mut result = ConsumerResult::default();
 
-    let space = ensure_target_space(runtime, raw.table_id, raw.table_version)?;
     let DecodedUpdateSharedKeyPacket {
         del_tuples, tuples, ..
     } = DecodedUpdateSharedKeyPacket::decode(raw)?;
@@ -1590,6 +1578,7 @@ where
 fn materialized_insert_from_proto<'p, R: Vshard + QueryCache>(
     runtime: &R,
     request_id: &str,
+    space: &Space,
     raw: RawDmlPacket<'_>,
     port: &mut impl Port<'p>,
     timeout: Duration,
@@ -1597,7 +1586,6 @@ fn materialized_insert_from_proto<'p, R: Vshard + QueryCache>(
 where
     R::Cache: StorageCache<LockRef = TempTableLockRef>,
 {
-    let space = ensure_target_space(runtime, raw.table_id, raw.table_version)?;
     let packet = DecodedInsertMaterializedPacket::decode(raw)?;
     let (builder, vtable) = materialize_local_dml(
         runtime,
@@ -1607,7 +1595,7 @@ where
         packet.dql,
         timeout,
     )?;
-    let row_count = tuple_insert_impl(runtime, &space, packet.conflict_policy, &builder, &vtable)?;
+    let row_count = tuple_insert_impl(runtime, space, packet.conflict_policy, &builder, &vtable)?;
     port_write_execute_dml(port, row_count);
 
     Ok(())
@@ -1616,6 +1604,7 @@ where
 fn materialized_update_from_proto<'p, R: Vshard + QueryCache>(
     runtime: &R,
     request_id: &str,
+    space: &Space,
     raw: RawDmlPacket<'_>,
     port: &mut impl Port<'p>,
     timeout: Duration,
@@ -1623,7 +1612,6 @@ fn materialized_update_from_proto<'p, R: Vshard + QueryCache>(
 where
     R::Cache: StorageCache<LockRef = TempTableLockRef>,
 {
-    let space = ensure_target_space(runtime, raw.table_id, raw.table_version)?;
     let packet = DecodedUpdateLocalPacket::decode(raw)?;
     let (builder, vtable) = materialize_local_dml(
         runtime,
@@ -1633,7 +1621,7 @@ where
         packet.dql,
         timeout,
     )?;
-    let row_count = local_update_impl(&space, &builder, &vtable)?;
+    let row_count = local_update_impl(space, &builder, &vtable)?;
     port_write_execute_dml(port, row_count);
 
     Ok(())
@@ -1642,6 +1630,7 @@ where
 fn filtered_delete_from_proto<'p, R: Vshard + QueryCache>(
     runtime: &R,
     request_id: &str,
+    space: &Space,
     raw: RawDmlPacket<'_>,
     port: &mut impl Port<'p>,
     timeout: Duration,
@@ -1649,7 +1638,6 @@ fn filtered_delete_from_proto<'p, R: Vshard + QueryCache>(
 where
     R::Cache: StorageCache<LockRef = TempTableLockRef>,
 {
-    let space = ensure_target_space(runtime, raw.table_id, raw.table_version)?;
     let packet = DecodedDeleteFilteredPacket::decode(raw)?;
     let (builder, vtable) = materialize_local_dml(
         runtime,
@@ -1659,7 +1647,7 @@ where
         packet.dql,
         timeout,
     )?;
-    let row_count = filtered_delete_impl(&space, &builder, &vtable)?;
+    let row_count = filtered_delete_impl(space, &builder, &vtable)?;
     port_write_execute_dml(port, row_count);
 
     Ok(())
@@ -1673,12 +1661,9 @@ fn full_delete_from_proto<'p, R: Vshard + QueryCache>(
 where
     R::Cache: StorageCache<LockRef = TempTableLockRef>,
 {
+    // The caller checked the version.
     let (table_id, version) = (raw.table_id, raw.table_version);
-    let (table_name, current_version) = runtime.get_table_name_and_version(table_id)?;
-
-    if current_version != version {
-        return Err(SbroadError::OutdatedStorageSchema());
-    }
+    let (table_name, _) = runtime.get_table_name_and_version(table_id)?;
 
     let DeleteFullPacket {
         plan_id, options, ..
