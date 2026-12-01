@@ -972,3 +972,20 @@ cannot satisfy "forward = ro_to_rw": buckets span multiple nodes, try using "for
 SELECT a FROM t WHERE bucket_id = 1934 OR b = 2 OPTION (FORWARD = RO_TO_RW);
 -- ERROR:
 cannot satisfy "forward = ro_to_rw": buckets span multiple nodes, try using "forward = on" instead
+
+-- TEST: forward-ro-to-rw-subquery-on-same-bucket
+-- SQL:
+SELECT a FROM t WHERE bucket_id = 1934
+    AND b IN (SELECT b FROM t WHERE bucket_id = 1934)
+OPTION (FORWARD = RO_TO_RW);
+-- EXPECTED:
+1
+
+-- TEST: forward-ro-to-rw-subquery-on-other-replicaset-is-rejected
+-- SKIP_FOR: 1rsX1
+-- SQL:
+SELECT a FROM t WHERE bucket_id = 1934
+    AND b IN (SELECT b FROM t WHERE bucket_id = 1410)
+OPTION (FORWARD = RO_TO_RW);
+-- ERROR:
+cannot satisfy "forward = ro_to_rw": buckets span multiple nodes, try using "forward = on" instead

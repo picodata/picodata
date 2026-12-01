@@ -616,10 +616,10 @@ impl Router for RouterRuntime {
                     return Ok(Forward::On);
                 }
 
-                if let Some(target_replicaset) = target_replicaset {
-                    if replicaset != target_replicaset {
-                        return Ok(Forward::On);
-                    }
+                match target_replicaset {
+                    Some(target) if target != replicaset => return Ok(Forward::On),
+                    Some(_) => {}
+                    None => *target_replicaset = Some(replicaset.clone()),
                 }
 
                 let node = node::global().expect("raft node must be initialized");
