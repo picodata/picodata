@@ -514,6 +514,7 @@ where
         self.coordinator.enforce_forward_option(
             forward_option,
             buckets,
+            self.exec_plan.get_ir_plan().tier.as_ref(),
             &mut self.exec_ctx.target_replicaset,
         )
     }

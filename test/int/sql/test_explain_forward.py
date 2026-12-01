@@ -1,5 +1,6 @@
 import psycopg
-from conftest import Cluster
+import pytest
+from conftest import Cluster, TarantoolError
 
 
 def test_forward_option(cluster: Cluster):
@@ -118,3 +119,35 @@ forward analysis (on > ro_to_rw > off):
     master_conn.execute("""
         SELECT * FROM t OPTION (FORWARD = ON)
 """).fetchall()
+
+
+def test_forward_option_other_tier(cluster: Cluster):
+    cluster.set_config_file(
+        yaml="""
+cluster:
+    name: test
+    tier:
+        router:
+            replication_factor: 1
+            can_vote: true
+        storage:
+            replication_factor: 1
+            can_vote: true
+"""
+    )
+    router = cluster.add_instance(wait_online=True, tier="router")
+    cluster.add_instance(wait_online=True, tier="storage")
+    cluster.wait_until_buckets_balanced()
+
+    router.sql("CREATE TABLE t (id INT PRIMARY KEY) DISTRIBUTED BY (id) IN TIER storage")
+    router.sql("INSERT INTO t VALUES (1)")
+
+    # The buckets of `t` are in the storage tier, never on the router.
+    rows = router.sql("EXPLAIN (FORWARD) SELECT * FROM t WHERE id = 1")
+    assert rows == ["forward analysis (on > ro_to_rw > off):", "  forward = ro_to_rw"]
+
+    with pytest.raises(TarantoolError, match="buckets are not present on the current node"):
+        router.sql("SELECT * FROM t WHERE id = 1 OPTION (FORWARD = OFF)")
+
+    rows = router.sql("SELECT * FROM t WHERE id = 1 OPTION (FORWARD = RO_TO_RW)")
+    assert rows == [[1]]

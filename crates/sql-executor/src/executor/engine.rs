@@ -382,11 +382,13 @@ pub trait Router: QueryCache {
         &self,
         forward_option: Forward,
         buckets: &Buckets,
+        tier: Option<&SmolStr>,
         target_replicaset: &mut Option<String>,
     ) -> Result<(), SbroadError>;
 
     /// Determines the strictest FORWARD option that can be satisfied
-    /// for the given bucket set on the current node.
+    /// for the given bucket set of the `tier` (the current tier if `None`)
+    /// on the current node.
     /// The `target_replicaset` parameter serves as cross-step memory:
     /// on the first call it is set to the resolved replicaset; on
     /// subsequent calls within the same query it is compared against
@@ -395,6 +397,7 @@ pub trait Router: QueryCache {
     fn get_possible_forward_option(
         &self,
         buckets: &Buckets,
+        tier: Option<&SmolStr>,
         target_replicaset: &mut Option<String>,
     ) -> Result<Forward, SbroadError>;
 }

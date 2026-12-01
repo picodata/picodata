@@ -206,7 +206,9 @@ where
         let bounded_buckets = bounded_buckets_from_query(&mut self.inner)?;
         let exec_query = &self.inner;
         let coord = exec_query.get_coordinator();
-        let forward = coord.get_possible_forward_option(&bounded_buckets.buckets, &mut None)?;
+        let tier = exec_query.get_exec_plan().get_ir_plan().tier.as_ref();
+        let forward =
+            coord.get_possible_forward_option(&bounded_buckets.buckets, tier, &mut None)?;
 
         let mut buf = String::new();
         let explain_options = exec_query.get_exec_plan().get_ir_plan().explain_options;

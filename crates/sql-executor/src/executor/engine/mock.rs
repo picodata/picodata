@@ -1646,6 +1646,7 @@ impl Router for RouterRuntimeMock {
         &self,
         _forward_option: Forward,
         _buckets: &Buckets,
+        _tier: Option<&SmolStr>,
         _target_replicaset: &mut Option<String>,
     ) -> Result<(), SbroadError> {
         Ok(())
@@ -1654,6 +1655,7 @@ impl Router for RouterRuntimeMock {
     fn get_possible_forward_option(
         &self,
         _buckets: &Buckets,
+        _tier: Option<&SmolStr>,
         _target_replicaset: &mut Option<String>,
     ) -> Result<Forward, SbroadError> {
         Ok(Forward::On)

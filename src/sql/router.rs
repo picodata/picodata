@@ -568,9 +568,10 @@ impl Router for RouterRuntime {
         &self,
         forward_option: Forward,
         buckets: &Buckets,
+        tier: Option<&SmolStr>,
         target_replicaset: &mut Option<String>,
     ) -> Result<(), SbroadError> {
-        let option = self.get_possible_forward_option(buckets, target_replicaset)?;
+        let option = self.get_possible_forward_option(buckets, tier, target_replicaset)?;
         if option > forward_option {
             let reason = match forward_option {
                 Forward::RoToRw => "buckets span multiple nodes",
@@ -597,13 +598,17 @@ impl Router for RouterRuntime {
     fn get_possible_forward_option(
         &self,
         buckets: &Buckets,
+        tier: Option<&SmolStr>,
         target_replicaset: &mut Option<String>,
     ) -> Result<Forward, SbroadError> {
         match buckets {
             Buckets::All => Ok(Forward::On),
             Buckets::Any => Ok(Forward::Off),
             Buckets::Filtered(_) => {
-                let tier = get_current_tier_name()?;
+                let tier = match tier {
+                    Some(tier) => tier.as_str(),
+                    None => get_current_tier_name()?,
+                };
                 let timeout = DEFAULT_QUERY_TIMEOUT;
                 let deadline = Instant::now_fiber().saturating_add(timeout);
                 let replicasets = replicasets_from_buckets(buckets, tier, deadline)?;
