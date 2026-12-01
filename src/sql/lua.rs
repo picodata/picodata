@@ -11,6 +11,7 @@ use ::tarantool::tlua::{
 };
 use rmp::decode::{read_array_len, read_int, read_marker, RmpRead};
 use rmp::Marker;
+use sql::ir::options::ReadPreference;
 use sql_protocol::iterators::ExplainIter;
 use std::cell::{Cell, RefCell};
 use std::fmt::Write;
@@ -670,7 +671,7 @@ pub(crate) fn lua_single_plan_dispatch<'lua, T>(
     replicasets: &[String],
     timeout: Duration,
     tier: &str,
-    read_preference: &str,
+    read_preference: ReadPreference,
     do_two_step: bool,
 ) -> Result<Rc<IbufTable<'lua>>>
 where
@@ -685,7 +686,7 @@ where
         replicasets,
         timeout.as_secs_f64(),
         tier,
-        read_preference,
+        read_preference.as_str(),
         do_two_step,
     ));
     match call_res {
@@ -703,7 +704,7 @@ pub(crate) fn lua_custom_plan_dispatch<'lua, T>(
     args: T,
     timeout: Duration,
     tier: &str,
-    read_preference: &str,
+    read_preference: ReadPreference,
     do_two_step: bool,
 ) -> Result<Rc<IbufTable<'lua>>>
 where
@@ -717,7 +718,7 @@ where
         args,
         timeout.as_secs_f64(),
         tier,
-        read_preference,
+        read_preference.as_str(),
         do_two_step,
     ));
     match call_res {

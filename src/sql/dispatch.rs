@@ -497,7 +497,7 @@ pub(crate) fn plan_dispatch<'p>(
     // DML always runs on the leader: the read preference is an option of DQL.
     let read_preference = match query_type {
         QueryType::DQL => effective_read_preference(&ex_plan)?,
-        QueryType::DML => "leader",
+        QueryType::DML => ReadPreference::Leader,
     };
     // The grouping costs a Lua call per bucket, so a single plan on all buckets skips it.
     let groups = match buckets.exact_ids()? {
@@ -514,15 +514,7 @@ pub(crate) fn plan_dispatch<'p>(
             }
             _ => ex_plan,
         };
-        return execute_locally(
-            port,
-            local_plan,
-            top_id,
-            buckets,
-            timeout,
-            &query_type,
-            read_preference,
-        );
+        return execute_locally(port, local_plan, top_id, buckets, timeout, &query_type);
     }
 
     // An empty list sends a single plan to all the replicasets.
@@ -540,9 +532,7 @@ pub(crate) fn plan_dispatch<'p>(
             port_write_metadata_for_top(port, &ex_plan, top_id)?;
             // For read_preference = 'replica' | 'any', we follow an optimistic scenario.
             // Plan will be routed to RO replica, so references from vshard will not help.
-            let is_on_leader =
-                ex_plan.get_ir_plan().effective_options.read_preference == ReadPreference::Leader;
-            let do_two_step = groups.len() != 1 && is_on_leader;
+            let do_two_step = groups.len() != 1 && read_preference == ReadPreference::Leader;
             if custom {
                 custom_plan_dispatch_dql(
                     port,
@@ -594,12 +584,9 @@ fn execute_locally<'p>(
     buckets: &Buckets,
     timeout: Duration,
     query_type: &QueryType,
-    read_preference: &str,
 ) -> SqlResult<()> {
     match query_type {
-        QueryType::DQL => {
-            execute_dql_locally(port, ex_plan, top_id, buckets, timeout, read_preference)
-        }
+        QueryType::DQL => execute_dql_locally(port, ex_plan, top_id, buckets, timeout),
         QueryType::DML => execute_dml_locally(port, ex_plan, top_id, timeout),
     }
 }
@@ -624,8 +611,8 @@ pub(crate) fn block_dispatch<'p>(
     };
     let groups = group_by_replicaset(bucket_ids, tier, deadline)?;
     let timeout = deadline.duration_since(Instant::now_fiber());
-    if runs_locally(Some(&groups), tier, "leader")? {
-        return with_local_bucket_ref(timeout, "leader", || {
+    if runs_locally(Some(&groups), tier, ReadPreference::Leader)? {
+        return with_local_bucket_ref(timeout, || {
             execute_block_locally_for_dispatch(port, &metadata, write_metadata, block)
         });
     }
@@ -648,9 +635,16 @@ pub(crate) fn block_dispatch<'p>(
         .map_err(|e| SbroadError::DispatchError(e.to_smolstr()))?;
 
     let lua = sql_lua_state();
-    let lua_table =
-        lua_single_plan_dispatch(&lua, &tuple, &replicasets, timeout, tier, "leader", false)
-            .map_err(|e| SbroadError::DispatchError(format_smolstr!("{e}")))?;
+    let lua_table = lua_single_plan_dispatch(
+        &lua,
+        &tuple,
+        &replicasets,
+        timeout,
+        tier,
+        ReadPreference::Leader,
+        false,
+    )
+    .map_err(|e| SbroadError::DispatchError(format_smolstr!("{e}")))?;
 
     // Block cannot have any motions.
     let motion_max_rows = 0;
@@ -749,12 +743,12 @@ fn plan_has_unlogged_tables(plan: &Plan) -> SqlResult<bool> {
 /// If `sql_preemption` is enabled, `read_preference` should be equal to `leader`.
 ///
 /// If the plan has unlogged tables `read_preference` should be equal to `leader`.
-fn effective_read_preference(ex_plan: &ExecutionPlan) -> SqlResult<&'static str> {
+fn effective_read_preference(ex_plan: &ExecutionPlan) -> SqlResult<ReadPreference> {
     let plan = ex_plan.get_ir_plan();
     let read_preference = plan.effective_options.read_preference;
 
     if read_preference == ReadPreference::Leader {
-        return Ok(read_preference.as_str());
+        return Ok(read_preference);
     }
 
     if plan_has_unlogged_tables(plan)? {
@@ -776,13 +770,13 @@ fn effective_read_preference(ex_plan: &ExecutionPlan) -> SqlResult<&'static str>
         ));
     }
 
-    Ok(read_preference.as_str())
+    Ok(read_preference)
 }
 
 fn should_dispatch_locally(
     tier: &str,
     replicaset_uuid: &str,
-    read_preference: &str,
+    read_preference: ReadPreference,
 ) -> SqlResult<bool> {
     let node = node::global().map_err(|e| SbroadError::DispatchError(e.to_smolstr()))?;
     if tier != node.catalog_cache.my_tier_name()
@@ -793,15 +787,17 @@ fn should_dispatch_locally(
 
     let is_replica = node.is_readonly();
     Ok(match read_preference {
-        "leader" => !is_replica,
-        "replica" => is_replica,
+        ReadPreference::Leader => !is_replica,
+        ReadPreference::Replica => is_replica,
         // Local fast-path avoids an extra network hop even for `any`.
-        "any" => true,
-        _ => false,
+        ReadPreference::Any => true,
     })
 }
 
-fn should_all_buckets_dispatch_locally(tier: &str, read_preference: &str) -> SqlResult<bool> {
+fn should_all_buckets_dispatch_locally(
+    tier: &str,
+    read_preference: ReadPreference,
+) -> SqlResult<bool> {
     let node = node::global().map_err(|e| SbroadError::DispatchError(e.to_smolstr()))?;
     // NOTE: catalog_cache may be slightly stale relative to the actual vshard
     // bucket distribution. During rebalancing (e.g. cluster just scaled from 1
@@ -823,7 +819,7 @@ fn should_all_buckets_dispatch_locally(tier: &str, read_preference: &str) -> Sql
 fn runs_locally(
     groups: Option<&[(String, Vec<u64>)]>,
     tier: &str,
-    read_preference: &str,
+    read_preference: ReadPreference,
 ) -> SqlResult<bool> {
     match groups {
         Some([(replicaset_uuid, _)]) => {
@@ -923,17 +919,11 @@ impl Drop for StorageRef {
     }
 }
 
-fn with_local_bucket_ref<T>(
-    timeout: Duration,
-    read_preference: &str,
-    f: impl FnOnce() -> SqlResult<T>,
-) -> SqlResult<T> {
+fn with_local_bucket_ref<T>(timeout: Duration, f: impl FnOnce() -> SqlResult<T>) -> SqlResult<T> {
     let node = node::global().map_err(|e| SbroadError::DispatchError(e.to_smolstr()))?;
     if node.is_readonly() {
         return f();
     }
-
-    debug_assert_ne!(read_preference, "replica");
 
     let _storage_ref = StorageRef::take(timeout, true).map_err(|e| {
         let (op, e) = match e {
@@ -954,10 +944,9 @@ fn execute_dql_locally<'p>(
     top_id: NodeId,
     buckets: &Buckets,
     timeout: Duration,
-    read_preference: &str,
 ) -> SqlResult<()> {
     let start = Instant::now_fiber();
-    let res = with_local_bucket_ref(timeout, read_preference, || {
+    let res = with_local_bucket_ref(timeout, || {
         let runtime = StorageRuntime::new();
         runtime.exec_ir_on_any_node(ex_plan, top_id, buckets, port)
     });
@@ -989,7 +978,7 @@ fn execute_dml_locally<'p>(
     let start = Instant::now_fiber();
     let request = build_dml_request(ex_plan, top_id)?;
 
-    let res = with_local_bucket_ref(timeout, "leader", move || match request {
+    let res = with_local_bucket_ref(timeout, move || match request {
         DmlRequest::DeleteFull {
             core,
             plan_id,
@@ -1102,7 +1091,7 @@ fn single_plan_dispatch_dql<'p>(
     max_rows: u64,
     timeout: Duration,
     tier: &str,
-    read_preference: &str,
+    read_preference: ReadPreference,
     do_two_step: bool,
 ) -> SqlResult<()> {
     let row_len = row_len(&ex_plan, top_id)?;
@@ -1161,7 +1150,7 @@ fn custom_plan_dispatch_dql<'p>(
     max_rows: u64,
     timeout: Duration,
     tier: &str,
-    read_preference: &str,
+    read_preference: ReadPreference,
     do_two_step: bool,
 ) -> SqlResult<()> {
     let row_len = row_len(&ex_plan, top_id)?;
@@ -1542,7 +1531,7 @@ fn single_plan_dispatch_dml<'p>(
     tier: &str,
 ) -> SqlResult<()> {
     // This option is available only for DQL.
-    let read_preference = ReadPreference::default().as_str();
+    let read_preference = ReadPreference::default();
     let (message, new_plan) = build_dml_request(ex_plan, top_id)?.into_message()?;
     let _guard = put_query_meta(new_plan)?;
 
@@ -1570,7 +1559,7 @@ fn custom_plan_dispatch_dml<'p>(
     timeout: Duration,
     tier: &str,
 ) -> SqlResult<()> {
-    let read_preference = ReadPreference::default().as_str();
+    let read_preference = ReadPreference::default();
     let (rs_plan, _) = prepare_rs_to_ir_map(&rs_buckets, ex_plan.as_ref().clone(), top_id)?;
     let mut dql_encoder = None;
     let mut args = HashMap::with_capacity(rs_plan.len());
