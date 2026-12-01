@@ -68,7 +68,7 @@ use sql::executor::{Port, PortType};
 use sql::ir::acl::{AlterOption, AuditPolicyOption, GrantRevokeType, Privilege as SqlPrivilege};
 use sql::ir::ddl::{AlterSystemType, ParamDef};
 use sql::ir::node::acl::AclOwned;
-use sql::ir::node::block::{Block, BlockOwned};
+use sql::ir::node::block::Block;
 use sql::ir::node::ddl::{Ddl, DdlOwned};
 use sql::ir::node::discard::{Discard, DiscardCache, DiscardDomain};
 use sql::ir::node::expression::ExprOwned;
@@ -78,11 +78,11 @@ use sql::ir::node::plugin::{
 };
 use sql::ir::node::relational::Relational;
 use sql::ir::node::{
-    AlterColumn, AlterSystemCluster, AlterTableOp, AlterUser, AnonymousBlock, ArenaType,
-    AuditPolicy, CallProcedure, Constant, CreateIndex, CreateProc, CreateRole, CreateTable,
-    CreateUser, Delete, DropIndex, DropProc, DropRole, DropTable, DropUser, GrantPrivilege, Insert,
-    Node as IrNode, Node136, Node64, Node96, NodeOwned, RenameIndex, RenameRoutine,
-    RevokePrivilege, ScanRelation, SetParam, Update,
+    AlterColumn, AlterSystemCluster, AlterTableOp, AlterUser, ArenaType, AuditPolicy,
+    CallProcedure, Constant, CreateIndex, CreateProc, CreateRole, CreateTable, CreateUser, Delete,
+    DropIndex, DropProc, DropRole, DropTable, DropUser, GrantPrivilege, Insert, Node as IrNode,
+    Node136, Node64, Node96, NodeOwned, RenameIndex, RenameRoutine, RevokePrivilege, ScanRelation,
+    SetParam, Update,
 };
 use sql::ir::node::{AlterSystemLocal, VinylOptions};
 use sql::ir::node::{NodeId, TruncateTable};
@@ -269,7 +269,6 @@ pub(crate) fn port_write_dml_response<'p>(port: &mut impl Port<'p>, changed: u64
     port.add_mp(&mp[..pos]);
 }
 
-/// Same as [`dispatch_bound_statement`], but does not collect any metrics
 /// Whether the result port of a DQL gets the metadata tuple, the column
 /// names and types, before the rows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -280,6 +279,7 @@ pub enum ResultMetadata {
     Skip,
 }
 
+/// Same as [`dispatch_bound_statement`], but does not collect any metrics.
 fn dispatch_bound_statement_impl<'p>(
     runtime: &RouterRuntime,
     statement: BoundStatement,
@@ -375,20 +375,16 @@ fn dispatch_bound_statement_impl<'p>(
         let ir_plan = query.get_exec_plan().get_ir_plan();
         let top_id = ir_plan.get_top()?;
 
-        if let IrNode::Ddl(_) = ir_plan.get_node(top_id)? {
-            let ddl_node = ir_plan.get_ddl_node(top_id)?;
-            if let Ddl::CreateSchema = ddl_node {
+        if let IrNode::Ddl(ddl_node) = ir_plan.get_node(top_id)? {
+            let schema_ddl = match ddl_node {
+                Ddl::CreateSchema => Some("CREATE SCHEMA"),
+                Ddl::DropSchema => Some("DROP SCHEMA"),
+                _ => None,
+            };
+            if let Some(schema_ddl) = schema_ddl {
                 tlog!(
                     Warning,
-                    "DDL for schemas is currently unsupported. Empty query response provided for CREATE SCHEMA."
-                );
-                port_write_dml_response(port, 0);
-                return Ok(());
-            }
-            if let Ddl::DropSchema = ddl_node {
-                tlog!(
-                    Warning,
-                    "DDL for schemas is currently unsupported. Empty query response provided for DROP SCHEMA."
+                    "DDL for schemas is currently unsupported. Empty query response provided for {schema_ddl}."
                 );
                 port_write_dml_response(port, 0);
                 return Ok(());
@@ -588,17 +584,23 @@ fn dispatch_bound_statement_impl<'p>(
         }
         Ok(())
     } else if kind.intersects(PlanKind::BLOCK) {
-        let code_block = {
-            check_routine_privileges(query.get_exec_plan().get_ir_plan())?;
-            let ir_plan = query.get_mut_exec_plan().get_mut_ir_plan();
+        let call = {
+            let ir_plan = query.get_exec_plan().get_ir_plan();
+            check_routine_privileges(ir_plan)?;
             let top_id = ir_plan.get_top()?;
-            ir_plan.get_block_node(top_id)?.get_block_owned()
+            // An anonymous block is taken from the plan in `ExecutingQuery::dispatch`.
+            match ir_plan.get_block_node(top_id)? {
+                Block::CallProcedure(call) => Some(call.clone()),
+                Block::Anonymous(_) => None,
+            }
         };
-        match code_block {
-            BlockOwned::CallProcedure(CallProcedure { name, values }) => {
-                let ir_plan = query.get_mut_exec_plan().get_mut_ir_plan();
-                let values = values.clone();
-                let options = ir_plan.effective_options.clone();
+        match call {
+            Some(CallProcedure { name, values }) => {
+                let options = query
+                    .get_exec_plan()
+                    .get_ir_plan()
+                    .effective_options
+                    .clone();
 
                 let routine = routine_by_name(&name)?;
 
@@ -668,7 +670,7 @@ fn dispatch_bound_statement_impl<'p>(
                     metadata,
                 )
             }
-            BlockOwned::Anonymous(AnonymousBlock { .. }) => {
+            None => {
                 let request_id = plan_owner_key(query.get_exec_plan());
                 with_sql_runtime_limit(request_id, || query.dispatch(port).map_err(Error::Sbroad))
                     .map_err(Error::Sbroad)?
@@ -678,20 +680,18 @@ fn dispatch_bound_statement_impl<'p>(
         let plan = query.get_exec_plan().get_ir_plan();
         check_table_privileges(plan)?;
 
-        let plan = query.get_exec_plan().get_ir_plan();
-        // check if table is operable
         let top_id = plan.get_top()?;
-        if plan.get_relation_node(top_id)?.is_dml() {
-            let cache = &node::global()?.catalog_cache;
-            cas::check_table_operable(cache, plan.dml_node_table(top_id)?.id)?;
-        }
-
-        let is_dml_on_global = plan.is_dml_on_global_table()?;
+        let is_dml_on_global = if plan.get_relation_node(top_id)?.is_dml() {
+            let table = plan.dml_node_table(top_id)?;
+            cas::check_table_operable(&node::global()?.catalog_cache, table.id)?;
+            table.is_global()
+        } else {
+            false
+        };
         let request_id = plan_owner_key(query.get_exec_plan());
         with_sql_runtime_limit(request_id, || -> traft::Result<()> {
             if is_dml_on_global {
                 let plan = query.get_exec_plan().get_ir_plan();
-                let top_id = plan.get_top()?;
                 if let Relational::Delete(node) = plan.get_relation_node(top_id)? {
                     if node.child.is_none() {
                         query.get_mut_exec_plan().set_plan_id(top_id)?;
