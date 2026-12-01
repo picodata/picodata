@@ -669,7 +669,7 @@ pub(crate) fn lua_single_plan_dispatch<'lua, T>(
     args: T,
     replicasets: &[String],
     timeout: Duration,
-    tier: Option<&str>,
+    tier: &str,
     read_preference: &str,
     do_two_step: bool,
 ) -> Result<Rc<IbufTable<'lua>>>
@@ -678,7 +678,6 @@ where
     T::Err: std::fmt::Debug,
     Void: From<<T as PushInto<*mut lua_State>>::Err>,
 {
-    let tier = tier.map(|s| s.to_string());
     let func = sql_lua_function(lua, SqlLuaFn::SinglePlanDispatch)?;
 
     let call_res = func.into_call_with_args::<LuaTable<_>, _>((
@@ -703,7 +702,7 @@ pub(crate) fn lua_custom_plan_dispatch<'lua, T>(
     lua: &'lua LuaThread,
     args: T,
     timeout: Duration,
-    tier: Option<&str>,
+    tier: &str,
     read_preference: &str,
     do_two_step: bool,
 ) -> Result<Rc<IbufTable<'lua>>>
@@ -712,7 +711,6 @@ where
     T::Err: std::fmt::Debug,
     Void: From<<T as PushInto<*mut lua_State>>::Err>,
 {
-    let tier = tier.map(|s| s.to_string());
     let func = sql_lua_function(lua, SqlLuaFn::CustomPlanDispatch)?;
 
     let call_res = func.into_call_with_args::<IbufTable, _>((
@@ -735,7 +733,7 @@ where
 pub(crate) fn bucket_into_rs(
     lua: &LuaThread,
     bucket_id: u64,
-    tier: Option<&str>,
+    tier: &str,
     deadline: ::tarantool::time::Instant,
 ) -> Result<String> {
     let timeout = deadline.duration_since(Instant::now_fiber()).as_secs_f64();
@@ -776,7 +774,7 @@ fn is_bucket_route_retriable(error: &BoxError) -> bool {
         || (code == TarantoolErrorCode::ProcLua as u32 && error.message() == "Timeout exceeded")
 }
 
-fn bucket_into_rs_impl(lua: &LuaThread, bucket_id: u64, tier: Option<&str>) -> Result<String> {
+fn bucket_into_rs_impl(lua: &LuaThread, bucket_id: u64, tier: &str) -> Result<String> {
     let func = sql_lua_function(lua, SqlLuaFn::BucketIntoRs)?;
 
     match func.call_with_args::<(Option<String>, Option<BoxError>), _>((bucket_id, tier)) {

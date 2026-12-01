@@ -114,13 +114,6 @@ pub struct Tier {
     name: SmolStr,
 }
 
-impl Tier {
-    /// FIXME: Why is it option? Why do we clone here?
-    fn name(&self) -> Option<SmolStr> {
-        Some(self.name.clone())
-    }
-}
-
 /// The catalog cache of this instance. Don't yield and don't write to the
 /// catalog while holding the reference, see [`crate::catalog_cache`].
 pub(crate) fn catalog_cache() -> Result<CatalogCacheRef<'static>, SbroadError> {
@@ -531,7 +524,7 @@ impl Router for RouterRuntime {
                 let tier = get_current_tier_name()?;
                 let timeout = DEFAULT_QUERY_TIMEOUT;
                 let deadline = Instant::now_fiber().saturating_add(timeout);
-                let replicasets = replicasets_from_buckets(buckets, Some(tier), deadline)?;
+                let replicasets = replicasets_from_buckets(buckets, tier, deadline)?;
 
                 let Some(replicaset) = replicasets.first() else {
                     return Ok(Forward::Off);
@@ -597,7 +590,7 @@ pub fn replicasets_by_buckets(
     } else {
         let timeout = DEFAULT_QUERY_TIMEOUT;
         let deadline = Instant::now_fiber().saturating_add(timeout);
-        replicasets_from_buckets(buckets, Some(tier), deadline)
+        replicasets_from_buckets(buckets, tier, deadline)
     }
 }
 
@@ -714,16 +707,7 @@ impl Vshard for Tier {
         buckets: &Buckets,
         port: &mut impl Port<'p>,
     ) -> Result<(), SbroadError> {
-        let tier = self.name();
-        bucket_dispatch(
-            port,
-            self,
-            sub_plan,
-            top_id,
-            buckets,
-            tier.as_ref().map(|s| s.as_str()),
-        )?;
-        Ok(())
+        bucket_dispatch(port, self, sub_plan, top_id, buckets)
     }
 
     fn bucket_count(&self) -> u64 {
@@ -770,7 +754,7 @@ impl Vshard for Tier {
             block,
             buckets,
             request_id,
-            self.name().as_deref(),
+            &self.name,
         )
     }
 }
@@ -970,11 +954,10 @@ fn primary_key_columns(table: &TableDef, columns: &[Column]) -> Result<Vec<SmolS
 
 fn bucket_dispatch<'p>(
     port: &mut impl Port<'p>,
-    runtime: &impl Vshard,
+    tier: &Tier,
     ex_plan: Rc<ExecutionPlan>,
     top_id: NodeId,
     buckets: &Buckets,
-    tier: Option<&str>,
 ) -> Result<(), SbroadError> {
     let flags = ex_plan.subtree_dispatch_flags_at(top_id)?;
 
@@ -982,7 +965,7 @@ fn bucket_dispatch<'p>(
         if bucket_set.is_empty() {
             // No bucket matches, so no row exists anywhere in the cluster.
             return if flags.emits_row_from_empty_input {
-                runtime.exec_ir_on_any_node(ex_plan, top_id, buckets, port)
+                tier.exec_ir_on_any_node(ex_plan, top_id, buckets, port)
             } else {
                 empty_plan_write_for_top(port, &ex_plan, top_id)
             };
@@ -990,7 +973,15 @@ fn bucket_dispatch<'p>(
     }
 
     let custom = flags.has_segmented_tables || flags.has_customization_opcodes;
-    plan_dispatch(port, runtime, ex_plan, top_id, buckets, tier, custom)
+    plan_dispatch(
+        port,
+        tier.bucket_count(),
+        &tier.name,
+        ex_plan,
+        top_id,
+        buckets,
+        custom,
+    )
 }
 
 mod tests {

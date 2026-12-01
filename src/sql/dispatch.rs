@@ -485,11 +485,11 @@ type RsBuckets = Vec<(String, Vec<u64>)>;
 /// Dispatches a statement to the replicasets of `buckets`, or runs it locally.
 pub(crate) fn plan_dispatch<'p>(
     port: &mut impl Port<'p>,
-    runtime: &impl Vshard,
+    bucket_count: u64,
+    tier: &str,
     ex_plan: Rc<ExecutionPlan>,
     top_id: NodeId,
     buckets: &Buckets,
-    tier: Option<&str>,
     custom: bool,
 ) -> SqlResult<()> {
     let deadline = Instant::now_fiber().saturating_add(DEFAULT_QUERY_TIMEOUT);
@@ -502,11 +502,7 @@ pub(crate) fn plan_dispatch<'p>(
     // The grouping costs a Lua call per bucket, so a single plan on all buckets skips it.
     let groups = match buckets.exact_ids()? {
         Some(bucket_ids) => Some(group_by_replicaset(bucket_ids, tier, deadline)?),
-        None if custom => Some(group_by_replicaset(
-            1..=runtime.bucket_count(),
-            tier,
-            deadline,
-        )?),
+        None if custom => Some(group_by_replicaset(1..=bucket_count, tier, deadline)?),
         None => None,
     };
     let local = runs_locally(groups.as_deref(), tier, read_preference)?;
@@ -615,7 +611,7 @@ pub(crate) fn block_dispatch<'p>(
     block: BlockExecData,
     buckets: &Buckets,
     request_id: &str,
-    tier: Option<&str>,
+    tier: &str,
 ) -> Result<(), SbroadError> {
     let deadline = Instant::now_fiber().saturating_add(DEFAULT_QUERY_TIMEOUT);
     if let Buckets::Any = buckets {
@@ -784,12 +780,12 @@ fn effective_read_preference(ex_plan: &ExecutionPlan) -> SqlResult<&'static str>
 }
 
 fn should_dispatch_locally(
-    tier: Option<&str>,
+    tier: &str,
     replicaset_uuid: &str,
     read_preference: &str,
 ) -> SqlResult<bool> {
     let node = node::global().map_err(|e| SbroadError::DispatchError(e.to_smolstr()))?;
-    if tier.is_some_and(|tier_name| tier_name != node.catalog_cache.my_tier_name())
+    if tier != node.catalog_cache.my_tier_name()
         || replicaset_uuid != node.catalog_cache.my_replicaset_uuid()
     {
         return Ok(false);
@@ -805,12 +801,8 @@ fn should_dispatch_locally(
     })
 }
 
-fn should_all_buckets_dispatch_locally(
-    tier: Option<&str>,
-    read_preference: &str,
-) -> SqlResult<bool> {
+fn should_all_buckets_dispatch_locally(tier: &str, read_preference: &str) -> SqlResult<bool> {
     let node = node::global().map_err(|e| SbroadError::DispatchError(e.to_smolstr()))?;
-    let target_tier = tier.unwrap_or_else(|| node.catalog_cache.my_tier_name());
     // NOTE: catalog_cache may be slightly stale relative to the actual vshard
     // bucket distribution. During rebalancing (e.g. cluster just scaled from 1
     // to 2 RS), the cache can still report 1 replicaset while some buckets have
@@ -819,9 +811,7 @@ fn should_all_buckets_dispatch_locally(
     // trade-off: the window is small and bounded by the catalog cache refresh
     // interval, and the same inconsistency would be caught on the next request.
     let topology_ref = node.catalog_cache.get();
-    let mut tier_replicasets = topology_ref
-        .all_replicasets()
-        .filter(|rs| rs.tier == target_tier);
+    let mut tier_replicasets = topology_ref.all_replicasets().filter(|rs| rs.tier == tier);
     let (Some(replicaset), None) = (tier_replicasets.next(), tier_replicasets.next()) else {
         return Ok(false);
     };
@@ -832,7 +822,7 @@ fn should_all_buckets_dispatch_locally(
 /// for `None`.
 fn runs_locally(
     groups: Option<&[(String, Vec<u64>)]>,
-    tier: Option<&str>,
+    tier: &str,
     read_preference: &str,
 ) -> SqlResult<bool> {
     match groups {
@@ -1111,7 +1101,7 @@ fn single_plan_dispatch_dql<'p>(
     replicasets: &[String],
     max_rows: u64,
     timeout: Duration,
-    tier: Option<&str>,
+    tier: &str,
     read_preference: &str,
     do_two_step: bool,
 ) -> SqlResult<()> {
@@ -1170,7 +1160,7 @@ fn custom_plan_dispatch_dql<'p>(
     rs_buckets: RsBuckets,
     max_rows: u64,
     timeout: Duration,
-    tier: Option<&str>,
+    tier: &str,
     read_preference: &str,
     do_two_step: bool,
 ) -> SqlResult<()> {
@@ -1341,7 +1331,7 @@ fn port_append_mp<'p>(port: &mut impl Port<'p>, mp: &[u8], row_len: u32) -> IoRe
 
 pub fn replicasets_from_buckets(
     buckets: &Buckets,
-    tier: Option<&str>,
+    tier: &str,
     deadline: Instant,
 ) -> SqlResult<Vec<String>> {
     match buckets.exact_ids()? {
@@ -1355,7 +1345,7 @@ pub fn replicasets_from_buckets(
 
 fn group_by_replicaset(
     bucket_ids: impl Iterator<Item = u64>,
-    tier: Option<&str>,
+    tier: &str,
     deadline: Instant,
 ) -> SqlResult<RsBuckets> {
     let lua = sql_lua_state();
@@ -1549,7 +1539,7 @@ fn single_plan_dispatch_dml<'p>(
     top_id: NodeId,
     replicasets: &[String],
     timeout: Duration,
-    tier: Option<&str>,
+    tier: &str,
 ) -> SqlResult<()> {
     // This option is available only for DQL.
     let read_preference = ReadPreference::default().as_str();
@@ -1578,7 +1568,7 @@ fn custom_plan_dispatch_dml<'p>(
     top_id: NodeId,
     rs_buckets: RsBuckets,
     timeout: Duration,
-    tier: Option<&str>,
+    tier: &str,
 ) -> SqlResult<()> {
     let read_preference = ReadPreference::default().as_str();
     let (rs_plan, _) = prepare_rs_to_ir_map(&rs_buckets, ex_plan.as_ref().clone(), top_id)?;
