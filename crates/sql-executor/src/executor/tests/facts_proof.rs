@@ -6,7 +6,7 @@
 //!   bucket after bind, in the stage that computes it (bucket discovery
 //!   itself fails otherwise);
 //! - II: a stage holding such a node runs at most once, by the dispatch rule
-//!   of `src/sql/router.rs::bucket_dispatch`: no bucket -> once if the stage
+//!   of `dispatch_impl` in `engine/helpers.rs`: no bucket -> once if the stage
 //!   emits a row from empty input, else never; Any -> once; buckets -> once
 //!   per replicaset.
 //!

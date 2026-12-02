@@ -723,6 +723,7 @@ impl Vshard for StorageRuntime {
         _sub_plan: Rc<ExecutionPlan>,
         _top_id: NodeId,
         _buckets: &Buckets,
+        _custom: bool,
         _port: &mut impl Port<'p>,
     ) -> Result<(), SbroadError> {
         return Err(SbroadError::Other(

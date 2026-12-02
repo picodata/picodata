@@ -7,9 +7,7 @@ use smol_str::{format_smolstr, SmolStr, ToSmolStr};
 use sql::errors::SbroadErrorInner;
 use sql::errors::{Action, Entity, SbroadError};
 use sql::executor::engine::helpers::vshard::get_random_bucket;
-use sql::executor::engine::helpers::{
-    dispatch_impl, empty_plan_write_for_top, materialize_motion, materialize_values,
-};
+use sql::executor::engine::helpers::{materialize_motion, materialize_values};
 use sql::executor::engine::helpers::{sharding_key_from_map, sharding_key_from_tuple};
 use sql::executor::engine::{
     get_builtin_functions, BlockExecData, KeyBuf, QueryCache, Router, Vshard,
@@ -19,7 +17,7 @@ use sql::executor::lru::{Cache, EvictFn, LRUCache, DEFAULT_CAPACITY};
 use sql::executor::preemption::SchedulerOptions;
 use sql::executor::vtable::VirtualTable;
 use sql::frontend;
-use sql::ir::bucket::{BucketSet, Buckets};
+use sql::ir::bucket::Buckets;
 use sql::ir::helpers::RepeatableState;
 use sql::ir::node::NodeId;
 use sql::ir::options::Forward;
@@ -501,16 +499,6 @@ impl Router for RouterRuntime {
         materialize_motion(self, plan, *motion_node_id, buckets)
     }
 
-    fn dispatch<'p>(
-        &self,
-        plan: &mut sql::executor::ir::ExecutionPlan,
-        top_id: NodeId,
-        buckets: &sql::ir::bucket::Buckets,
-        port: &mut impl Port<'p>,
-    ) -> Result<(), SbroadError> {
-        dispatch_impl(self, plan, top_id, buckets, port)
-    }
-
     fn extract_sharding_key_from_map<'rec>(
         &self,
         space: SmolStr,
@@ -790,9 +778,18 @@ impl Vshard for Tier {
         sub_plan: Rc<ExecutionPlan>,
         top_id: NodeId,
         buckets: &Buckets,
+        custom: bool,
         port: &mut impl Port<'p>,
     ) -> Result<(), SbroadError> {
-        bucket_dispatch(port, self, sub_plan, top_id, buckets)
+        plan_dispatch(
+            port,
+            self.bucket_count,
+            &self.name,
+            sub_plan,
+            top_id,
+            buckets,
+            custom,
+        )
     }
 
     fn bucket_count(&self) -> u64 {
@@ -1077,38 +1074,6 @@ fn primary_key_columns(table: &TableDef, columns: &[Column]) -> Result<Vec<SmolS
     // Reading `_space` and `_index` needs privileges.
     with_su(ADMIN_ID, || space_pk_columns(&table.name, columns))
         .map_err(|e| SbroadError::FailedTo(Action::Get, None, format_smolstr!("with_su: {e}")))?
-}
-
-fn bucket_dispatch<'p>(
-    port: &mut impl Port<'p>,
-    tier: &Tier,
-    ex_plan: Rc<ExecutionPlan>,
-    top_id: NodeId,
-    buckets: &Buckets,
-) -> Result<(), SbroadError> {
-    let flags = ex_plan.subtree_dispatch_flags_at(top_id)?;
-
-    if let Buckets::Filtered(BucketSet::Exact(bucket_set)) = buckets {
-        if bucket_set.is_empty() {
-            // No bucket matches, so no row exists anywhere in the cluster.
-            return if flags.emits_row_from_empty_input {
-                tier.exec_ir_on_any_node(ex_plan, top_id, buckets, port)
-            } else {
-                empty_plan_write_for_top(port, &ex_plan, top_id)
-            };
-        }
-    }
-
-    let custom = flags.has_segmented_tables || flags.has_customization_opcodes;
-    plan_dispatch(
-        port,
-        tier.bucket_count(),
-        &tier.name,
-        ex_plan,
-        top_id,
-        buckets,
-        custom,
-    )
 }
 
 mod tests {

@@ -46,7 +46,7 @@ use crate::{
         vtable::{calculate_unified_types, VTableTuple, VirtualTable},
     },
     ir::{
-        bucket::Buckets,
+        bucket::{BucketSet, Buckets},
         relation::{Column, ColumnRole},
         transformation::redistribution::MotionKey,
         value::Value,
@@ -1268,32 +1268,7 @@ pub fn dispatch_impl<'p>(
     let tier_runtime = coordinator.get_vshard_object_by_tier(tier.as_ref())?;
     plan.prepare_bucket_filter_for_dispatch(top_id, buckets)?;
     let frozen_plan = Rc::new(plan.take());
-    let dispatch_result = if frozen_plan.get_ir_plan().is_raw_explain() {
-        let top = frozen_plan.get_ir_plan().get_relation_node(top_id)?;
-        let top_id = if top.is_dml() {
-            let Some(dql_child_id) = dml_get_motion_child(&frozen_plan, top_id)? else {
-                // Dispatch is called for each motion in `materialize_subtree`.
-                // Each dispatch may mark the motion subtree as already materialized.
-                // We should not return an error because the child motion may have been
-                // removed from the effective execution view by a previous dispatch call.
-                return restore_frozen_plan(plan, frozen_plan);
-            };
-            dql_child_id
-        } else {
-            top_id
-        };
-        tier_runtime.exec_ir_on_any_node(Rc::clone(&frozen_plan), top_id, buckets, port)
-    } else if has_zero_limit_clause(&frozen_plan, top_id)? {
-        empty_plan_write_for_top(port, &frozen_plan, top_id)
-    } else {
-        dispatch_by_buckets(
-            Rc::clone(&frozen_plan),
-            top_id,
-            buckets,
-            &tier_runtime,
-            port,
-        )
-    };
+    let dispatch_result = dispatch_frozen(&frozen_plan, top_id, buckets, &tier_runtime, port);
     restore_frozen_plan(plan, frozen_plan)?;
     dispatch_result
 }
@@ -1401,36 +1376,51 @@ fn restore_frozen_plan(
     Ok(())
 }
 
-/// Helper function that chooses one of the methods for execution
-/// based on buckets.
-///
-/// # Errors
-/// - Failed to dispatch
-pub fn dispatch_by_buckets<'p>(
-    sub_plan: Rc<ExecutionPlan>,
+/// Runs the subtree on any node, writes an empty result, or sends it to
+/// the replicasets of `buckets`.
+fn dispatch_frozen<'p>(
+    plan: &Rc<ExecutionPlan>,
     top_id: NodeId,
     buckets: &Buckets,
     runtime: &impl Vshard,
     port: &mut impl Port<'p>,
 ) -> Result<(), SbroadError> {
+    if plan.get_ir_plan().is_raw_explain() {
+        let top_id = if plan.get_ir_plan().get_relation_node(top_id)?.is_dml() {
+            let Some(dql_child_id) = dml_get_motion_child(plan, top_id)? else {
+                // Dispatch is called for each motion in `materialize_subtree`.
+                // Each dispatch may mark the motion subtree as already materialized.
+                // We should not return an error because the child motion may have been
+                // removed from the effective execution view by a previous dispatch call.
+                return Ok(());
+            };
+            dql_child_id
+        } else {
+            top_id
+        };
+        return runtime.exec_ir_on_any_node(Rc::clone(plan), top_id, buckets, port);
+    }
+    if has_zero_limit_clause(plan, top_id)? {
+        return empty_plan_write_for_top(port, plan, top_id);
+    }
+    let flags = plan.subtree_dispatch_flags_at(top_id)?;
     match buckets {
-        Buckets::Any => {
-            let flags = sub_plan.subtree_dispatch_flags_at(top_id)?;
-            if flags.has_customization_opcodes {
-                return Err(SbroadError::Invalid(
-                    Entity::SubTree,
-                    Some(
-                        "plan customization is needed only when executing on multiple replicasets"
-                            .into(),
-                    ),
-                ));
+        Buckets::Any if flags.has_customization_opcodes => Err(SbroadError::Invalid(
+            Entity::SubTree,
+            Some("plan customization is needed only when executing on multiple replicasets".into()),
+        )),
+        Buckets::Any => runtime.exec_ir_on_any_node(Rc::clone(plan), top_id, buckets, port),
+        // No bucket matches, so no row exists anywhere in the cluster.
+        Buckets::Filtered(BucketSet::Exact(bucket_ids)) if bucket_ids.is_empty() => {
+            if flags.emits_row_from_empty_input {
+                runtime.exec_ir_on_any_node(Rc::clone(plan), top_id, buckets, port)
+            } else {
+                empty_plan_write_for_top(port, plan, top_id)
             }
-            runtime.exec_ir_on_any_node(sub_plan, top_id, buckets, port)?;
-            Ok(())
         }
         Buckets::All | Buckets::Filtered(_) => {
-            runtime.exec_ir_on_buckets(sub_plan, top_id, buckets, port)?;
-            Ok(())
+            let custom = flags.has_segmented_tables || flags.has_customization_opcodes;
+            runtime.exec_ir_on_buckets(Rc::clone(plan), top_id, buckets, custom, port)
         }
     }
 }
@@ -1493,7 +1483,7 @@ pub fn materialize_values(
     // The dispatch mode is fixed, so settle the SQL shape before hashing it.
     exec_plan.normalize_for_dispatch(values_id, &Buckets::Any)?;
     exec_plan.set_plan_id(values_id)?;
-    runtime.dispatch(exec_plan, values_id, &Buckets::Any, &mut port)?;
+    dispatch_impl(runtime, exec_plan, values_id, &Buckets::Any, &mut port)?;
 
     let mut vtable = VirtualTable::with_columns(columns);
     let scheduler_opts = runtime.get_scheduler_options();
@@ -1611,7 +1601,7 @@ pub fn materialize_motion(
 
     let mut port = runtime.new_port();
     // Dispatch the motion subtree.
-    runtime.dispatch(plan, top_id, buckets, &mut port)?;
+    dispatch_impl(runtime, plan, top_id, buckets, &mut port)?;
 
     if !plan.get_ir_plan().is_dml_on_global_table()? {
         // Mark motion node's child subtree as already materialized.

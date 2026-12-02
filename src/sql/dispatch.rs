@@ -449,6 +449,13 @@ pub(crate) fn plan_dispatch<'p>(
         Some(bucket_ids) => Some(group_by_replicaset(bucket_ids, tier, deadline)?),
         None => None,
     };
+    // `dispatch_impl` handles an empty bucket set: an empty list of
+    // replicasets would send a single plan to all of them.
+    if groups.as_ref().is_some_and(Vec::is_empty) {
+        return Err(SbroadError::DispatchError(
+            "No replicasets found for the given buckets".into(),
+        ));
+    }
     if runs_locally(groups.as_deref(), tier, read_preference)? {
         let local_plan = match groups.as_deref() {
             Some([(_, bucket_ids)]) if custom => {

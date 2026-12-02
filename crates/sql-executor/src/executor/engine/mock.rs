@@ -36,8 +36,8 @@ use std::io::{Result as IoResult, Write};
 use std::rc::Rc;
 use tarantool::space::SpaceId;
 
+use super::helpers::table_name;
 use super::helpers::vshard::prepare_rs_to_ir_map;
-use super::helpers::{dispatch_impl, table_name};
 use super::{get_builtin_functions, BlockExecData, Metadata, QueryCache};
 use crate::executor::result::MetadataColumn;
 use crate::executor::vdbe::{ExecutionInsight, SharedStmt, SqlError};
@@ -70,6 +70,18 @@ impl PortMocked {
             result.push(info);
         }
         result
+    }
+
+    /// Decodes the port that holds only the column metadata, as a dispatch
+    /// that sends nothing writes it.
+    pub fn decode_metadata(&self) -> Vec<MetadataColumn> {
+        let [metadata] = self.tuples.as_slice() else {
+            panic!(
+                "expected only the metadata, got {} tuples",
+                self.tuples.len()
+            );
+        };
+        tarantool::msgpack::decode(metadata).unwrap()
     }
 }
 
@@ -1390,6 +1402,7 @@ impl Vshard for RouterRuntimeMock {
         sub_plan: Rc<ExecutionPlan>,
         top_id: NodeId,
         buckets: &Buckets,
+        _custom: bool,
         port: &mut impl Port<'p>,
     ) -> Result<(), SbroadError> {
         mock_dispatch(self, sub_plan, top_id, buckets, port)?;
@@ -1442,6 +1455,7 @@ impl Vshard for &RouterRuntimeMock {
         sub_plan: Rc<ExecutionPlan>,
         top_id: NodeId,
         buckets: &Buckets,
+        _custom: bool,
         port: &mut impl Port<'p>,
     ) -> Result<(), SbroadError> {
         mock_dispatch(self, sub_plan, top_id, buckets, port)?;
@@ -1631,17 +1645,6 @@ impl Router for RouterRuntimeMock {
             .get(&values_id)
             .unwrap_or_else(|| panic!("Virtual table for values with id {values_id} not found."))
             .clone())
-    }
-
-    fn dispatch<'p>(
-        &self,
-        plan: &mut ExecutionPlan,
-        top_id: NodeId,
-        buckets: &Buckets,
-        port: &mut impl Port<'p>,
-    ) -> Result<(), SbroadError> {
-        dispatch_impl(self, plan, top_id, buckets, port)?;
-        Ok(())
     }
 
     fn extract_sharding_key_from_map<'rec>(

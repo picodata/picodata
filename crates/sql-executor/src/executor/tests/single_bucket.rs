@@ -190,12 +190,16 @@ fn union_all_of_scalar_aggregates_on_one_parameter() {
     "#);
 }
 
-/// No buckets and no aggregate: nothing is dispatched.
+/// No buckets and no aggregate: nothing is dispatched, the port gets only
+/// the column metadata.
 #[test]
 fn colocated_subquery_with_empty_input() {
-    let info = dispatch(
-        "SELECT * FROM t5 WHERE a = $1 AND a = $2 AND b IN (SELECT b FROM t3_2 WHERE a = $1)",
-        vec![Value::from(1), Value::from(2)],
-    );
-    assert_yaml_snapshot!(info, @"- Filtered: []");
+    let coordinator = RouterRuntimeMock::new();
+    let sql = "SELECT * FROM t5 WHERE a = $1 AND a = $2 AND b IN (SELECT b FROM t3_2 WHERE a = $1)";
+    let params = vec![Value::from(1), Value::from(2)];
+    let mut query = ExecutingQuery::from_text_and_params(&coordinator, sql, params).unwrap();
+    let mut port = PortMocked::new();
+    query.dispatch(&mut port).unwrap();
+    let names: Vec<_> = port.decode_metadata().into_iter().map(|c| c.name).collect();
+    assert_eq!(names, ["a", "b"]);
 }

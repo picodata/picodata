@@ -357,18 +357,6 @@ pub trait Router: QueryCache {
         args: &'rec [Value],
     ) -> Result<Vec<&'rec Value>, SbroadError>;
 
-    /// Dispatch a sql query to the shards in cluster and get the results.
-    ///
-    /// # Errors
-    /// - internal executor errors
-    fn dispatch<'p>(
-        &self,
-        plan: &mut ExecutionPlan,
-        top_id: NodeId,
-        buckets: &Buckets,
-        port: &mut impl Port<'p>,
-    ) -> Result<(), SbroadError>;
-
     fn new_port<'p>(&self) -> impl Port<'p>;
 
     /// Materialize result motion node to virtual table
@@ -501,7 +489,10 @@ pub fn block_vdbe_key(stmts: &[BlockStatement<BlockQuery>]) -> u64 {
 pub type KeyBuf = SmallVec<[u8; 32]>;
 
 pub trait Vshard {
-    /// Execute a query on a given buckets.
+    /// Execute a query on a given buckets. `custom` asks for a plan for
+    /// each replicaset: the subtree has segmented virtual tables or
+    /// customization opcodes. `buckets` is never an empty exact set:
+    /// `dispatch_routed` handles it before this call.
     ///
     /// # Errors
     /// - Execution errors
@@ -510,6 +501,7 @@ pub trait Vshard {
         sub_plan: Rc<ExecutionPlan>,
         top_id: NodeId,
         buckets: &Buckets,
+        custom: bool,
         port: &mut impl Port<'p>,
     ) -> Result<(), SbroadError>;
 
