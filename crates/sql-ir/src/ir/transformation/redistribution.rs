@@ -1039,10 +1039,13 @@ impl Plan {
 
     /// Sharded subqueries of `rel_id` that read only the bucket of its input,
     /// so they need no motion. Conditions:
-    /// - the consumer is a `Selection`, `Projection`, `GroupBy` or `OrderBy`;
+    /// - the consumer is a `Selection`, `Projection`, `GroupBy`, `OrderBy` or
+    ///   INNER `Join`;
     /// - it is not in `gathered_by_windows`, which run on the router;
     /// - its input is proven to read one bucket (`Filtered`) and is not
-    ///   global: a global filter that rejects every row is `Filtered` too;
+    ///   global: a global filter that rejects every row is `Filtered` too. A
+    ///   join's inputs are both its children, after the Motion of the inner
+    ///   one, and one sharded child is enough;
     /// - the subquery reads that bucket or none;
     /// - neither the consumer nor its input stage computes a scalar
     ///   aggregate: it emits a row even with no buckets, on an arbitrary node.
@@ -1075,13 +1078,29 @@ impl Plan {
             Relational::Projection(_) | Relational::GroupBy(_) | Relational::OrderBy(_) => {
                 self.single_node_buckets(self.get_first_rel_child(rel_id)?, cache, state)?
             }
+            // After the Motion of the inner child: the bounds of where the
+            // joined rows really are.
+            Relational::Join(Join {
+                kind: JoinKind::Inner,
+                ..
+            }) => self.compute_single_node_buckets(rel_id, cache, state)?,
             _ => return Ok(colocated),
         };
-        let input = self.get_first_rel_child(rel_id)?;
-        if !anchor.is_single_node_filtered()
-            || matches!(self.rel_distr_ref(input)?, Distribution::Global)
-            || self.has_shard_scalar_aggregate(input, cache)?
-        {
+        let inputs = match self.get_relation_node(rel_id)? {
+            Relational::Join(Join { left, right, .. }) => [Some(*left), Some(*right)],
+            _ => [Some(self.get_first_rel_child(rel_id)?), None],
+        };
+        if !anchor.is_single_node_filtered() {
+            return Ok(colocated);
+        }
+        let mut all_global = true;
+        for input in inputs.into_iter().flatten() {
+            all_global &= matches!(self.rel_distr_ref(input)?, Distribution::Global);
+            if self.has_shard_scalar_aggregate(input, cache)? {
+                return Ok(colocated);
+            }
+        }
+        if all_global {
             return Ok(colocated);
         }
         for sq in self.sharded_subqueries(rel_id)? {
@@ -1829,6 +1848,8 @@ impl Plan {
         rel_id: NodeId,
         cond_id: NodeId,
         join_kind: &JoinKind,
+        gathered_by_windows: &AHashSet<NodeId>,
+        cache: &mut MotionsCache,
         state: &mut PlanningState,
     ) -> Result<(), SbroadError> {
         // If one of the children has Distribution::Single, then we can't compute Distribution of
@@ -1886,6 +1907,8 @@ impl Plan {
         if has_global_child {
             self.correct_sq_strategy_for_global_tbl(rel_id, cond_id, &mut strategy)?;
         }
+        let colocated = self.colocated_subqueries(rel_id, gathered_by_windows, cache, state)?;
+        strategy.keep_in_place(&colocated);
 
         let covered = strategy.get_rel_ids();
         self.insert_motion_nodes(strategy, state)?;
@@ -3175,7 +3198,14 @@ impl Plan {
                 RelOwned::Join(Join {
                     condition, kind, ..
                 }) => {
-                    self.resolve_join_conflicts(id, condition, &kind, state)?;
+                    self.resolve_join_conflicts(
+                        id,
+                        condition,
+                        &kind,
+                        &gathered_by_windows,
+                        &mut cache,
+                        state,
+                    )?;
                     self.try_dist_from_subqueries(id)?;
                 }
                 RelOwned::Delete { .. } => {

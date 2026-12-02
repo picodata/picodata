@@ -2089,6 +2089,57 @@ fn composite_key_parts_split_by_a_join_route_together() {
     );
 }
 
+/// An `OR` arm with a global subquery still pins a part of a composite key:
+/// the clause enters the `ON` with the pin of the other part.
+#[test]
+fn composite_key_part_next_to_a_global_subquery_routes() {
+    let coordinator = RouterRuntimeMock::new();
+    let bucket = |a: i64, b: i64| {
+        coordinator
+            .determine_bucket_id(&[&Value::from(a), &Value::from(b)])
+            .unwrap()
+    };
+    assert_eq!(
+        Buckets::new_filtered([bucket(1, 3), bucket(1, 4)].into_iter().collect()),
+        discover(
+            "SELECT x.a FROM t x JOIN global_t g ON x.c = g.a \
+             WHERE x.a = 1 AND ((x.b = 3 AND g.b IN (SELECT a FROM global_t)) \
+             OR (x.b = 4 AND g.b = 5))",
+            vec![],
+        )
+    );
+}
+
+/// A subquery of a clause about a join pinned to one bucket runs there
+/// without a Motion, in a DO block too: push-down moves the clause into the
+/// `ON`, which keeps a colocated subquery in place like a `WHERE` does.
+#[test]
+fn subquery_over_pinned_join_stays_in_place() {
+    use crate::ir::node::block::BlockOwned;
+
+    let coordinator = RouterRuntimeMock::new();
+    let bucket = coordinator.determine_bucket_id(&[&Value::from(1)]).unwrap();
+    let select = "SELECT x.a FROM t5 x JOIN t5 y ON x.a = y.a \
+                  WHERE x.a = $1 AND y.b IN (SELECT b FROM t5 WHERE a = $1)";
+    let query =
+        ExecutingQuery::from_text_and_params(&coordinator, select, vec![Value::from(1)]).unwrap();
+    let plan = query.get_exec_plan().get_ir_plan();
+    assert!(plan.slices().slices().is_empty(), "the plan has motions");
+
+    let block = format!("DO $$ BEGIN RETURN QUERY {select}; END $$");
+    let mut query =
+        ExecutingQuery::from_text_and_params(&coordinator, &block, vec![Value::from(1)]).unwrap();
+    let plan = query.get_exec_plan().get_ir_plan();
+    let BlockOwned::Anonymous(block) = plan.get_owned_block_node(plan.get_top().unwrap()).unwrap()
+    else {
+        panic!("expected an anonymous block");
+    };
+    assert_eq!(
+        Buckets::new_single(bucket),
+        query.calculate_block_buckets(&block).unwrap()
+    );
+}
+
 mod pinned_select_without_scan {
     use super::{discover, single_rel};
     use crate::executor::engine::mock::RouterRuntimeMock;

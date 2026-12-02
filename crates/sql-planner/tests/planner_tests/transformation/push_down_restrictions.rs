@@ -1006,6 +1006,54 @@ fn a_shared_body_moved_into_the_on_gets_its_motion_there() {
 }
 
 #[test]
+fn a_subquery_moved_into_the_on_of_a_pinned_join_stays_in_place() {
+    // The OR reads both operands and enters the ON. The join is pinned by
+    // `x.a = 1` after the Motion of its inner child, Segment or Full, and the
+    // subquery reads that bucket: it runs there without a Motion, as it would
+    // in the WHERE.
+    let optimized = |query| {
+        let mut plan = sql_to_ir_without_bind(query, &[]);
+        plan.optimize().unwrap();
+        logical(&plan)
+    };
+    assert_snapshot!(optimized(
+        "SELECT x.a FROM t5 x JOIN t5 y ON x.a = y.b \
+         WHERE x.a = 1 AND (y.a IN (SELECT b FROM t5 WHERE a = 1) OR x.b = 2)"
+    ), @r"
+    projection (x.a::int -> a)
+      selection (true::bool)
+        join on ((ROW(y.b::int, x.a::int) = ROW(1::int, 1::int) and y.a::int in ROW($0)) or ROW(y.b::int, x.b::int, x.a::int) = ROW(1::int, 2::int, 1::int))
+          scan t5 -> x
+          motion [policy: segment([ref(b)]), program: ReshardIfNeeded]
+            projection (y.bucket_id::int -> bucket_id, y.a::int -> a, y.b::int -> b)
+              selection (y.b::int = 1::int)
+                scan t5 -> y
+    subquery $0:
+      scan
+        projection (t5.b::int -> b)
+          selection (t5.a::int = 1::int)
+            scan t5
+    ");
+    assert_snapshot!(optimized(
+        "SELECT x.a FROM t5 x JOIN t5 y ON x.b = y.b \
+         WHERE x.a = 1 AND (y.a IN (SELECT b FROM t5 WHERE a = 1) OR x.b = 2)"
+    ), @r"
+    projection (x.a::int -> a)
+      selection (true::bool)
+        join on ((x.b::int = y.b::int and x.a::int = 1::int and y.a::int in ROW($0)) or (x.b::int = y.b::int and ROW(x.b::int, x.a::int) = ROW(2::int, 1::int)))
+          scan t5 -> x
+          motion [policy: full, program: ReshardIfNeeded]
+            projection (y.bucket_id::int -> bucket_id, y.a::int -> a, y.b::int -> b)
+              scan t5 -> y
+    subquery $0:
+      scan
+        projection (t5.b::int -> b)
+          selection (t5.a::int = 1::int)
+            scan t5
+    ");
+}
+
+#[test]
 fn an_unmovable_conjunct_stays_with_its_component() {
     // `$0 <> lower(t.a)` and `$0 <> 'z'` share the body; the OR is independent.
     let mut plan = sql_to_ir_without_bind(

@@ -159,6 +159,40 @@ fn colocated_subquery_in_where() {
 }
 
 #[test]
+fn colocated_subquery_in_inner_on() {
+    // The join is pinned to the bucket of `a = 1` and the subquery reads it:
+    // the subquery runs there without a Motion, as in a WHERE.
+    insta::assert_snapshot!(explain(
+        "SELECT x.a FROM t5 x JOIN t5 y ON x.a = y.a AND x.a = 1 \
+         AND y.b IN (SELECT b FROM t3_2 WHERE a = 1)"
+    ), @r"
+    projection (x.a::int -> a)
+      join on ((x.a::int = y.a::int and x.a::int = 1::int and y.b::int in ROW($0)))
+        scan t5 -> x
+        scan t5 -> y
+    subquery $0:
+      scan
+        projection (t3_2.b::int -> b)
+          selection (t3_2.a::int = 1::int)
+            scan t3_2
+    ");
+    insta::assert_snapshot!(explain(
+        "SELECT x.a FROM t5 x JOIN t5 y ON x.a = y.a AND x.a = $1 \
+         AND y.b IN (SELECT b FROM t3_2 WHERE a = $1)"
+    ), @r"
+    projection (x.a::int -> a)
+      join on ((x.a::int = y.a::int and x.a::int = $1::int and y.b::int in ROW($0)))
+        scan t5 -> x
+        scan t5 -> y
+    subquery $0:
+      scan
+        projection (t3_2.b::int -> b)
+          selection (t3_2.a::int = $1::int)
+            scan t3_2
+    ");
+}
+
+#[test]
 fn colocated_exists_with_order_by() {
     insta::assert_snapshot!(explain(
         "SELECT * FROM t5 WHERE a = $1 AND EXISTS (SELECT 1 FROM t3_2 WHERE a = $1) ORDER BY b"
