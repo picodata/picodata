@@ -16,6 +16,10 @@ use sql::ir::Plan;
 /// stopping right before motions are added.
 ///
 /// Parameters are left unbound so a clause over one still prints as `$n`.
+///
+/// A source stays where its replacement is checked later, as a `WHERE` over
+/// the `ON` its pins go to while the `WHERE` keeps another conjunct reading a
+/// table: push-down, not run here, moves it into the `ON`.
 fn run_enrich(query: &str, params: &[DerivedType]) -> Plan {
     run_enrich_with_state(query, params).0
 }
@@ -66,7 +70,7 @@ fn const_pins_every_member_at_the_base_scan() {
     let plan = run_enrich(r#"SELECT "a" FROM "t" WHERE "a" = "b" AND "b" = 1"#, &[]);
     assert_snapshot!(logical(&plan), @r"
     projection (t.a::int -> a)
-      selection ((t.a::int = 1::int and t.b::int = 1::int))
+      selection ((t.b::int = 1::int and t.a::int = 1::int))
         scan t
     ");
 }
@@ -137,7 +141,7 @@ fn const_wins_over_param_and_leaves_a_one_time_filter() {
     );
     assert_snapshot!(logical(&plan), @r"
     projection (t.a::int -> a)
-      selection (($1::int = 5::int and t.a::int = 5::int))
+      selection ((t.a::int = 5::int and $1::int = 5::int))
         scan t
     ");
 }
@@ -153,7 +157,7 @@ fn extra_params_get_a_one_time_filter_against_the_pin_param() {
     );
     assert_snapshot!(logical(&plan), @r"
     projection (t.a::int -> a)
-      selection (($2::int = $1::int and t.a::int = $1::int))
+      selection ((t.a::int = $1::int and $2::int = $1::int))
         scan t
     ");
 }
@@ -175,7 +179,7 @@ fn a_one_time_filter_carries_on_a_selection_above_a_passthrough_projection() {
       selection ($1::int = 1::int)
         scan unnamed_subquery
           projection (t.a::int -> a)
-            selection ((t.a::int = 1::int and t.b::int = 1::int))
+            selection ((t.a::int = 1::int and t.b::int = 1::int and t.b::int = $1::int))
               scan t
     ");
 }
@@ -224,7 +228,7 @@ fn a_pinned_class_derives_no_pairs() {
     let plan = run_enrich(r#"SELECT "a" FROM "t" WHERE "a" = "b" AND "b" = 1"#, &[]);
     assert_snapshot!(logical(&plan), @r"
     projection (t.a::int -> a)
-      selection ((t.a::int = 1::int and t.b::int = 1::int))
+      selection ((t.b::int = 1::int and t.a::int = 1::int))
         scan t
     ");
 }
@@ -232,8 +236,8 @@ fn a_pinned_class_derives_no_pairs() {
 #[test]
 fn a_join_condition_restates_its_own_pair() {
     // t.a = t2.e is one unpinned class whose columns meet in the join's ON --
-    // exactly where the query already states the pair. The derived pair replaces
-    // the source conjunct, so the ON states it once.
+    // exactly where the query already states the pair. The derived pair repeats
+    // the source conjunct, which stays, so the ON states it once.
     let plan = run_enrich(
         r#"SELECT "t"."a" FROM "t" JOIN "t2" ON "t"."a" = "t2"."e""#,
         &[],
@@ -307,8 +311,8 @@ fn a_transitive_pair_connects_a_third_table() {
 #[test]
 fn a_join_prefers_the_edge_its_on_already_states() {
     // Any edge between the lower join and `x` connects the class; the upper ON
-    // already states `t2.e = x.b`, so that one is picked (replacing the source)
-    // instead of adding `t.a = x.b`.
+    // already states `t2.e = x.b`, so that one is picked (the source itself
+    // stays) instead of adding `t.a = x.b`.
     let plan = run_enrich(
         r#"SELECT * FROM "t" JOIN "t2" ON "t"."a" = "t2"."e"
            JOIN "t" AS "x" ON "t2"."e" = "x"."b""#,
@@ -327,7 +331,7 @@ fn a_join_prefers_the_edge_its_on_already_states() {
 #[test]
 fn a_cross_table_pair_stays_above_an_outer_join() {
     // t2.f is on the nullable side, so the class meets only on the LEFT JOIN's
-    // output: the pair stays in the WHERE above it (replacing the source
+    // output: the pair stays in the WHERE above it (the source itself stays
     // there), never entering the join.
     let plan = run_enrich(
         r#"SELECT * FROM "t" LEFT JOIN "t2" ON "t"."a" = "t2"."e"
@@ -355,7 +359,7 @@ fn an_inner_join_above_an_outer_join_takes_the_pair() {
     );
     assert_snapshot!(logical(&plan), @r"
     projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d, t2.e::int -> e, t2.f::int -> f, t2.g::int -> g, t2.h::int -> h, x.a::int -> a, x.b::int -> b, x.c::int -> c, x.d::int -> d)
-      join on ((t2.f::int = t2.g::int and t2.f::int = x.b::int))
+      join on ((t2.f::int = x.b::int and t2.f::int = t2.g::int))
         left join on (t.a::int = t2.e::int)
           scan t
           scan t2
@@ -428,7 +432,7 @@ fn nullable_groups_star_inside_and_link_once_across() {
     );
     assert_snapshot!(logical(&plan), @r"
     projection (l.a::int -> a)
-      selection ((r.b::int = r.c::int and o.b::int = o.c::int and l.b::int = r.b::int and l.b::int = o.b::int))
+      selection ((l.b::int = r.b::int and r.b::int = r.c::int and o.b::int = o.c::int and l.b::int = o.b::int))
         left join on (l.a::int = o.a::int)
           left join on (l.a::int = r.a::int)
             scan t -> l
@@ -522,7 +526,7 @@ fn a_shared_cte_joined_with_itself_links_its_call_sites_once() {
     assert_snapshot!(logical(&plan), @r"
     projection (l.a::int -> a)
       selection (true::bool)
-        join on ((l.a::int = l.b::int and r.a::int = r.b::int and l.a::int = r.a::int))
+        join on ((l.a::int = r.a::int and l.a::int = l.b::int and r.a::int = r.b::int))
           scan cte l($0)
           scan cte r($0)
     subquery $0:
@@ -542,7 +546,7 @@ fn a_shared_cte_on_the_nullable_side_links_through_the_where() {
     );
     assert_snapshot!(logical(&plan), @r"
     projection (l.a::int -> a)
-      selection ((r.a::int = r.b::int and l.b::int = r.a::int))
+      selection ((l.b::int = r.a::int and r.a::int = r.b::int))
         left join on (l.a::int = r.a::int)
           scan cte l($0)
           scan cte r($0)
@@ -690,7 +694,7 @@ fn a_dead_or_arm_does_not_kill_a_live_region() {
     );
     assert_snapshot!(logical(&plan), @r"
     projection (t.a::int -> a)
-      selection ((((t.a::int = 1::int and t.a::int = 2::int) or t.b::int = 3::int) and t.b::int = 3::int))
+      selection ((t.b::int = 3::int and ((t.a::int = 1::int and t.a::int = 2::int) or t.b::int = 3::int)))
         scan t
     ");
 }
@@ -1006,12 +1010,12 @@ fn a_one_time_filter_per_param_pin_and_anchor() {
     );
     assert_snapshot!(logical(&plan), @r"
     projection (t.a::int -> a)
-      selection ((t.b::int in ROW($0) and $1::int = 5::int and t.a::int = 5::int))
+      selection ((t.a::int = 5::int and $1::int = 5::int and t.b::int in ROW($0)))
         scan t
     subquery $0:
       scan
         projection (t2.e::int -> e)
-          selection (($1::int = 5::int and t2.e::int = 5::int))
+          selection ((t2.e::int = 5::int and $1::int = 5::int))
             scan t2
     ");
 }
@@ -1027,12 +1031,12 @@ fn conflicting_one_time_filters_for_one_param_stay_in_their_own_domains() {
     );
     assert_snapshot!(logical(&plan), @r"
     projection (t.a::int -> a)
-      selection ((t.b::int in ROW($0) and $1::int = 5::int and t.a::int = 5::int))
+      selection ((t.a::int = 5::int and $1::int = 5::int and t.b::int in ROW($0)))
         scan t
     subquery $0:
       scan
         projection (t2.e::int -> e)
-          selection (($1::int = 7::int and t2.e::int = 7::int))
+          selection ((t2.e::int = 7::int and $1::int = 7::int))
             scan t2
     ");
 }
@@ -1061,7 +1065,7 @@ fn a_one_time_filter_stays_inside_a_not_in_subquery() {
     subquery $0:
       scan
         projection (t2.e::int -> e)
-          selection (($1::int = 7::int and t2.e::int = 7::int))
+          selection ((t2.e::int = 7::int and $1::int = 7::int))
             scan t2
     ");
 }
@@ -1077,7 +1081,7 @@ fn a_one_time_filter_stays_inside_a_union_arm() {
     assert_snapshot!(logical(&plan), @r"
     union all
       projection (t.a::int -> a)
-        selection (($1::int = 7::int and t.a::int = 7::int))
+        selection ((t.a::int = 7::int and $1::int = 7::int))
           scan t
       projection (t2.e::int -> e)
         scan t2
@@ -1096,7 +1100,7 @@ fn a_one_time_filter_stays_inside_an_except_arm() {
       projection (t.a::int -> a)
         scan t
       projection (t2.e::int -> e)
-        selection (($1::int = 7::int and t2.e::int = 7::int))
+        selection ((t2.e::int = 7::int and $1::int = 7::int))
           scan t2
     ");
 }
@@ -1115,7 +1119,7 @@ fn a_one_time_filter_stays_on_the_nullable_side_of_an_outer_join() {
         scan t
         scan s
           projection (t2.e::int -> e)
-            selection (($1::int = 7::int and t2.e::int = 7::int))
+            selection ((t2.e::int = 7::int and $1::int = 7::int))
               scan t2
     ");
 }
@@ -1136,7 +1140,7 @@ fn a_one_time_filter_stays_inside_a_subquery_under_or() {
     subquery $0:
       scan
         projection (t2.e::int -> e)
-          selection (($1::int = 7::int and t2.e::int = 7::int))
+          selection ((t2.e::int = 7::int and $1::int = 7::int))
             scan t2
     ");
 }
@@ -1188,7 +1192,7 @@ fn a_one_time_filter_settles_in_the_innermost_of_nested_domains() {
     subquery $0:
       scan
         projection (t3.b::int -> b)
-          selection (($1::int = 7::int and t3.b::int = 7::int))
+          selection ((t3.b::int = 7::int and $1::int = 7::int))
             scan t3
     subquery $1:
       scan
@@ -1208,7 +1212,7 @@ fn a_one_time_filter_stays_below_an_aggregate() {
     );
     assert_snapshot!(logical(&plan), @r"
     projection (count(t.a::int::int)::int -> col_1)
-      selection (($1::int = 7::int and t.a::int = 7::int))
+      selection ((t.a::int = 7::int and $1::int = 7::int))
         scan t
     ");
 }
@@ -1233,7 +1237,7 @@ fn a_param_check_stays_below_an_aggregate_inside_a_not_in() {
     subquery $0:
       scan
         projection (count(t2.e::int::int)::int -> col_1)
-          selection (($1::int = 7::int and t2.e::int = 7::int))
+          selection ((t2.e::int = 7::int and $1::int = 7::int))
             scan t2
     ");
 }
@@ -1250,7 +1254,7 @@ fn a_one_time_filter_stays_below_an_explicit_group_by() {
     assert_snapshot!(logical(&plan), @r"
     projection (t.a::int -> a, count(t.b::int::int)::int -> col_1)
       group by (t.a::int)
-        selection (($1::int = 5::int and t.a::int = 5::int))
+        selection ((t.a::int = 5::int and $1::int = 5::int))
           scan t
     ");
 }
@@ -1269,7 +1273,7 @@ fn a_one_time_filter_stays_below_an_order_by() {
       order by (a::int)
         scan
           projection (t.a::int -> a)
-            selection (($1::int = 7::int and t.a::int = 7::int))
+            selection ((t.a::int = 7::int and $1::int = 7::int))
               scan t
     ");
 }
@@ -1384,7 +1388,7 @@ fn pin_into_a_filtered_subquery_operand_uses_the_existing_filter() {
         join on (t2.e::int = 1::int)
           scan sub
             projection (t.a::int -> a)
-              selection ((t.a::int > 0::int and t.a::int = 1::int))
+              selection ((t.a::int = 1::int and t.a::int > 0::int))
                 scan t
           scan t2
     ");
@@ -1558,7 +1562,7 @@ fn name_clash_folds_into_the_inner_on_with_the_other_pin() {
     );
     assert_snapshot!(logical(&plan), @r"
     projection (l.a::int -> a, l.b::int -> b, l.c::int -> c, l.d::int -> d, r.a::int -> a, r.b::int -> b, r.c::int -> c, r.d::int -> d, t3.a::text -> a, t3.b::int -> b)
-      join on ((r.b::int = 1::int and t3.b::int = 1::int))
+      join on ((t3.b::int = 1::int and r.b::int = 1::int))
         left join on (l.a::int = r.b::int)
           scan t -> l
           scan t -> r
@@ -1585,7 +1589,7 @@ fn a_derived_clause_lifts_through_nested_left_joins_into_the_inner_on() {
     );
     assert_snapshot!(logical(&plan), @r"
     projection (l.a::int -> a, r.b::int -> b)
-      join on ((r.b::int = 1::int and t3.b::int = 1::int))
+      join on ((t3.b::int = 1::int and r.b::int = 1::int))
         left join on (l.a::int = v.a::int)
           left join on (l.a::int = r.a::int)
             scan t -> l
@@ -1602,7 +1606,7 @@ fn a_derived_clause_lifts_through_nested_left_joins_into_the_inner_on() {
          LEFT JOIN t v ON l.a = v.a \
          JOIN t3 ON r.b = t3.b AND t3.b = 1",
     );
-    assert_snapshot!(sql, @r#"SELECT "l"."a", "r"."b" FROM "t" as "l" LEFT JOIN "t" as "r" ON "l"."a" = "r"."a" LEFT JOIN "t" as "v" ON "l"."a" = "v"."a" INNER JOIN "t3" ON ("r"."b", "t3"."b") = ($1::int, $2::int)"#);
+    assert_snapshot!(sql, @r#"SELECT "l"."a", "r"."b" FROM "t" as "l" LEFT JOIN "t" as "r" ON "l"."a" = "r"."a" LEFT JOIN "t" as "v" ON "l"."a" = "v"."a" INNER JOIN "t3" ON ("t3"."b", "r"."b") = ($1::int, $2::int)"#);
 }
 
 /// Output column names of the plan's top relational node, in order.
@@ -1755,8 +1759,8 @@ fn unique_subquery_output_pin_folds_into_the_on() {
         rendered.push_str(&format!("{}\n", join_sql(&ex_plan, top, snapshot)));
     }
     assert_snapshot!(rendered, @r#"
-    SELECT * FROM (SELECT DISTINCT "t"."a" as "x", "t"."b" as "y", "t"."col_0" as "c" FROM "t") as "s" INNER JOIN "t3" ON ("s"."c", "t3"."col_0") = ($1::int, $2::int)
-    SELECT * FROM (SELECT DISTINCT "t"."a" as "x", "t"."b" as "y", "t"."col_0" as "c" FROM "t") as "s" INNER JOIN "t3" ON "s"."c" = $1::int and "t3"."col_0" = $2::int
+    SELECT * FROM (SELECT DISTINCT "t"."a" as "x", "t"."b" as "y", "t"."col_0" as "c" FROM "t") as "s" INNER JOIN "t3" ON ("t3"."col_0", "s"."c") = ($1::int, $2::int)
+    SELECT * FROM (SELECT DISTINCT "t"."a" as "x", "t"."b" as "y", "t"."col_0" as "c" FROM "t") as "s" INNER JOIN "t3" ON "t3"."col_0" = $1::int and "s"."c" = $2::int
     "#);
 }
 
@@ -1794,25 +1798,25 @@ fn duplicate_names_fold_into_the_on_without_renames() {
 
     assert_snapshot!(rendered, @r#"
     SELECT * FROM t l LEFT JOIN t r ON l.a = r.b JOIN t3 ON r.b = t3.b AND t3.b = 1
-    SELECT * FROM "t" as "l" LEFT JOIN "t" as "r" ON "l"."a" = "r"."b" INNER JOIN "t3" ON ("r"."b", "t3"."b") = ($1::int, $2::int)
+    SELECT * FROM "t" as "l" LEFT JOIN "t" as "r" ON "l"."a" = "r"."b" INNER JOIN "t3" ON ("t3"."b", "r"."b") = ($1::int, $2::int)
 
     SELECT * FROM (SELECT DISTINCT a AS x, b AS x, col_0 AS c FROM t) s JOIN t3 ON s.c = t3.b AND t3.b = 1
-    SELECT * FROM (SELECT DISTINCT "t"."a" as "x", "t"."b" as "x", "t"."col_0" as "c" FROM "t") as "s" INNER JOIN "t3" ON ("s"."c", "t3"."b") = ($1::int, $2::int)
+    SELECT * FROM (SELECT DISTINCT "t"."a" as "x", "t"."b" as "x", "t"."col_0" as "c" FROM "t") as "s" INNER JOIN "t3" ON ("t3"."b", "s"."c") = ($1::int, $2::int)
 
     SELECT * FROM (SELECT DISTINCT a AS x, b AS x, col_0 AS c FROM t) s LEFT JOIN t r ON s.c = r.b JOIN t3 ON r.b = t3.b AND t3.b = 1
-    SELECT * FROM (SELECT DISTINCT "t"."a" as "x", "t"."b" as "x", "t"."col_0" as "c" FROM "t") as "s" LEFT JOIN "t" as "r" ON "s"."c" = "r"."b" INNER JOIN "t3" ON ("r"."b", "t3"."b") = ($1::int, $2::int)
+    SELECT * FROM (SELECT DISTINCT "t"."a" as "x", "t"."b" as "x", "t"."col_0" as "c" FROM "t") as "s" LEFT JOIN "t" as "r" ON "s"."c" = "r"."b" INNER JOIN "t3" ON ("t3"."b", "r"."b") = ($1::int, $2::int)
 
     SELECT * FROM t l LEFT JOIN (SELECT DISTINCT a AS x, b AS x, col_0 AS c FROM t) s ON l.col_0 = s.c JOIN t3 ON s.c = t3.b AND t3.b = 1
-    SELECT * FROM "t" as "l" LEFT JOIN (SELECT DISTINCT "t"."a" as "x", "t"."b" as "x", "t"."col_0" as "c" FROM "t") as "s" ON "l"."col_0" = "s"."c" INNER JOIN "t3" ON ("s"."c", "t3"."b") = ($1::int, $2::int)
+    SELECT * FROM "t" as "l" LEFT JOIN (SELECT DISTINCT "t"."a" as "x", "t"."b" as "x", "t"."col_0" as "c" FROM "t") as "s" ON "l"."col_0" = "s"."c" INNER JOIN "t3" ON ("t3"."b", "s"."c") = ($1::int, $2::int)
 
     SELECT * FROM (SELECT a AS x, b AS x, col_0 AS c FROM t LIMIT 10) s JOIN t3 ON s.c = t3.b AND t3.b = 1
-    SELECT * FROM (SELECT "t"."a" as "x", "t"."b" as "x", "t"."col_0" as "c" FROM "t" LIMIT 10) as "s" INNER JOIN "t3" ON ("s"."c", "t3"."b") = ($1::int, $2::int)
+    SELECT * FROM (SELECT "t"."a" as "x", "t"."b" as "x", "t"."col_0" as "c" FROM "t" LIMIT 10) as "s" INNER JOIN "t3" ON ("t3"."b", "s"."c") = ($1::int, $2::int)
 
     SELECT * FROM (SELECT a AS x, b AS x, col_0 AS c FROM t LIMIT 10) s LEFT JOIN t r ON s.c = r.b JOIN t3 ON r.b = t3.b AND t3.b = 1
-    SELECT * FROM (SELECT "t"."a" as "x", "t"."b" as "x", "t"."col_0" as "c" FROM "t" LIMIT 10) as "s" LEFT JOIN "t" as "r" ON "s"."c" = "r"."b" INNER JOIN "t3" ON ("r"."b", "t3"."b") = ($1::int, $2::int)
+    SELECT * FROM (SELECT "t"."a" as "x", "t"."b" as "x", "t"."col_0" as "c" FROM "t" LIMIT 10) as "s" LEFT JOIN "t" as "r" ON "s"."c" = "r"."b" INNER JOIN "t3" ON ("t3"."b", "r"."b") = ($1::int, $2::int)
 
     SELECT * FROM t l LEFT JOIN (SELECT a AS x, b AS x, col_0 AS c FROM t LIMIT 10) s ON l.col_0 = s.c JOIN t3 ON s.c = t3.b AND t3.b = 1
-    SELECT * FROM "t" as "l" LEFT JOIN (SELECT "t"."a" as "x", "t"."b" as "x", "t"."col_0" as "c" FROM "t" LIMIT 10) as "s" ON "l"."col_0" = "s"."c" INNER JOIN "t3" ON ("s"."c", "t3"."b") = ($1::int, $2::int)
+    SELECT * FROM "t" as "l" LEFT JOIN (SELECT "t"."a" as "x", "t"."b" as "x", "t"."col_0" as "c" FROM "t" LIMIT 10) as "s" ON "l"."col_0" = "s"."c" INNER JOIN "t3" ON ("t3"."b", "s"."c") = ($1::int, $2::int)
     "#);
 }
 
@@ -1825,7 +1829,7 @@ fn duplicate_names_with_unique_filter_column_fold_into_the_on() {
         "SELECT * FROM (SELECT DISTINCT a AS x, b AS x, col_0 AS c FROM t) s \
          JOIN t3 ON s.c = t3.b AND t3.b = 1",
     );
-    assert_snapshot!(sql, @r#"SELECT * FROM (SELECT DISTINCT "t"."a" as "x", "t"."b" as "x", "t"."col_0" as "c" FROM "t") as "s" INNER JOIN "t3" ON ("s"."c", "t3"."b") = ($1::int, $2::int)"#);
+    assert_snapshot!(sql, @r#"SELECT * FROM (SELECT DISTINCT "t"."a" as "x", "t"."b" as "x", "t"."col_0" as "c" FROM "t") as "s" INNER JOIN "t3" ON ("t3"."b", "s"."c") = ($1::int, $2::int)"#);
 }
 
 #[test]
@@ -1845,7 +1849,7 @@ fn a_sharded_join_bucket_id_clash_folds_into_the_inner_on() {
         .unwrap();
     assert_snapshot!(logical(&plan), @r"
     projection (l.x::int -> x, r.y::int -> y)
-      join on ((r.y::int = 1::int and t3.a::int = 1::int))
+      join on ((t3.a::int = 1::int and r.y::int = 1::int))
         left join on (l.x::int = r.y::int)
           scan u -> l
           scan v -> r
@@ -1922,7 +1926,7 @@ fn setop_operand_duplicate_names_fold_into_the_on() {
     assert_snapshot!(rendered, @r"
     SELECT * FROM (SELECT a AS x, b AS x, col_0 AS c FROM t UNION ALL SELECT a AS x, b AS x, col_0 AS c FROM t3) u JOIN t3 ON u.c = t3.b AND t3.b = 1
     projection (u.x::int -> x, u.x::int -> x, u.c::int -> c, t3.a::int -> a, t3.b::int -> b, t3.col_0::int -> col_0)
-      join on (ROW(u.c::int, t3.b::int) = ROW(1::int, 1::int))
+      join on (ROW(t3.b::int, u.c::int) = ROW(1::int, 1::int))
         scan u
           union all
             projection (t.a::int -> x, t.b::int -> x, t.col_0::int -> c)
@@ -1933,7 +1937,7 @@ fn setop_operand_duplicate_names_fold_into_the_on() {
 
     SELECT * FROM (SELECT a AS x, b AS x, col_0 AS c FROM t EXCEPT SELECT a AS x, b AS x, col_0 AS c FROM t3) u JOIN t3 ON u.c = t3.b AND t3.b = 1
     projection (u.x::int -> x, u.x::int -> x, u.c::int -> c, t3.a::int -> a, t3.b::int -> b, t3.col_0::int -> col_0)
-      join on (ROW(u.c::int, t3.b::int) = ROW(1::int, 1::int))
+      join on (ROW(t3.b::int, u.c::int) = ROW(1::int, 1::int))
         scan u
           except
             projection (t.a::int -> x, t.b::int -> x, t.col_0::int -> c)
@@ -1944,7 +1948,7 @@ fn setop_operand_duplicate_names_fold_into_the_on() {
 
     SELECT * FROM (SELECT a AS x, b AS x, col_0 AS c FROM t UNION SELECT a AS x, b AS x, col_0 AS c FROM t3) u JOIN t3 ON u.c = t3.b AND t3.b = 1
     projection (u.x::int -> x, u.x::int -> x, u.c::int -> c, t3.a::int -> a, t3.b::int -> b, t3.col_0::int -> col_0)
-      join on (ROW(u.c::int, t3.b::int) = ROW(1::int, 1::int))
+      join on (ROW(t3.b::int, u.c::int) = ROW(1::int, 1::int))
         scan u
           motion [policy: full, program: RemoveDuplicates]
             union
@@ -1986,7 +1990,7 @@ fn a_carrier_is_not_built_over_a_join_with_unique_names() {
     let sql = optimized_join_sql(
         "SELECT l.* FROM u l LEFT JOIN v r ON l.x = r.y JOIN t3 ON r.y = t3.b AND t3.b = 1",
     );
-    assert_snapshot!(sql, @r#"SELECT "l".* FROM "u" as "l" LEFT JOIN "v" as "r" ON "l"."x" = "r"."y" INNER JOIN "t3" ON ("r"."y", "t3"."b") = ($1::int, $2::int)"#);
+    assert_snapshot!(sql, @r#"SELECT "l".* FROM "u" as "l" LEFT JOIN "v" as "r" ON "l"."x" = "r"."y" INNER JOIN "t3" ON ("t3"."b", "r"."y") = ($1::int, $2::int)"#);
 }
 
 #[test]
@@ -2010,7 +2014,7 @@ fn a_param_gate_never_builds_a_carrier_over_a_join() {
     assert_snapshot!(logical(&plan), @r"
     projection (r.a::int -> a, count(*)::int -> col_1)
       group by (r.a::int)
-        join on (($1::int = 1::int and l.a::int = 1::int and r.b::int = 1::int))
+        join on ((r.b::int = 1::int and $1::int = 1::int and l.a::int = 1::int))
           scan t -> l
           scan t -> r
     ");
@@ -2058,7 +2062,7 @@ fn a_param_gate_stays_inside_its_domain() {
         scan s
           projection (r.a::int -> k, count(*)::int -> x, count(*)::int -> x)
             group by (r.a::int)
-              join on (($1::int = 1::int and l.a::int = 1::int and r.b::int = 1::int))
+              join on ((r.b::int = 1::int and $1::int = 1::int and l.a::int = 1::int))
                 scan t -> l
                 scan t -> r
     ");
@@ -2080,7 +2084,7 @@ fn a_param_gate_at_a_left_join_anchor_lands_in_the_source_join_on() {
     projection (l.a::int -> a, count(*)::int -> col_1)
       group by (l.a::int)
         left join on (r.a::int = o.a::int)
-          join on (($1::int = 1::int and l.a::int = 1::int and r.b::int = 1::int))
+          join on ((r.b::int = 1::int and $1::int = 1::int and l.a::int = 1::int))
             scan t -> l
             scan t -> r
           scan t -> o
@@ -2101,7 +2105,7 @@ fn a_parameter_only_class_at_a_left_join_anchor_lands_in_the_source_join_on() {
     projection (l.a::int -> a, count(*)::int -> col_1)
       group by (l.a::int)
         left join on (r.a::int = o.a::int)
-          join on (($2::int = $1::int and l.a::int = r.b::int))
+          join on ((l.a::int = r.b::int and $2::int = $1::int))
             scan t -> l
             scan t -> r
           scan t -> o
@@ -2134,7 +2138,7 @@ fn a_param_gate_at_a_left_join_anchor_never_enters_the_nullable_side() {
     projection (l.a::int -> a, count(*)::int -> col_1)
       group by (l.a::int)
         left join on (r.a::int = o.a::int)
-          join on (($1::int = 1::int and l.a::int = 1::int and r.b::int = 1::int))
+          join on ((r.b::int = 1::int and $1::int = 1::int and l.a::int = 1::int))
             scan t -> l
             scan t -> r
           scan o
@@ -2207,7 +2211,7 @@ fn a_param_gate_descends_a_chain_of_left_joins() {
       group by (l.a::int)
         left join on (r.c::int = p.c::int)
           left join on (r.a::int = o.a::int)
-            join on (($1::int = 1::int and l.a::int = 1::int and r.b::int = 1::int))
+            join on ((r.b::int = 1::int and $1::int = 1::int and l.a::int = 1::int))
               scan t -> l
               scan t -> r
             scan t -> o
@@ -2237,7 +2241,7 @@ fn a_param_gate_in_a_nullable_subquery_stays_in_its_domain() {
           projection (l.a::int -> a, count(*)::int -> c)
             group by (l.a::int)
               left join on (r.a::int = o.a::int)
-                join on (($1::int = 1::int and l.a::int = 1::int and r.b::int = 1::int))
+                join on ((r.b::int = 1::int and $1::int = 1::int and l.a::int = 1::int))
                   scan t -> l
                   scan t -> r
                 scan t -> o
@@ -2337,7 +2341,7 @@ fn a_column_predicate_folds_into_an_inner_join_on_under_group_by() {
     assert_snapshot!(logical(&plan), @r"
     projection (r.b::int -> b, count(*)::int -> col_1)
       group by (r.b::int)
-        join on ((r.b::int = 1::int and t3.b::int = 1::int))
+        join on ((t3.b::int = 1::int and r.b::int = 1::int))
           left join on (l.a::int = r.b::int)
             scan t -> l
             scan t -> r
@@ -2372,7 +2376,7 @@ fn a_delete_where_pins_the_base_scan() {
     assert_snapshot!(logical(&plan), @r"
     delete from t
       projection (t.b::int -> pk_col_0)
-        selection ((t.a::int = 1::int and t.b::int = 1::int))
+        selection ((t.b::int = 1::int and t.a::int = 1::int))
           scan t
     ");
 }
@@ -2385,7 +2389,7 @@ fn an_update_where_pins_the_base_scan() {
     assert_snapshot!(logical(&plan), @r"
     update t (c = col_0)
       projection (5::int -> col_0, t.b::int -> col_1)
-        selection ((t.a::int = 1::int and t.b::int = 1::int))
+        selection ((t.b::int = 1::int and t.a::int = 1::int))
           scan t
     ");
 }
@@ -2401,7 +2405,7 @@ fn self_comparisons_are_never_replaced() {
     );
     assert_snapshot!(logical(&plan), @r"
     projection (t.a::int -> a)
-      selection ((t.a::int = t.a::int and $1::int = $1::int and t.a::int = 1::int and t.b::int = 1::int))
+      selection ((t.b::int = 1::int and t.a::int = 1::int and t.a::int = t.a::int and $1::int = $1::int))
         scan t
     ");
 
@@ -2441,7 +2445,7 @@ fn an_equality_under_is_true_is_replaced_whole() {
     );
     assert_snapshot!(logical(&plan), @r"
     projection (t.a::int -> a)
-      selection (((t.a::int = t.b::int and t.b::int = 1::int) is true and t.a::int = 1::int and t.b::int = 1::int))
+      selection ((t.a::int = 1::int and t.b::int = 1::int and (t.a::int = t.b::int and t.b::int = 1::int) is true))
         scan t
     ");
 
@@ -2453,7 +2457,7 @@ fn an_equality_under_is_true_is_replaced_whole() {
     );
     assert_snapshot!(logical(&plan), @r"
     projection (t.a::int -> a)
-      selection ((t.a::int = t.a::int is true and t.a::int = t.c::int is false and t.a::int = 1::int))
+      selection ((t.a::int = 1::int and t.a::int = t.a::int is true and t.a::int = t.c::int is false))
         scan t
     ");
 }
@@ -2468,7 +2472,7 @@ fn a_parameter_only_class_keeps_its_constraint() {
     );
     assert_snapshot!(logical(&plan), @r"
     projection (t.a::int -> a)
-      selection ((t.b::int > 0::int and $2::int = $1::int and $3::int = $1::int))
+      selection (($2::int = $1::int and $3::int = $1::int and t.b::int > 0::int))
         scan t
     ");
 }
@@ -2487,7 +2491,7 @@ fn unsupported_equalities_stay_untouched() {
     );
     assert_snapshot!(logical(&plan), @r"
     projection (t.a::int -> a)
-      selection (((t.a::int = 1::int or t.c::int = 2::int) and t.a::int::text = '1'::text and t.d::int = 1.5::decimal and t.a::int = 1::int and t.b::int = 1::int))
+      selection ((t.b::int = 1::int and t.a::int = 1::int and (t.a::int = 1::int or t.c::int = 2::int) and t.a::int::text = '1'::text and t.d::int = 1.5::decimal))
         left join on (t.a::int = t2.e::int)
           scan t
           scan t2
@@ -2523,7 +2527,7 @@ fn a_contradictory_class_keeps_its_sources_beside_a_replaced_class() {
       selection (false::bool)
         scan s
           projection (t.a::int -> a, t.b::int -> b, t.c::int -> c)
-            selection ((t.a::int = 1::int and t.b::int = t.c::int))
+            selection ((t.b::int = t.c::int and t.a::int = 1::int))
               scan t
     ");
 }
@@ -2609,7 +2613,7 @@ fn enrich_of_a_subtree_keeps_restrictions_outside_it() {
     subquery $0:
       scan
         projection (t2.e::int -> e)
-          selection ((t2.e::int = 1::int and t2.f::int = 1::int))
+          selection ((t2.f::int = 1::int and t2.e::int = 1::int))
             scan t2
     ");
 }
@@ -2705,7 +2709,7 @@ fn param_check_moved_above_a_join_repeats_on_the_motion_input() {
               selection ($1::int = 1::int)
                 scan s
                   projection (t3.a::text -> a, t3.b::int -> b)
-                    selection (true::bool)
+                    selection ($1::int = 1::int)
                       scan t3
     ");
 }
@@ -2748,7 +2752,7 @@ fn param_check_of_a_class_with_columns_repeats_on_the_motion_input() {
               selection ($1::int = 1::int)
                 scan s
                   projection (t3.a::text -> a, t3.b::int -> b)
-                    selection (t3.b::int = 1::int)
+                    selection ((t3.b::int = 1::int and t3.b::int = $1::int and $1::int = 1::int))
                       scan t3
     ");
 }
@@ -2769,7 +2773,7 @@ fn param_to_param_check_repeats_on_the_motion_input() {
               selection ($2::int = $1::int)
                 scan s
                   projection (t3.a::text -> a, t3.b::int -> b)
-                    selection (true::bool)
+                    selection ($1::int = $2::int)
                       scan t3
     ");
 }
@@ -2996,15 +3000,23 @@ fn false_replaces_param_checks_on_every_motion_input() {
 
     // Before motions: the parameter check would land in the emptied top
     // filter, which collapses to a bare `false`; the domain records only
-    // its `false` for redistribution.
+    // its `false` for redistribution. `$1 = 1` stays in the subquery: the
+    // top filter is checked after it.
     let mut plan = sql_to_ir_without_bind(&empty, &[DerivedType::new(UnrestrictedType::Integer)]);
     let top_id = plan.get_top().unwrap();
     let state = plan.optimize_before(top_id, Stage::AddMotions).unwrap();
-    assert!(
-        !logical(&plan).contains("$1::int = 1::int"),
-        "{}",
-        logical(&plan)
-    );
+    assert_snapshot!(logical(&plan), @r"
+    projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d, s.a::text -> a, s.b::int -> b)
+      selection (false::bool)
+        join on (t.a::int = s.b::int)
+          scan t
+          scan s
+            projection (x.a::text -> a, x.b::int -> b)
+              selection ($1::int = 1::int)
+                join on (x.b::int = y.b::int)
+                  scan t3 -> x
+                  scan t3 -> y
+    ");
     let checks = state.facts.as_ref().unwrap().domain_checks_of(top_id);
     assert!(!checks.is_empty());
     assert!(
@@ -3014,8 +3026,9 @@ fn false_replaces_param_checks_on_every_motion_input() {
         "{checks:?}"
     );
 
-    // Both motions, the inner one run first, get a single `false` and no
-    // `$1 = 1`; the domain's top filter is a bare `false`.
+    // Both motions, the inner one run first, get a single `false`; the
+    // subquery keeps its own `$1 = 1`, and the domain's top filter is a bare
+    // `false`.
     let plan = optimized_with_int_params(&empty, 1);
     assert_snapshot!(logical(&plan), @r"
     projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d, s.a::text -> a, s.b::int -> b)
@@ -3027,7 +3040,7 @@ fn false_replaces_param_checks_on_every_motion_input() {
               selection (false::bool)
                 scan s
                   projection (x.a::text -> a, x.b::int -> b)
-                    selection (true::bool)
+                    selection ($1::int = 1::int)
                       join on (x.b::int = y.b::int)
                         scan t3 -> x
                         motion [policy: full, program: ReshardIfNeeded]
@@ -3048,7 +3061,7 @@ fn false_replaces_param_checks_on_every_motion_input() {
               selection ($1::int = 1::int)
                 scan s
                   projection (x.a::text -> a, x.b::int -> b)
-                    selection (true::bool)
+                    selection ($1::int = 1::int)
                       join on (x.b::int = y.b::int)
                         scan t3 -> x
                         motion [policy: full, program: ReshardIfNeeded]
@@ -3127,12 +3140,12 @@ fn a_parameter_pinned_inside_a_subquery_stays_inside_it() {
     );
     assert_snapshot!(logical(&plan), @r"
     projection (t5.a::int -> a, t5.b::int -> b)
-      selection ((not exists ROW($0) and t5.b::int = $1::int))
+      selection ((t5.b::int = $1::int and not exists ROW($0)))
         scan t5
     subquery $0:
       scan
         projection (1::int -> col_1)
-          selection (($1::int = 5::int and t3_2.a::int = 5::int))
+          selection ((t3_2.a::int = 5::int and $1::int = 5::int))
             scan t3_2
     ");
 }

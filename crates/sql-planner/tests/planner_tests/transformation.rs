@@ -1,4 +1,6 @@
 mod bool_in;
+#[cfg(feature = "enrich_restrictions")]
+mod conjunct_order;
 mod constant_folding;
 mod dnf;
 #[cfg(feature = "enrich_restrictions")]

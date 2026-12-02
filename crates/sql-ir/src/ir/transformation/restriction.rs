@@ -33,7 +33,8 @@ use crate::ir::Plan;
 
 /// One restriction clause: the source conjunct node, the column sources
 /// (`rel_id`, `position`) it references, and the subquery nodes it references.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Two infos are equal when they describe one clause, whatever their rank.
+#[derive(Clone, Debug)]
 pub struct RestrictInfo {
     clause: NodeId,
     slots: SmallVec<[Slot; 2]>,
@@ -51,7 +52,23 @@ pub struct RestrictInfo {
     /// Never set for a simple range (`a > 100`), which routes no bucket, nor
     /// without the `enrich_restrictions` feature, whose passes alone read it.
     reads_unstable_value: bool,
+    /// The place of the clause in the order the local engine checks the
+    /// conjuncts of the query as written, see `Plan::rank_restrictions`:
+    /// a clause with a lower rank guards the ones after it. Rank 0 is a
+    /// clause the query does not state, which guards nothing.
+    rank: u32,
 }
+
+impl PartialEq for RestrictInfo {
+    fn eq(&self, other: &Self) -> bool {
+        self.clause == other.clause
+            && self.slots == other.slots
+            && self.subqueries == other.subqueries
+            && self.reads_unstable_value == other.reads_unstable_value
+    }
+}
+
+impl Eq for RestrictInfo {}
 
 impl RestrictInfo {
     /// A clause that reads no column and no subquery: `true`, `false` or a
@@ -64,7 +81,23 @@ impl RestrictInfo {
             slots: SmallVec::new(),
             subqueries: SmallVec::new(),
             reads_unstable_value: false,
+            rank: 0,
         }
+    }
+
+    /// The place of the clause in the order of the query as written; 0 for
+    /// a clause the query does not state.
+    #[must_use]
+    pub fn rank(&self) -> u32 {
+        self.rank
+    }
+
+    /// This clause with `rank`.
+    #[cfg_attr(not(feature = "enrich_restrictions"), allow(dead_code))]
+    #[must_use]
+    pub(super) fn with_rank(mut self, rank: u32) -> Self {
+        self.rank = rank;
+        self
     }
 
     /// The clause's source expression node.
@@ -154,11 +187,15 @@ impl Restrictions {
         self.by_rel.insert(rel_id, Restriction { clauses: infos });
     }
 
-    /// Keep only the clauses of `rel_id` whose node `keep` accepts.
+    /// Give the clause `clause` of `rel_id` the rank `rank`.
     #[cfg_attr(not(feature = "enrich_restrictions"), allow(dead_code))]
-    pub(super) fn retain(&mut self, rel_id: NodeId, mut keep: impl FnMut(NodeId) -> bool) {
+    pub(super) fn set_rank(&mut self, rel_id: NodeId, clause: NodeId, rank: u32) {
         if let Some(restriction) = self.by_rel.get_mut(&rel_id) {
-            restriction.clauses.retain(|info| keep(info.clause));
+            for info in &mut restriction.clauses {
+                if info.clause == clause {
+                    info.rank = rank;
+                }
+            }
         }
     }
 
@@ -234,6 +271,7 @@ impl<'p> RestrictionBuilder<'p> {
             slots,
             subqueries,
             reads_unstable_value,
+            rank: 0,
         })
     }
 
@@ -424,8 +462,44 @@ impl Plan {
         top_id: NodeId,
         state: &mut PlanningState,
     ) -> Result<&mut Self, SbroadError> {
-        state.restrictions = RestrictionBuilder::build(self, top_id).map(Some)?;
+        #[cfg_attr(not(feature = "enrich_restrictions"), allow(unused_mut))]
+        let mut restrictions = RestrictionBuilder::build(self, top_id)?;
+        #[cfg(feature = "enrich_restrictions")]
+        {
+            state.place_order = self.rank_restrictions(top_id, &mut restrictions);
+        }
+        state.restrictions = Some(restrictions);
         Ok(self)
+    }
+
+    /// Number the conjuncts of every restriction in the order the local
+    /// engine checks them: a `FROM` subquery before the query it is part of,
+    /// in a query its `WHERE` and then the `ON` of each join from the first
+    /// one, and each condition in its written order. Ranks start from 1:
+    /// rank 0 is left for the clauses later passes add on their own. Return
+    /// the order of the places, for the passes to come.
+    #[cfg(feature = "enrich_restrictions")]
+    fn rank_restrictions(
+        &self,
+        top_id: NodeId,
+        restrictions: &mut Restrictions,
+    ) -> super::placement::PlaceOrder {
+        let order = self.place_order(top_id);
+        let mut owners: Vec<(super::placement::PlaceKey, NodeId)> = restrictions
+            .by_rel
+            .keys()
+            .map(|&owner| (order.owner(owner), owner))
+            .collect();
+        owners.sort_unstable_by_key(|&(key, owner)| (key, owner.arena_type(), owner.offset()));
+        let mut rank: u32 = 0;
+        for (_, owner) in owners {
+            let restriction = restrictions.by_rel.get_mut(&owner).expect("listed above");
+            for info in &mut restriction.clauses {
+                rank = rank.saturating_add(1);
+                info.rank = rank;
+            }
+        }
+        order
     }
 
     /// The [`RestrictInfo`]s of `clauses`, as [`Plan::analyze_restrictions_in_subtree`]

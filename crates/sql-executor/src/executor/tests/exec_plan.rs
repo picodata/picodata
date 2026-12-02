@@ -2356,7 +2356,7 @@ fn exec_plan_motion_input_takes_a_conjunct_and_keeps_the_or() {
     let sql = get_sql_from_execution_plan(exec_plan, top_id, Snapshot::Oldest, TEMPLATE);
     assert_snapshot!(
         sql.pattern,
-        @r#"SELECT "t1"."id" FROM "test_space" as "t1" INNER JOIN "_tmp_0_0136" as "t2" ON ("t1"."id" = "t2"."COL_1" and "t1"."FIRST_NAME" = $1::text or "t1"."id" = $2::int) and "t1"."sysFrom" = "t2"."COL_2""#,
+        @r#"SELECT "t1"."id" FROM "test_space" as "t1" INNER JOIN "_tmp_0_0136" as "t2" ON "t1"."sysFrom" = "t2"."COL_2" and ("t1"."id" = "t2"."COL_1" and "t1"."FIRST_NAME" = $1::text or "t1"."id" = $2::int)"#,
     );
 }
 

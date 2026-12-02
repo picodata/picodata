@@ -33,12 +33,25 @@
 //! Only equalities that hold for every row are used; an outer join's `ON` is left
 //! out, as it holds only for matched rows.
 //!
+//! The local engine checks the conjuncts in the order of the query, and an
+//! earlier one may guard a later one (`b <> 2 AND 10 / (b - 2) > 1`): every
+//! condition keeps its conjuncts in that order, by rank. A derived clause
+//! comes first in its condition; a clause that repeats a source is not added,
+//! and the source moves to the front instead (see
+//! [`Plan::order_enrichment`]). A class of arrays, maps, JSON or `any` values
+//! derives nothing: the engine raises an error comparing them.
+//!
 //! A class whose clauses are all planned replaces the query's own equalities
-//! within it: each [`SourceEquality`] of such a class is dropped from its
-//! `WHERE` or INNER `ON`, which keeps its other conjuncts and gains the derived
-//! clauses placed there. The derived clauses cover the class within its domain:
-//! column conditions follow their members, while column-less checks use a host
-//! where failure empties the domain. Everything else stays: an outer join's
+//! within it: a [`SourceEquality`] of such a class is dropped from its `WHERE`
+//! or INNER `ON` when each clause it is replaced by is checked no later, in that
+//! condition or in one the engine checks first, or from a `WHERE` into the
+//! `ON`s of its query along with every conjunct of the `WHERE` that reads a
+//! table; the condition keeps its other conjuncts and gains the derived clauses
+//! placed there. Otherwise the source stays, and the push-down may move it
+//! next to its replacement. The derived
+//! clauses cover the class within its domain: column conditions follow their
+//! members, while column-less checks use a host where failure empties the
+//! domain. Everything else stays: an outer join's
 //! `ON`, `OR` / `NOT` subtrees, row equalities, casts and other opaque terms,
 //! self-comparisons such as `a = a`, the conjuncts of an unsatisfiable condition
 //! and every source of a contradictory class. A condition left with no conjunct
@@ -57,12 +70,14 @@ use crate::ir::operator::{Bool, JoinKind};
 use crate::ir::transformation::equality_facts::UnionFind;
 use crate::ir::transformation::equality_facts::{
     BindValue, ClassId, ClassPin, DomainCheck, DomainCheckKind, EqualityFacts, EquivalenceClass,
-    Pin, Slot, SourceEquality,
+    Pin, Slot, SourceEquality, SourceTerm,
 };
+#[allow(unused_imports)] // Referenced in the docs.
+use crate::ir::transformation::placement::PlaceKey;
 use crate::ir::transformation::placement::{Dropped, Grouped, Placement};
 use crate::ir::transformation::restriction::{RestrictInfo, RestrictionBuilder};
 use crate::ir::transformation::PlanningState;
-use crate::ir::types::DerivedType;
+use crate::ir::types::{DerivedType, UnrestrictedType};
 use crate::ir::value::Value;
 use crate::ir::Plan;
 use ahash::{AHashMap, AHashSet};
@@ -73,6 +88,7 @@ use std::collections::hash_map::Entry;
 /// class and attached through `placement`. Both columns are visible there: they
 /// sit on one node, or on the two operands of the INNER join whose `ON` it is.
 struct ColPair {
+    class_id: ClassId,
     placement: Placement,
     left: Slot,
     right: Slot,
@@ -115,13 +131,23 @@ struct JoinSides {
 /// Stores the operands and placements; `build_predicates` creates the expressions.
 /// Every lowest column member and every needed parameter check has a placement.
 struct Star {
+    class_id: ClassId,
     /// The root of the class's domain.
     anchor: NodeId,
     pin: Pin,
-    cols: Vec<(Placement, Slot)>,
+    cols: Vec<StarCol>,
     /// Bind values (`$n`, `CURRENT_USER`) to compare with the pin, with a
     /// shared placement for the checks.
     params: Option<(Placement, Vec<(BindValue, DerivedType)>)>,
+}
+
+/// The `slot = pin` clause of a lowest column member of a [`Star`].
+struct StarCol {
+    placement: Placement,
+    /// The member's column where the clause attaches.
+    slot: Slot,
+    /// The lowest member itself.
+    lowest: Slot,
 }
 
 /// What enrichment derives from one class, see [`classify`].
@@ -178,6 +204,9 @@ struct Enrichment {
     empty: Vec<(Placement, NodeId)>,
     /// Source conjuncts to drop, keyed by the fold placement of their owner.
     replaced: Replaced,
+    /// `(owner, conjunct)` of each source a derived clause repeats: the
+    /// source stays in its stead and comes first, as the clause would.
+    reranked: Vec<(NodeId, NodeId)>,
 }
 
 /// The [`SourceEquality`] conjuncts each existing filter or INNER `ON` loses.
@@ -220,6 +249,11 @@ impl Plan {
             return Ok(self);
         };
         let replaced = std::mem::take(&mut planned.replaced);
+        if let Some(restrictions) = state.restrictions.as_mut() {
+            for &(owner, clause) in &planned.reranked {
+                restrictions.set_rank(owner, clause, 0);
+            }
+        }
         let (grouped, checks) = self.build_predicates(planned)?;
         // Facts stay valid: the classes are unchanged and the inserted nodes
         // are registered by `apply_placements`.
@@ -327,7 +361,7 @@ impl Plan {
         };
         // Classes whose every clause is planned. Only these replace sources;
         // a class `classify` skips is not complete.
-        let mut complete: AHashSet<ClassId> = AHashSet::new();
+        let mut complete: Vec<ClassId> = Vec::new();
         let casts = RestrictionBuilder::new(self);
         for (class_id, class, action) in candidates {
             match action {
@@ -338,11 +372,25 @@ impl Plan {
                     planned.empty.push((placement, class.anchor));
                     continue;
                 }
+                // An array, a map or a JSON value raises an error when compared
+                // (`[1] = [1]`): a derived equality could raise on rows a
+                // condition before it filters out. Its sources stay.
+                ClassAction::Pinned(_) | ClassAction::Pairs
+                    if self.compares_containers(facts, class)? =>
+                {
+                    continue;
+                }
                 ClassAction::Pinned(pin) => {
-                    let Some(mut star) =
-                        self.plan_class_star(facts, class, pin, &parents, &mut lift_index)?
+                    let Some(mut star) = self.plan_class_star(
+                        facts,
+                        class_id,
+                        class,
+                        pin,
+                        &parents,
+                        &mut lift_index,
+                    )?
                     else {
-                        complete.insert(class_id);
+                        complete.push(class_id);
                         continue;
                     };
                     // A column a type-changing cast computes may be taken for
@@ -350,11 +398,12 @@ impl Plan {
                     // its pin would route by the pin's hash. Its sources stay.
                     let cols = std::mem::take(&mut star.cols);
                     let mut dropped = false;
-                    for (placement, slot) in cols {
+                    for col in cols {
+                        let slot = col.slot;
                         if casts.cast_changes_type_below(RelColumn::new(slot.rel_id, slot.pos))? {
                             dropped = true;
                         } else {
-                            star.cols.push((placement, slot));
+                            star.cols.push(col);
                         }
                     }
                     planned.stars.push(star);
@@ -376,9 +425,10 @@ impl Plan {
             }
             // Every failure above is an error, so reaching here means the
             // class is fully planned.
-            complete.insert(class_id);
+            complete.push(class_id);
         }
-        planned.replaced = self.replaced_sources(facts.source_equalities(), &complete)?;
+        complete.sort_unstable();
+        self.order_enrichment(facts, state, &mut planned, &complete)?;
         // An emptied filter / ON loses its own conjuncts too: only a bare
         // `false` makes bucket discovery see the condition as empty.
         for &(placement, _) in &planned.empty {
@@ -419,21 +469,54 @@ impl Plan {
         debug_assert_eq!(seen, emitted.len(), "a derived clause is no restriction");
     }
 
-    /// Group the sources of `complete` classes by the fold placement of their
-    /// owner.
+    /// Rank the planned clauses and choose the sources they replace, so that
+    /// the local engine checks the conjuncts of the query still in their
+    /// order: a conjunct may guard the ones after it (`b <> 2 AND 10 / (b - 2)
+    /// > 1`).
+    ///
+    /// A derived clause has rank 0 and comes first in its condition: an
+    /// equality of two columns or values of one type never raises an error,
+    /// and a later one may yet pick the order of the joined tables and run
+    /// a conjunct it guards first. A clause that repeats a source at its
+    /// placement is not added: the source stays in its stead, with rank 0.
+    ///
+    /// A source of a `complete` class goes only if each clause it is replaced
+    /// by is checked no later: at the source's owner, or at a place the engine
+    /// checks before it ([`PlaceKey`]). A source in a `WHERE` replaced by
+    /// clauses in an `ON` of its query goes as well, if every conjunct of the
+    /// `WHERE` that reads a table goes. Otherwise it stays, and the push-down
+    /// may yet move it like any conjunct.
     ///
     /// # Errors
-    /// - Reading a relational node fails.
-    fn replaced_sources(
+    /// - A source's owner has no restriction.
+    /// - Reading a node or an output column fails.
+    fn order_enrichment(
         &self,
-        sources: &[SourceEquality],
-        complete: &AHashSet<ClassId>,
-    ) -> Result<Replaced, SbroadError> {
-        let mut replaced = Replaced::new();
-        for source in sources {
-            if !complete.contains(&source.class_id) {
-                continue;
+        facts: &EqualityFacts,
+        state: &PlanningState,
+        planned: &mut Enrichment,
+        complete: &[ClassId],
+    ) -> Result<(), SbroadError> {
+        // Every source with its fold placement and rank, by class: sorted
+        // vectors sized by the sources, not by every (singleton) class, and
+        // no hashing for the small queries where this pass runs most.
+        // The rank of each conjunct of the owners: the first one read wins.
+        let mut ranks: Vec<(NodeId, u32)> = Vec::new();
+        let mut last_owner = None;
+        for source in facts.source_equalities() {
+            // Sources of one owner come together: its clauses are read once.
+            if last_owner != Some(source.owner_rel) {
+                last_owner = Some(source.owner_rel);
+                let clauses = state.owner_restriction(source.owner_rel)?.clauses();
+                ranks.extend(clauses.iter().map(|info| (info.clause(), info.rank())));
             }
+        }
+        // Stable: the first rank of a clause stays first.
+        let key = |id: NodeId| (id.arena_type(), id.offset());
+        ranks.sort_by_key(|&(clause, _)| key(clause));
+        let mut sources: Vec<(&SourceEquality, Placement, u32)> =
+            Vec::with_capacity(facts.source_equalities().len());
+        for source in facts.source_equalities() {
             // The analysis records sources of Selections and INNER joins only.
             let placement = self.fold_placement(source.owner_rel)?.unwrap_or_else(|| {
                 unreachable!(
@@ -441,12 +524,266 @@ impl Plan {
                     source.owner_rel
                 )
             });
-            replaced
-                .entry(placement)
-                .or_default()
-                .insert(source.expr_id);
+            let first = ranks.partition_point(|&(clause, _)| key(clause) < key(source.expr_id));
+            let rank = ranks
+                .get(first)
+                .filter(|&&(clause, _)| clause == source.expr_id)
+                .map_or(0, |&(_, rank)| rank);
+            sources.push((source, placement, rank));
         }
-        Ok(replaced)
+        // Source indices by class, each class in source order.
+        let mut by_class: Vec<usize> = (0..sources.len()).collect();
+        by_class.sort_by_key(|&index| sources[index].0.class_id);
+        // Shared by the closures below, which copy the references.
+        let (sources, by_class) = (&sources, &by_class);
+        let of_class = move |class_id: ClassId| {
+            let start = by_class.partition_point(|&i| sources[i].0.class_id < class_id);
+            let end = by_class.partition_point(|&i| sources[i].0.class_id <= class_id);
+            &by_class[start..end]
+        };
+        let at = move |class_id: ClassId, placement: Placement| {
+            of_class(class_id)
+                .iter()
+                .copied()
+                .filter(move |&index| sources[index].1 == placement)
+        };
+        // The source at `placement` that `terms` repeat: a plain equality,
+        // not one under `IS TRUE`.
+        let mut plain: Vec<bool> = Vec::with_capacity(sources.len());
+        for (source, _, _) in sources {
+            plain.push(matches!(
+                self.get_expression_node(source.expr_id)?,
+                Expression::Bool(BoolExpr { op: Bool::Eq, .. })
+            ));
+        }
+        let plain = &plain;
+        let repeated = move |class_id: ClassId, placement: Placement, terms: [SourceTerm; 2]| {
+            at(class_id, placement).find(|&index| {
+                let [a, b] = &sources[index].0.terms;
+                plain[index]
+                    && ((*a == terms[0] && *b == terms[1]) || (*a == terms[1] && *b == terms[0]))
+            })
+        };
+        let mut kept = vec![false; sources.len()];
+
+        // A star column that repeats a source is dropped after the loop
+        // below: until then its placement still serves the lowest member.
+        let mut star_of: Vec<(ClassId, usize)> = Vec::with_capacity(planned.stars.len());
+        let mut repeats: Vec<bool> = Vec::new();
+        for (star_index, star) in planned.stars.iter().enumerate() {
+            star_of.push((star.class_id, star_index));
+            let pin = match &star.pin {
+                Pin::Const(value) => SourceTerm::Const(value.clone()),
+                Pin::Param(param, _) => SourceTerm::Bind(*param),
+            };
+            for col in &star.cols {
+                let terms = [SourceTerm::Slot(col.slot), pin.clone()];
+                let index = repeated(star.class_id, col.placement, terms);
+                if let Some(index) = index {
+                    kept[index] = true;
+                }
+                repeats.push(index.is_some());
+            }
+        }
+        star_of.sort_unstable_by_key(|&(class_id, _)| class_id);
+        let mut pair_placements: Vec<(ClassId, Placement)> =
+            Vec::with_capacity(planned.pairs.len());
+        planned.pairs.retain(|pair| {
+            pair_placements.push((pair.class_id, pair.placement));
+            let terms = [SourceTerm::Slot(pair.left), SourceTerm::Slot(pair.right)];
+            if let Some(index) = repeated(pair.class_id, pair.placement, terms) {
+                kept[index] = true;
+                return false;
+            }
+            true
+        });
+
+        // Stable: each class keeps its pairs in order.
+        pair_placements.sort_by_key(|&(class_id, _)| class_id);
+        let order = &state.place_order;
+        // The owners of the sources that come first now.
+        let mut reranked_at: Vec<(NodeId, Placement)> = Vec::new();
+        // The sources of each `WHERE` replaced by clauses in an `ON` of its
+        // query, which the engine checks after the `WHERE`.
+        let mut later: Vec<(Placement, SmallVec<[NodeId; 2]>)> = Vec::new();
+        // Memo of `lowest_copy`: a slot is a member of one class only.
+        let mut lowest_of: AHashMap<Slot, Slot> = AHashMap::new();
+        for indices in by_class.chunk_by(|&a, &b| sources[a].0.class_id == sources[b].0.class_id) {
+            let class_id = sources[indices[0]].0.class_id;
+            let star = star_of
+                .binary_search_by_key(&class_id, |&(class_id, _)| class_id)
+                .ok()
+                .map(|found| &planned.stars[star_of[found].1]);
+            let member_set: &[Slot] = &facts.classes[class_id.index()].members;
+            for &index in indices {
+                let (source, placement, rank) = sources[index];
+                if kept[index] {
+                    if rank != 0 {
+                        planned.reranked.push((source.owner_rel, source.expr_id));
+                        reranked_at.push((source.owner_rel, placement));
+                    }
+                    continue;
+                }
+                if complete.binary_search(&class_id).is_err() {
+                    continue;
+                }
+                // Where the clauses the source is replaced by go; a check of
+                // parameters reads no column and is checked first in its query.
+                let mut replacements: SmallVec<[Option<Placement>; 2]> = SmallVec::new();
+                let mut checks: Option<Placement> = None;
+                if let Some(star) = star {
+                    for term in &source.terms {
+                        match term {
+                            SourceTerm::Slot(slot) if member_set.binary_search(slot).is_ok() => {
+                                let lowest = self.lowest_copy(*slot, member_set, &mut lowest_of)?;
+                                replacements.push(
+                                    star.cols
+                                        .iter()
+                                        .find(|col| col.lowest == lowest)
+                                        .map(|col| col.placement),
+                                );
+                            }
+                            SourceTerm::Slot(_) => replacements.push(None),
+                            SourceTerm::Bind(param) => {
+                                // The pin itself needs no check.
+                                if matches!(&star.pin, Pin::Param(pin, _) if pin == param) {
+                                    continue;
+                                }
+                                match &star.params {
+                                    Some((placement, _)) => checks = Some(*placement),
+                                    None => replacements.push(None),
+                                }
+                            }
+                            SourceTerm::Const(_) => {}
+                        }
+                    }
+                } else {
+                    let start = pair_placements.partition_point(|&(id, _)| id < class_id);
+                    replacements.extend(
+                        pair_placements[start..]
+                            .iter()
+                            .take_while(|&&(id, _)| id == class_id)
+                            .map(|&(_, placement)| Some(placement)),
+                    );
+                }
+                let own = order.placement(placement);
+                let mut in_later_on = false;
+                let replaced = replacements.iter().all(|replacement| {
+                    replacement.is_some_and(|replacement| {
+                        let key = order.placement(replacement);
+                        if replacement == placement || key < own {
+                            return true;
+                        }
+                        in_later_on = matches!(placement, Placement::ExistingSelection(_))
+                            && matches!(replacement, Placement::InnerJoinOn(_))
+                            && key.same_query(own);
+                        in_later_on
+                    })
+                }) && checks.is_none_or(|checks| {
+                    let key = order.placement(checks);
+                    key.same_query(own) || key < own
+                });
+                if !replaced {
+                    continue;
+                }
+                if in_later_on {
+                    match later.iter_mut().find(|(at, _)| *at == placement) {
+                        Some((_, ids)) => ids.push(source.expr_id),
+                        None => later.push((placement, smallvec![source.expr_id])),
+                    }
+                } else {
+                    planned
+                        .replaced
+                        .entry(placement)
+                        .or_default()
+                        .insert(source.expr_id);
+                }
+            }
+        }
+        let mut repeats = repeats.into_iter();
+        for star in &mut planned.stars {
+            star.cols
+                .retain(|_| !repeats.next().expect("a flag per column"));
+        }
+        // Such a source goes along with every conjunct of its `WHERE` that
+        // reads a table: none is left there to be checked before the clauses.
+        // A pin goes to the lowest place of its column, and a conjunct of an
+        // `ON` reading that column is checked there or above, after it.
+        for (placement, ids) in later {
+            let Placement::ExistingSelection(owner) = placement else {
+                unreachable!("only a WHERE source waits for its WHERE");
+            };
+            let gone = planned.replaced.get(&placement);
+            let all = state
+                .owner_restriction(owner)?
+                .clauses()
+                .iter()
+                .all(|info| {
+                    (info.slots().is_empty() && info.subqueries().is_empty())
+                        || ids.contains(&info.clause())
+                        || gone.is_some_and(|gone| gone.contains(&info.clause()))
+                });
+            if all {
+                planned.replaced.entry(placement).or_default().extend(ids);
+            }
+        }
+        // A condition is rebuilt even with nothing added or dropped when a
+        // source that comes first now has a conjunct before it.
+        let first: AHashSet<NodeId> = if reranked_at.is_empty() {
+            AHashSet::new()
+        } else {
+            planned.reranked.iter().map(|&(_, id)| id).collect()
+        };
+        for (owner, placement) in reranked_at {
+            let mut last = 0;
+            let moves = state
+                .owner_restriction(owner)?
+                .clauses()
+                .iter()
+                .any(|info| {
+                    let rank = if first.contains(&info.clause()) {
+                        0
+                    } else {
+                        info.rank()
+                    };
+                    let behind = rank < last;
+                    last = last.max(rank);
+                    behind
+                });
+            if moves {
+                planned.replaced.entry(placement).or_default();
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether `class` holds arrays, maps, JSON or `any` values, which the
+    /// local engine refuses to compare.
+    ///
+    /// # Errors
+    /// - Reading an output column fails.
+    fn compares_containers(
+        &self,
+        facts: &EqualityFacts,
+        class: &EquivalenceClass,
+    ) -> Result<bool, SbroadError> {
+        // A class holds values of one type.
+        let ty = if let Some(member) = class.members.first() {
+            self.output_col_type(member.rel_id, member.pos)?
+        } else if let Some(&param) = class.params.first() {
+            facts.param_type(param)
+        } else {
+            return Ok(false);
+        };
+        Ok(matches!(
+            ty.get(),
+            Some(
+                UnrestrictedType::Array(_)
+                    | UnrestrictedType::Map
+                    | UnrestrictedType::Json
+                    | UnrestrictedType::Any
+            )
+        ))
     }
 
     /// Build expressions grouped by [`Placement`] without changing relations.
@@ -460,6 +797,7 @@ impl Plan {
             pairs,
             empty,
             replaced: _,
+            reranked: _,
         }: Enrichment,
     ) -> Result<(Grouped, Vec<PlacedCheck>), SbroadError> {
         let mut grouped = Grouped::with_hasher(RepeatableState);
@@ -483,10 +821,10 @@ impl Plan {
                     });
                 }
             }
-            for &(placement, slot) in &class.cols {
-                let eq_id = self.make_pin_eq(slot.rel_id, slot.pos, &class.pin)?;
+            for col in &class.cols {
+                let eq_id = self.make_pin_eq(col.slot.rel_id, col.slot.pos, &class.pin)?;
                 // Analyzed as a source clause: it may read an unstable key.
-                built.push((placement, eq_id));
+                built.push((col.placement, eq_id));
             }
         }
         for pair in pairs {
@@ -520,21 +858,26 @@ impl Plan {
     fn plan_class_star<'f>(
         &self,
         facts: &'f EqualityFacts,
+        class_id: ClassId,
         class: &'f EquivalenceClass,
         pin: ClassPin<'f>,
         parents: &AHashMap<NodeId, NodeId>,
         lift_index: &mut AHashMap<NodeId, AHashMap<RelColumn, usize>>,
     ) -> Result<Option<Star>, SbroadError> {
-        let member_set: AHashSet<Slot> = class.members.iter().copied().collect();
+        let member_set: &[Slot] = &class.members;
         // Distinct lowest members cannot converge: each lifted slot has one source.
-        let mut cols: Vec<(Placement, Slot)> = Vec::new();
+        let mut cols: Vec<StarCol> = Vec::new();
         for &member in class.members.iter() {
-            if !self.is_lowest_member(member, &member_set)? {
+            if !self.is_lowest_member(member, member_set)? {
                 continue;
             }
             let (placement, slot) =
-                self.place_lowest_member(member, &member_set, parents, lift_index)?;
-            cols.push((placement, slot));
+                self.place_lowest_member(member, member_set, parents, lift_index)?;
+            cols.push(StarCol {
+                placement,
+                slot,
+                lowest: member,
+            });
         }
         // One check per param; the pin param itself needs none.
         let params: Vec<(BindValue, DerivedType)> = class
@@ -557,6 +900,7 @@ impl Plan {
             ClassPin::Param(idx) => Pin::Param(idx, facts.param_type(idx)),
         };
         Ok(Some(Star {
+            class_id,
             anchor: class.anchor,
             pin,
             cols,
@@ -603,7 +947,7 @@ impl Plan {
         pairs: &mut Vec<ColPair>,
         state: &PlanningState,
     ) -> Result<(), SbroadError> {
-        let member_set: AHashSet<Slot> = class.members.iter().copied().collect();
+        let member_set: &[Slot] = &class.members;
         let mut lowest_of: AHashMap<Slot, Slot> = AHashMap::with_capacity(member_set.len());
         // Build groups in member order so each group's first column, used as
         // its star centre, is stable.
@@ -613,11 +957,11 @@ impl Plan {
             "enrich_restrictions: members of a class are not sorted"
         );
         for &member in class.members.iter() {
-            if self.lowest_copy(member, &member_set, &mut lowest_of)? != member {
+            if self.lowest_copy(member, member_set, &mut lowest_of)? != member {
                 continue;
             }
             let (placement, slot) =
-                self.place_lowest_member(member, &member_set, parents, lift_index)?;
+                self.place_lowest_member(member, member_set, parents, lift_index)?;
             // Members are sorted by relation (checked above) and the lowest
             // keep that order, so one relation's members are adjacent: only
             // the last group can match.
@@ -655,6 +999,7 @@ impl Plan {
             };
             for &right in others {
                 pairs.push(ColPair {
+                    class_id,
                     placement: group.placement,
                     left: Slot::new(group.placed, left),
                     right: Slot::new(group.placed, right),
@@ -723,10 +1068,12 @@ impl Plan {
                         .copied()
                         .unwrap_or((left_rep, right_rep));
                     debug_assert!(
-                        member_set.contains(&left) && member_set.contains(&right),
+                        member_set.binary_search(&left).is_ok()
+                            && member_set.binary_search(&right).is_ok(),
                         "enrich_restrictions: stated pair of {join:?} leaves the class"
                     );
                     pairs.push(ColPair {
+                        class_id,
                         placement: Placement::InnerJoinOn(join),
                         left,
                         right,
@@ -734,7 +1081,9 @@ impl Plan {
                 }
             }
             if let (Some(&carried), Some(&own)) = (sides.carried.first(), sides.own.first()) {
-                pairs.push(self.output_pair(carried, own, &member_set, parents, lift_index)?);
+                pairs.push(
+                    self.output_pair(class_id, carried, own, member_set, parents, lift_index)?,
+                );
             }
         }
         #[cfg(debug_assertions)]
@@ -784,9 +1133,10 @@ impl Plan {
     /// - A member has no placement, or the two do not share one.
     fn output_pair(
         &self,
+        class_id: ClassId,
         left: Slot,
         right: Slot,
-        member_set: &AHashSet<Slot>,
+        member_set: &[Slot],
         parents: &AHashMap<NodeId, NodeId>,
         lift_index: &mut AHashMap<NodeId, AHashMap<RelColumn, usize>>,
     ) -> Result<ColPair, SbroadError> {
@@ -806,6 +1156,7 @@ impl Plan {
             ));
         }
         Ok(ColPair {
+            class_id,
             placement,
             left,
             right,
@@ -882,7 +1233,7 @@ impl Plan {
     fn lowest_copy(
         &self,
         member: Slot,
-        member_set: &AHashSet<Slot>,
+        member_set: &[Slot],
         lowest_of: &mut AHashMap<Slot, Slot>,
     ) -> Result<Slot, SbroadError> {
         let mut chain: SmallVec<[Slot; 4]> = SmallVec::new();
@@ -893,7 +1244,11 @@ impl Plan {
             }
             chain.push(current);
             match self.column_source(RelColumn::new(current.rel_id, current.pos))? {
-                Some(source) if member_set.contains(&Slot::new(source.rel_id, source.position)) => {
+                Some(source)
+                    if member_set
+                        .binary_search(&Slot::new(source.rel_id, source.position))
+                        .is_ok() =>
+                {
                     current = Slot::new(source.rel_id, source.position);
                 }
                 _ => break current,
@@ -939,13 +1294,13 @@ impl Plan {
     ///
     /// # Errors
     /// - Reading an output column fails.
-    fn is_lowest_member(
-        &self,
-        member: Slot,
-        member_set: &AHashSet<Slot>,
-    ) -> Result<bool, SbroadError> {
+    fn is_lowest_member(&self, member: Slot, member_set: &[Slot]) -> Result<bool, SbroadError> {
         let source = self.column_source(RelColumn::new(member.rel_id, member.pos))?;
-        Ok(!source.is_some_and(|s| member_set.contains(&Slot::new(s.rel_id, s.position))))
+        Ok(!source.is_some_and(|s| {
+            member_set
+                .binary_search(&Slot::new(s.rel_id, s.position))
+                .is_ok()
+        }))
     }
 
     /// [`Plan::place_column`] for a lowest class member, which always has a
@@ -958,7 +1313,7 @@ impl Plan {
     fn place_lowest_member(
         &self,
         member: Slot,
-        member_set: &AHashSet<Slot>,
+        member_set: &[Slot],
         parents: &AHashMap<NodeId, NodeId>,
         lift_index: &mut AHashMap<NodeId, AHashMap<RelColumn, usize>>,
     ) -> Result<(Placement, Slot), SbroadError> {
@@ -987,7 +1342,7 @@ impl Plan {
     fn place_column(
         &self,
         mut slot: Slot,
-        members: &AHashSet<Slot>,
+        members: &[Slot],
         parents: &AHashMap<NodeId, NodeId>,
         lift_index: &mut AHashMap<NodeId, AHashMap<RelColumn, usize>>,
     ) -> Result<Option<(Placement, Slot)>, SbroadError> {
@@ -1040,7 +1395,7 @@ impl Plan {
                 return Ok(None);
             };
             let up = Slot::new(parent, up_pos);
-            if !members.contains(&up) {
+            if members.binary_search(&up).is_err() {
                 return Ok(None);
             }
             slot = up;

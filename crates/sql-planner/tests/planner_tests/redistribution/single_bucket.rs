@@ -282,7 +282,7 @@ fn colocated_subquery_in_update_and_delete() {
     delete from t5
       motion [policy: local, program: [PrimaryKey(0), ReshardIfNeeded]]
         projection (t5.a::int -> pk_col_0)
-          selection ((t5.b::int in ROW($0) and t5.a::int = $1::int))
+          selection ((t5.a::int = $1::int and t5.b::int in ROW($0)))
             scan t5
     subquery $0:
       scan

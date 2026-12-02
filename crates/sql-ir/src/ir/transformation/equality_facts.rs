@@ -373,7 +373,7 @@ impl ClassId {
 /// Recorded only for a satisfiable `Selection` filter or INNER `JOIN`
 /// condition, never for a `LEFT JOIN` `ON`, a conjunct under `OR` / `NOT`, a
 /// row equality or a comparison through a cast or computed expression.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceEquality {
     /// The `Selection` or INNER `Join` whose filter / condition holds it.
     pub owner_rel: NodeId,
@@ -381,6 +381,29 @@ pub struct SourceEquality {
     pub expr_id: NodeId,
     /// The final class both of its terms belong to.
     pub class_id: ClassId,
+    /// Its two terms as written, to tell a derived clause that repeats it.
+    pub terms: [SourceTerm; 2],
+}
+
+/// A term of a [`SourceEquality`] as written at its owner.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum SourceTerm {
+    /// The column a reference reads: its target and position.
+    Slot(Slot),
+    Const(Value),
+    Bind(BindValue),
+}
+
+impl SourceTerm {
+    /// The term of `atom`; `None` for one no source holds.
+    fn of(atom: &FactAtom) -> Option<Self> {
+        Some(match atom {
+            FactAtom::Slot(key) => Self::Slot(Slot::new(key.rel_id, key.output_idx)),
+            FactAtom::Const { value, .. } => Self::Const(value.clone()),
+            FactAtom::Param { param, .. } => Self::Bind(*param),
+            FactAtom::BucketOf { .. } | FactAtom::Other => return None,
+        })
+    }
 }
 
 /// Materialized equivalence class.
@@ -1161,9 +1184,9 @@ struct EqualityFactsBuilder {
     origins: AHashMap<NodeId, Vec<SlotKey>>,
     domain_roots: Vec<NodeId>,
     scoped: AHashMap<NodeId, ScopedFacts>,
-    /// `(owner_rel, expr_id, one of its terms)` of each source equality,
-    /// bound to its final class in `freeze`.
-    sources: Vec<(NodeId, NodeId, EqualityFactAtom)>,
+    /// `(owner_rel, expr_id, one of its terms, its terms as written)` of each
+    /// source equality, bound to its final class in `freeze`.
+    sources: Vec<(NodeId, NodeId, EqualityFactAtom, [SourceTerm; 2])>,
 }
 
 impl EqualityFactsBuilder {
@@ -1260,16 +1283,17 @@ impl EqualityFactsBuilder {
         let classes = groups + self.origins.values().map(Vec::len).sum::<usize>();
         // Resolve each source's group before `into_groups` consumes the
         // union-find; its root is the one `into_groups` reports.
-        let sources: Vec<(NodeId, NodeId, UnionFindGroup)> = std::mem::take(&mut self.sources)
-            .into_iter()
-            .map(|(owner_rel, expr_id, atom)| {
-                let group = self
-                    .members
-                    .find(&atom)
-                    .expect("a source's terms are unioned before freeze");
-                (owner_rel, expr_id, group)
-            })
-            .collect();
+        let sources: Vec<(NodeId, NodeId, UnionFindGroup, [SourceTerm; 2])> =
+            std::mem::take(&mut self.sources)
+                .into_iter()
+                .map(|(owner_rel, expr_id, atom, terms)| {
+                    let group = self
+                        .members
+                        .find(&atom)
+                        .expect("a source's terms are unioned before freeze");
+                    (owner_rel, expr_id, group, terms)
+                })
+                .collect();
 
         let mut root_to_class: AHashMap<UnionFindGroup, ClassId> =
             AHashMap::with_capacity_and_hasher(groups, equality_facts_hash_state());
@@ -1377,10 +1401,11 @@ impl EqualityFactsBuilder {
 
         let source_equalities: Box<[SourceEquality]> = sources
             .into_iter()
-            .map(|(owner_rel, expr_id, group)| SourceEquality {
+            .map(|(owner_rel, expr_id, group, terms)| SourceEquality {
                 owner_rel,
                 expr_id,
                 class_id: root_to_class[&group],
+                terms,
             })
             .collect();
 
@@ -1988,8 +2013,8 @@ impl<'p> EqualityAnalysis<'p> {
         for group in partition {
             self.builder.union_atoms(group);
         }
-        for (expr_id, atom) in sources.into_iter().flatten() {
-            self.builder.sources.push((rel_id, expr_id, atom));
+        for (expr_id, atom, terms) in sources.into_iter().flatten() {
+            self.builder.sources.push((rel_id, expr_id, atom, terms));
         }
         Ok(())
     }
@@ -2139,7 +2164,7 @@ impl<'p> EqualityAnalysis<'p> {
         conjuncts: &[NodeId],
         nulls_in: &[SlotKey],
         domain: DomainId,
-        mut sources: Option<&mut Vec<(NodeId, EqualityFactAtom)>>,
+        mut sources: Option<&mut Vec<(NodeId, EqualityFactAtom, [SourceTerm; 2])>>,
     ) -> Result<DeriveOutcome, SbroadError> {
         // Pass 1 collects slots that are known NULL via `IS NULL` (plus any
         // inherited from the enclosing conjunction); pass 2 then kills the whole
@@ -2247,8 +2272,10 @@ impl<'p> EqualityAnalysis<'p> {
                             // `$1 = $1` reject NULLs. Class connectivity alone
                             // does not preserve that check: keep these sources.
                             let left_interned = self.builder.intern_atom(left_atom.clone());
+                            let terms = SourceTerm::of(&left_atom).zip(SourceTerm::of(&right_atom));
                             if left_interned != self.builder.intern_atom(right_atom.clone()) {
-                                sources.push((conjunct, left_interned));
+                                let (left, right) = terms.expect("a source has plain terms");
+                                sources.push((conjunct, left_interned, [left, right]));
                             }
                         }
                         local.union(left_atom, right_atom);

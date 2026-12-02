@@ -34,6 +34,12 @@
 //! of them would go alone, see [`Plan::place_component`]. The walk never
 //! enters a body.
 //!
+//! A move keeps the order in which the local engine checks the conjuncts of
+//! the query: an earlier conjunct may guard a later one (`b > 2 AND 10 / (b -
+//! 2) > 1`), so a conjunct is never checked before one written before it that
+//! reads no other table, see [`Plan::keep_order`]. A moved conjunct keeps its
+//! rank, which orders it among the conjuncts of its new place.
+//!
 //! Left in place for now: a component that reads no column or holds a
 //! conjunct calling a volatile function or an aggregate outside a subquery
 //! body.
@@ -49,14 +55,15 @@ use crate::ir::node::{
 };
 use crate::ir::operator::{Bool, JoinKind};
 use crate::ir::subtree_cloner::SubtreeCloner;
-use crate::ir::transformation::equality_facts::{EqualityFacts, Slot};
-use crate::ir::transformation::placement::{Dropped, Grouped, Placement};
+use crate::ir::transformation::equality_facts::{EqualityFacts, Slot, SourceTerm};
+use crate::ir::transformation::placement::{Dropped, Grouped, PlaceKey, PlaceOrder, Placement};
 use crate::ir::transformation::restriction::RestrictInfo;
 use crate::ir::transformation::{PlanningState, TransformationOldNewPair};
 use crate::ir::tree::traversal::REL_CAPACITY;
 use crate::ir::Plan;
 use ahash::{AHashMap, AHashSet};
 use smallvec::SmallVec;
+use std::collections::BTreeSet;
 
 /// Each column a clause reads, as `(at its owner, at the current place)`.
 type Remap = SmallVec<[(Slot, Slot); 2]>;
@@ -75,15 +82,52 @@ type Landing = Option<(Placement, Remap)>;
 struct Move {
     owner: NodeId,
     clause: NodeId,
+    rank: u32,
     /// Index of its component's plan in [`PushDown::plans`].
     plan: usize,
 }
+
+/// A conjunct of some owner while [`Plan::keep_order`] checks the moves.
+struct Conjunct {
+    owner: NodeId,
+    clause: NodeId,
+    rank: u32,
+    /// Its component: the owner and the root conjunct's index there.
+    component: (NodeId, usize),
+    /// Index of its component's plan, `None` while it stays.
+    plan: Option<usize>,
+    /// The tables it reads, see [`Plan::read_tables`].
+    tables: Tables,
+    /// It reads a column it is not known which tables compute.
+    reads_unknown: bool,
+    /// It reads a column or a subquery, so it may guard a conjunct after it.
+    guards: bool,
+}
+
+/// The scans, `VALUES` and table functions a conjunct reads, sorted.
+type Tables = SmallVec<[NodeId; 4]>;
+
+/// A conjunct reading more tables is checked against every one before or
+/// after it, rather than by each subset of its tables.
+const MAX_SUBSET_TABLES: usize = 5;
 
 /// Every planned move, in owner and then conjunct order.
 #[derive(Default)]
 struct PushDown {
     plans: Vec<ComponentPlan>,
     moves: Vec<Move>,
+}
+
+/// Every subset of `tables`, the empty one too, each in the order of `tables`.
+fn subsets(tables: &Tables) -> impl Iterator<Item = Tables> + '_ {
+    (0..1_usize << tables.len()).map(move |mask| {
+        tables
+            .iter()
+            .enumerate()
+            .filter(|(bit, _)| mask & (1 << bit) != 0)
+            .map(|(_, &table)| table)
+            .collect()
+    })
 }
 
 /// Group the conjuncts of one owner by the subquery bodies they share,
@@ -137,25 +181,39 @@ impl Plan {
         let mut dropped = Dropped::new();
         // Conjunct order, not component order: the conjuncts of components
         // landing in one place keep their order there.
+        let mut ranks = Vec::with_capacity(moves.len());
         for Move {
             owner,
             clause,
+            rank,
             plan,
         } in moves
         {
+            ranks.push(rank);
             let ComponentPlan { placement, columns } = &plans[plan];
             let Some(owner_placement) = self.fold_placement(owner)? else {
                 unreachable!("restriction owner {owner:?} is no Selection or INNER Join");
             };
             dropped.entry(owner_placement).or_default().insert(clause);
+            // An equality the place already states (enrichment derived it
+            // there) is not copied: that one takes the moved one's rank, as
+            // `merge_clauses` would keep one of the two with it.
+            if let Some(stated) = self.stated_at(*placement, clause, columns, state)? {
+                moved.push((*placement, stated));
+                continue;
+            }
             // A copy: the original may be shared, e.g. by the undo journal.
             moved.push((*placement, self.relocate_clause(clause, columns)?));
         }
         // The copies are all built: analyze them in one go.
         let infos = self.restrict_infos(moved.iter().map(|&(_, clause)| clause))?;
         let mut grouped = Grouped::with_hasher(RepeatableState);
-        for ((placement, _), info) in moved.into_iter().zip(infos) {
-            grouped.entry(placement).or_default().push(info);
+        for (((placement, _), info), rank) in moved.into_iter().zip(infos).zip(ranks) {
+            // A moved conjunct keeps its place in the order of the query.
+            grouped
+                .entry(placement)
+                .or_default()
+                .push(info.with_rank(rank));
         }
         let _ = self.apply_placements(grouped, dropped, state)?;
         #[cfg(debug_assertions)]
@@ -182,50 +240,279 @@ impl Plan {
         let mut owners: Vec<NodeId> = restrictions.by_rel.keys().copied().collect();
         owners.sort_unstable_by_key(|owner| (owner.arena_type(), owner.offset()));
         let mut fan_in: Option<AHashMap<NodeId, usize>> = None;
+        // Every conjunct: one that stays may yet guard one that moves.
+        let mut conjuncts: Vec<Conjunct> = Vec::with_capacity(
+            restrictions
+                .by_rel
+                .values()
+                .map(|restriction| restriction.clauses().len())
+                .sum(),
+        );
         for owner in owners {
             let clauses = restrictions.by_rel[&owner].clauses();
-            if clauses.iter().all(|info| info.slots().is_empty()) {
-                continue;
-            }
-            let fan_in = fan_in.get_or_insert_with(|| self.rel_fan_in(top_id));
+            let movable = clauses.iter().any(|info| !info.slots().is_empty());
             let components = linked_conjuncts(clauses);
-            // The members of each component in conjunct order, indexed by its
-            // root (its first conjunct), gathered in one pass.
-            let mut members_by_root: Vec<SmallVec<[usize; 2]>> =
-                vec![SmallVec::new(); clauses.len()];
-            for (index, &root) in components.iter().enumerate() {
-                members_by_root[root].push(index);
-            }
             // Per root, the index of its component's plan, if it moves.
             let mut plan_of: Vec<Option<usize>> = vec![None; clauses.len()];
-            for (root, members) in members_by_root.iter().enumerate() {
-                if members.is_empty() {
-                    continue;
+            if movable {
+                let fan_in = fan_in.get_or_insert_with(|| self.rel_fan_in(top_id));
+                // The members of each component in conjunct order, indexed by
+                // its root (its first conjunct), gathered in one pass.
+                let mut members_by_root: Vec<SmallVec<[usize; 2]>> =
+                    vec![SmallVec::new(); clauses.len()];
+                for (index, &root) in components.iter().enumerate() {
+                    members_by_root[root].push(index);
                 }
-                let members: SmallVec<[&RestrictInfo; 2]> =
-                    members.iter().map(|&index| &clauses[index]).collect();
-                if let Some((placement, remap)) =
-                    self.place_component(facts, fan_in, owner, &members)?
-                {
-                    plan_of[root] = Some(planned.plans.len());
-                    planned.plans.push(ComponentPlan {
-                        placement,
-                        columns: remap.into_iter().collect(),
-                    });
+                for (root, members) in members_by_root.iter().enumerate() {
+                    if members.is_empty() {
+                        continue;
+                    }
+                    let members: SmallVec<[&RestrictInfo; 2]> =
+                        members.iter().map(|&index| &clauses[index]).collect();
+                    if let Some((placement, remap)) =
+                        self.place_component(facts, fan_in, owner, &members)?
+                    {
+                        plan_of[root] = Some(planned.plans.len());
+                        planned.plans.push(ComponentPlan {
+                            placement,
+                            columns: remap.into_iter().collect(),
+                        });
+                    }
                 }
             }
-            // Each conjunct in its own order, so the new owner keeps it.
             for (info, &root) in clauses.iter().zip(&components) {
-                if let Some(plan) = plan_of[root] {
-                    planned.moves.push(Move {
-                        owner,
-                        clause: info.clause(),
-                        plan,
-                    });
-                }
+                conjuncts.push(Conjunct {
+                    owner,
+                    clause: info.clause(),
+                    rank: info.rank(),
+                    component: (owner, root),
+                    plan: plan_of[root],
+                    tables: Tables::new(),
+                    reads_unknown: false,
+                    guards: info.rank() > 0
+                        && !(info.slots().is_empty() && info.subqueries().is_empty()),
+                });
             }
         }
+        if conjuncts.iter().all(|conjunct| conjunct.plan.is_none()) {
+            return Ok(planned);
+        }
+        // The tables of the conjuncts, read only once a move is planned.
+        let mut tables_of: AHashMap<Slot, Option<NodeId>> = AHashMap::new();
+        let mut index = 0;
+        while index < conjuncts.len() {
+            let owner = conjuncts[index].owner;
+            for info in restrictions.by_rel[&owner].clauses() {
+                let conjunct = &mut conjuncts[index];
+                (conjunct.tables, conjunct.reads_unknown) =
+                    self.read_tables(info.slots(), &mut tables_of)?;
+                index += 1;
+            }
+        }
+        Self::keep_order(&state.place_order, &planned.plans, &mut conjuncts);
+        // Each conjunct in its owner's order, so the new owner keeps it.
+        planned.moves = conjuncts
+            .into_iter()
+            .filter_map(|conjunct| {
+                Some(Move {
+                    owner: conjunct.owner,
+                    clause: conjunct.clause,
+                    rank: conjunct.rank,
+                    plan: conjunct.plan?,
+                })
+            })
+            .collect();
         Ok(planned)
+    }
+
+    /// Cancel the moves that would let a conjunct be checked before one the
+    /// query writes before it, which may guard it: the local engine checks
+    /// the conjuncts in the order of their places, see [`PlaceKey`], and
+    /// each place in the order of the ranks.
+    ///
+    /// A conjunct `S` guards a later `R` only if `S` reads no table `R` does
+    /// not: the engine checks a conjunct in the loop over the last of its
+    /// tables, so one reading another table may come after `R` as written,
+    /// as the engine orders the tables. Such an `S` is no guard here, and `R`
+    /// may pass it into a `FROM` subquery, which the engine checks first. A
+    /// conjunct reading no column but a subquery reads no table, so it guards
+    /// every later one; one reading neither guards none, as the engine checks
+    /// it before every loop. After every move, a guard must still come no
+    /// later than the conjunct it guards. A move down is a move to an earlier
+    /// place, but for the one from a `WHERE` into an `ON` of its query: it
+    /// stays in the same loop, now after the later conjuncts checked there,
+    /// so it must not pass a later conjunct reading one of its tables.
+    ///
+    /// A move that breaks the order is cancelled, which may break another:
+    /// a conjunct moving earlier stays when a guard comes later, a conjunct
+    /// moving later stays when one it guards comes earlier, and a component
+    /// stays whole. The rounds repeat until no move is cancelled.
+    fn keep_order(order: &PlaceOrder, plans: &[ComponentPlan], conjuncts: &mut [Conjunct]) {
+        debug_assert!(
+            conjuncts.iter().all(|conjunct| order.knows(conjunct.owner)),
+            "push-down: an owner missing from the order of places"
+        );
+        let owner_keys: Vec<PlaceKey> = conjuncts
+            .iter()
+            .map(|conjunct| order.owner(conjunct.owner))
+            .collect();
+        let plan_keys: Vec<PlaceKey> = plans
+            .iter()
+            .map(|plan| order.placement(plan.placement))
+            .collect();
+        let mut by_rank: Vec<usize> = (0..conjuncts.len())
+            .filter(|&index| conjuncts[index].guards)
+            .collect();
+        // Only a moving guard can be cancelled: none, nothing to keep.
+        if by_rank.iter().all(|&index| conjuncts[index].plan.is_none()) {
+            return;
+        }
+        by_rank.sort_by_key(|&index| conjuncts[index].rank);
+        let place = |conjunct: &Conjunct, index: usize| {
+            conjunct
+                .plan
+                .map_or(owner_keys[index], |plan| plan_keys[plan])
+        };
+        loop {
+            let mut cancelled = false;
+            // A guard of a conjunct moving earlier must come no later.
+            let mut latest: AHashMap<Tables, PlaceKey> = AHashMap::new();
+            let mut latest_of_all: Option<PlaceKey> = None;
+            for &index in &by_rank {
+                let conjunct = &mut conjuncts[index];
+                let mut at = place(conjunct, index);
+                if conjunct.plan.is_some() && at < owner_keys[index] {
+                    let guard =
+                        if conjunct.reads_unknown || conjunct.tables.len() > MAX_SUBSET_TABLES {
+                            latest_of_all
+                        } else {
+                            subsets(&conjunct.tables)
+                                .filter_map(|tables| latest.get(&tables).copied())
+                                .max()
+                        };
+                    if guard.is_some_and(|guard| guard > at) {
+                        conjunct.plan = None;
+                        cancelled = true;
+                        at = owner_keys[index];
+                    }
+                }
+                let entry = latest.entry(conjunct.tables.clone()).or_insert(at);
+                *entry = (*entry).max(at);
+                latest_of_all = latest_of_all.max(Some(at));
+            }
+            // A conjunct moving later must not pass the later ones it may
+            // share a loop with: the places of those, by table.
+            let mut later: AHashMap<NodeId, BTreeSet<PlaceKey>> = AHashMap::new();
+            let mut later_unknown: BTreeSet<PlaceKey> = BTreeSet::new();
+            let mut later_all: BTreeSet<PlaceKey> = BTreeSet::new();
+            for &index in by_rank.iter().rev() {
+                let conjunct = &mut conjuncts[index];
+                let mut at = place(conjunct, index);
+                let from = owner_keys[index];
+                if conjunct.plan.is_some() && at > from {
+                    let passes =
+                        |places: &BTreeSet<PlaceKey>| places.range(from..at).next().is_some();
+                    let guarded = if conjunct.reads_unknown {
+                        passes(&later_all)
+                    } else {
+                        passes(&later_unknown)
+                            || conjunct
+                                .tables
+                                .iter()
+                                .filter_map(|table| later.get(table))
+                                .any(passes)
+                    };
+                    if guarded {
+                        conjunct.plan = None;
+                        cancelled = true;
+                        at = from;
+                    }
+                }
+                if conjunct.reads_unknown {
+                    later_unknown.insert(at);
+                }
+                for &table in &conjunct.tables {
+                    later.entry(table).or_default().insert(at);
+                }
+                later_all.insert(at);
+            }
+            // A component moves whole.
+            let staying: AHashSet<(NodeId, usize)> = conjuncts
+                .iter()
+                .filter(|conjunct| conjunct.plan.is_none())
+                .map(|conjunct| conjunct.component)
+                .collect();
+            for conjunct in conjuncts.iter_mut() {
+                if conjunct.plan.is_some() && staying.contains(&conjunct.component) {
+                    conjunct.plan = None;
+                    cancelled = true;
+                }
+            }
+            if !cancelled {
+                return;
+            }
+        }
+    }
+
+    /// The tables `slots` read, sorted, each column followed down its plain
+    /// copies to a scan, `VALUES` or a table function; and whether some
+    /// column does not get there (it is computed, or it comes from a set
+    /// operation), so its tables are not known. `cache` keeps the table of
+    /// every column walked, across conjuncts: the queries nested in one
+    /// another share the chains of copies, so each chain is walked once.
+    ///
+    /// # Errors
+    /// - Reading an output column fails.
+    fn read_tables(
+        &self,
+        slots: &[Slot],
+        cache: &mut AHashMap<Slot, Option<NodeId>>,
+    ) -> Result<(Tables, bool), SbroadError> {
+        let mut tables = Tables::new();
+        let mut unknown = false;
+        for &slot in slots {
+            let mut column = RelColumn::new(slot.rel_id, slot.pos);
+            let mut path: SmallVec<[Slot; 8]> = SmallVec::new();
+            let table = loop {
+                let at = Slot::new(column.rel_id, column.position);
+                if let Some(&table) = cache.get(&at) {
+                    break table;
+                }
+                path.push(at);
+                let node = self.get_relation_node(column.rel_id)?;
+                if matches!(
+                    node,
+                    Relational::Union(_)
+                        | Relational::UnionAll(_)
+                        | Relational::Except(_)
+                        | Relational::Intersect(_)
+                ) {
+                    break None;
+                }
+                match self.column_source(column)? {
+                    Some(source) => column = source,
+                    None => {
+                        break matches!(
+                            node,
+                            Relational::ScanRelation(_)
+                                | Relational::Values(_)
+                                | Relational::ScanFunction(_)
+                        )
+                        .then_some(column.rel_id);
+                    }
+                }
+            };
+            for at in path {
+                cache.insert(at, table);
+            }
+            match table {
+                Some(table) if !tables.contains(&table) => tables.push(table),
+                Some(_) => {}
+                None => unknown = true,
+            }
+        }
+        tables.sort_unstable_by_key(|table| (table.arena_type(), table.offset()));
+        Ok((tables, unknown))
     }
 
     /// The deepest common place for the conjuncts `members` of `owner`, one
@@ -445,6 +732,43 @@ impl Plan {
             stack.extend(expr.expr_children());
         }
         Ok(true)
+    }
+
+    /// The conjunct of the existing filter or `ON` at `placement` that is the
+    /// equality `clause` with its columns moved by `columns`, if any.
+    ///
+    /// # Errors
+    /// - The owner at `placement` has no restriction.
+    fn stated_at(
+        &self,
+        placement: Placement,
+        clause: NodeId,
+        columns: &AHashMap<Slot, Slot>,
+        state: &PlanningState,
+    ) -> Result<Option<NodeId>, SbroadError> {
+        let (Placement::ExistingSelection(owner) | Placement::InnerJoinOn(owner)) = placement
+        else {
+            return Ok(None);
+        };
+        let Some(terms) = self.eq_terms(clause) else {
+            return Ok(None);
+        };
+        let moved = |term: &SourceTerm| match term {
+            SourceTerm::Slot(slot) => columns.get(slot).map(|&to| SourceTerm::Slot(to)),
+            other => Some(other.clone()),
+        };
+        let (Some(a), Some(b)) = (moved(&terms[0]), moved(&terms[1])) else {
+            return Ok(None);
+        };
+        Ok(state
+            .owner_restriction(owner)?
+            .clauses()
+            .iter()
+            .map(RestrictInfo::clause)
+            .find(|&stated| {
+                self.eq_terms(stated)
+                    .is_some_and(|[x, y]| (x == a && y == b) || (x == b && y == a))
+            }))
     }
 
     /// A copy of `clause` whose column references read the columns `columns`

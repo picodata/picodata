@@ -52,7 +52,7 @@ fn absorbed_equality_leaves_the_key_fixed() {
     let query = "SELECT count(*) FROM t5 WHERE a = b AND b = 1";
     insta::assert_snapshot!(explain_logical(&optimized(query, 0)).unwrap(), @r"
     projection (count(*)::int -> col_1)
-      selection ((t5.a::int = 1::int and t5.b::int = 1::int))
+      selection ((t5.b::int = 1::int and t5.a::int = 1::int))
         scan t5
     ");
     assert!(single_node(query, &[]));
@@ -82,7 +82,7 @@ fn common_pin_of_or_branches_fixes_the_key() {
     let query = "SELECT count(*) FROM t5 WHERE (a = 1 AND b = 2) OR (a = 1 AND b = 3)";
     insta::assert_snapshot!(explain_logical(&optimized(query, 0)).unwrap(), @r"
     projection (count(*)::int -> col_1)
-      selection ((((t5.a::int = 1::int and t5.b::int = 2::int) or (t5.a::int = 1::int and t5.b::int = 3::int)) and t5.a::int = 1::int))
+      selection ((t5.a::int = 1::int and ((t5.a::int = 1::int and t5.b::int = 2::int) or (t5.a::int = 1::int and t5.b::int = 3::int))))
         scan t5
     ");
     assert!(single_node(query, &[]));
@@ -331,7 +331,7 @@ fn current_user_outranks_a_parameter_as_the_pin() {
     plan.optimize().unwrap();
     insta::assert_snapshot!(explain_logical(&plan).unwrap(), @r"
     projection (count(*)::int -> col_1)
-      selection (($1::text = CurrentUser::text and t3.a::text = CurrentUser::text))
+      selection ((t3.a::text = CurrentUser::text and $1::text = CurrentUser::text))
         scan t3
     ");
 }

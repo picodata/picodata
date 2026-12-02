@@ -12,8 +12,11 @@ use crate::errors::SbroadError;
 use crate::ir::helpers::RepeatableState;
 use crate::ir::node::expression::Expression;
 use crate::ir::node::relational::{MutRelational, Relational};
-use crate::ir::node::{BoolExpr, Constant, Join, NodeId, Selection, SubQueryReference};
+use crate::ir::node::{
+    BoolExpr, Constant, Join, NodeId, Reference, ReferenceTarget, Selection, SubQueryReference,
+};
 use crate::ir::operator::{Bool, JoinKind};
+use crate::ir::transformation::equality_facts::{BindValue, Slot, SourceTerm};
 use crate::ir::transformation::restriction::RestrictInfo;
 use crate::ir::transformation::PlanningState;
 use crate::ir::tree::traversal::REL_CAPACITY;
@@ -21,6 +24,7 @@ use crate::ir::value::Value;
 use crate::ir::Plan;
 use ahash::{AHashMap, AHashSet};
 use smallvec::{smallvec, SmallVec};
+use std::collections::hash_map::Entry;
 
 /// Where clauses attach to the tree. Chosen during planning and consumed by
 /// [`Plan::apply_placements`] without repeating the placement search.
@@ -47,6 +51,81 @@ pub(super) type Passthroughs = Vec<(NodeId, SmallVec<[NodeId; 3]>)>;
 
 /// The node each placement materialized as.
 pub(super) type Hosts = AHashMap<Placement, NodeId>;
+
+/// Where a filter or an INNER `ON` stands in the order the local engine
+/// checks the conjuncts: by query, a `FROM` subquery (flattened or not)
+/// before the query it is part of; in a query, its `WHERE` and then the `ON`
+/// of each join, from the first join on, as the engine appends each `ON` to
+/// the `WHERE`. Keys of two queries apart from each other (a `UNION` arm,
+/// an `IN` subquery and its query) are ordered too, but no clause moves
+/// between them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(super) struct PlaceKey {
+    /// The query: its `Projection` in post-order.
+    scope: u32,
+    /// An `ON` comes after the `WHERE` of its query.
+    on: bool,
+    /// A `WHERE` in pre-order, an `ON` in post-order: the first join's first.
+    index: u32,
+}
+
+impl PlaceKey {
+    /// A place outside every query, as a `WHERE` of a DML statement.
+    const OUTER: u32 = u32::MAX;
+
+    /// Whether both places are of one query: the engine checks a conjunct
+    /// that reads no column and no subquery there before any row.
+    pub(super) fn same_query(self, other: Self) -> bool {
+        self.scope == other.scope
+    }
+}
+
+/// The [`PlaceKey`] of every filter, INNER join and query of a subtree.
+#[derive(Clone, Debug, Default)]
+pub(super) struct PlaceOrder {
+    owners: AHashMap<NodeId, PlaceKey>,
+    scopes: AHashMap<NodeId, u32>,
+}
+
+impl PlaceOrder {
+    /// The key of a `Selection` or an INNER `Join`; past every other one for
+    /// a node outside the subtree.
+    pub(super) fn owner(&self, owner: NodeId) -> PlaceKey {
+        self.owners.get(&owner).copied().unwrap_or(PlaceKey {
+            scope: PlaceKey::OUTER,
+            on: true,
+            index: u32::MAX,
+        })
+    }
+
+    /// Whether `owner` has a key of its own.
+    pub(super) fn knows(&self, owner: NodeId) -> bool {
+        self.owners.contains_key(&owner)
+    }
+
+    /// Record a new filter `host` planned at `placement`.
+    fn add(&mut self, placement: Placement, host: NodeId) {
+        if let Placement::NewSelection { .. } = placement {
+            let key = self.placement(placement);
+            self.owners.insert(host, key);
+        }
+    }
+
+    /// The key of `placement`: a new filter on a query's input is its
+    /// `WHERE`.
+    pub(super) fn placement(&self, placement: Placement) -> PlaceKey {
+        match placement {
+            Placement::ExistingSelection(owner) | Placement::InnerJoinOn(owner) => {
+                self.owner(owner)
+            }
+            Placement::NewSelection { parent, .. } => PlaceKey {
+                scope: self.scopes.get(&parent).copied().unwrap_or(PlaceKey::OUTER),
+                on: false,
+                index: 0,
+            },
+        }
+    }
+}
 
 impl Plan {
     /// Attach every group of `grouped` at its placement, dropping the `dropped`
@@ -98,7 +177,19 @@ impl Plan {
                 state,
             )?;
             hosts.insert(placement, rel);
-            attached.extend(ids.into_iter().map(|clause| (rel, clause)));
+            state.place_order.add(placement, rel);
+            // A clause equal to an earlier one of the condition is not added.
+            let present: AHashSet<NodeId> = state
+                .owner_restriction(rel)?
+                .clauses()
+                .iter()
+                .map(RestrictInfo::clause)
+                .collect();
+            attached.extend(
+                ids.into_iter()
+                    .filter(|clause| present.contains(clause))
+                    .map(|clause| (rel, clause)),
+            );
         }
         if let Some(facts) = state.facts.as_mut() {
             facts.register_passthroughs(&passthroughs);
@@ -127,7 +218,7 @@ impl Plan {
     /// the planned filter nodes. Only a fold may drop conjuncts or have no
     /// clauses. Record each inserted chain in `passthroughs` as
     /// `(child, inserted_nodes)`. The owner's restriction follows: `derived`
-    /// is appended, `dropped` removed. Return the node whose filter /
+    /// is added by rank, `dropped` removed. Return the node whose filter /
     /// condition changed.
     ///
     /// # Errors
@@ -148,7 +239,7 @@ impl Plan {
             "placement: a new filter drops nothing and is never empty"
         );
         Ok(match placement {
-            // Keep the remaining conjuncts and append the new ones.
+            // Keep the remaining conjuncts and add the new ones by rank.
             Placement::ExistingSelection(selection) => {
                 let Relational::Selection(Selection { filter, .. }) =
                     self.get_relation_node(selection)?
@@ -163,7 +254,8 @@ impl Plan {
                     unreachable!("caller checked Selection");
                 };
                 *filter_id = filter;
-                self.sync_condition_subqueries(selection, filter)?;
+                let clauses = state.owner_restriction(selection)?.clauses();
+                self.sync_condition_subqueries(selection, filter, clauses)?;
                 selection
             }
             // An INNER join emits only pairs that satisfy ON. An outer join
@@ -182,7 +274,8 @@ impl Plan {
                     unreachable!("caller checked Join");
                 };
                 *condition_id = condition;
-                self.sync_condition_subqueries(join, condition)?;
+                let clauses = state.owner_restriction(join)?.clauses();
+                self.sync_condition_subqueries(join, condition, clauses)?;
                 join
             }
             Placement::NewSelection { parent, child } => {
@@ -205,11 +298,12 @@ impl Plan {
         derived: Vec<RestrictInfo>,
         state: &mut PlanningState,
     ) -> Result<NodeId, SbroadError> {
+        let derived = self.merge_clauses(derived);
         let filter = self.and_of(derived.iter().map(RestrictInfo::clause).collect())?;
         self.remember_in_lists(filter)?;
         let new_sel = self.add_select(child, filter)?;
         // `add_select` starts with no subqueries: the filter's own come next.
-        self.sync_condition_subqueries(new_sel, filter)?;
+        self.sync_condition_subqueries(new_sel, filter, &derived)?;
         if let Some(restrictions) = state.restrictions.as_mut() {
             restrictions.extend(new_sel, derived);
         }
@@ -217,7 +311,8 @@ impl Plan {
     }
 
     /// Make the `subqueries` of `owner`, a `Selection` or `Join`, list exactly
-    /// the subqueries its `condition` references, each once: the ones it
+    /// the subqueries its `condition`, of the conjuncts `clauses`, references,
+    /// each once: the ones it
     /// keeps stay in their order, new ones follow in the order the condition
     /// first names them. Rebuilt from the final condition rather than by
     /// removing a leaving clause's subqueries, since a kept clause may
@@ -233,10 +328,16 @@ impl Plan {
         &mut self,
         owner: NodeId,
         condition: NodeId,
+        clauses: &[RestrictInfo],
     ) -> Result<(), SbroadError> {
-        let refs = self.get_sq_refs_from_subtree(condition)?;
+        // Most conditions reference no subquery, as their clauses tell
+        // without a walk of the condition: nothing to walk or hash.
+        let refs = if clauses.iter().all(|info| info.subqueries().is_empty()) {
+            Vec::new()
+        } else {
+            self.get_sq_refs_from_subtree(condition)?
+        };
         let current = self.get_relation_subqueries(owner)?;
-        // Most conditions reference no subquery: nothing to hash.
         if refs.is_empty() {
             if !current.is_empty() {
                 self.set_relational_subqueries(owner, Vec::new());
@@ -275,48 +376,161 @@ impl Plan {
     }
 
     /// The existing filter / condition `base` of `owner` without its `dropped`
-    /// conjuncts and with `derived` folded on; `true` when nothing remains.
-    /// The owner's restriction gets the same edit: the dropped sources leave
-    /// it and `derived` is appended. When no old conjunct survives (all were
-    /// dropped, or only a bare `true` that the fold replaces), the restriction
-    /// is `derived` (or the new `true`) alone.
+    /// conjuncts and with `derived` added, each conjunct by its rank, see
+    /// [`Plan::merge_clauses`]; `true` when nothing remains. The owner's
+    /// restriction gets the same conjuncts in the same order.
     ///
     /// # Errors
+    /// - `owner` has no restriction.
     /// - Reading an expression or building the `AND` fails.
     fn rebuild_condition(
         &mut self,
         owner: NodeId,
         base: NodeId,
         dropped: Option<&AHashSet<NodeId>>,
-        mut derived: Vec<RestrictInfo>,
+        derived: Vec<RestrictInfo>,
         state: &mut PlanningState,
     ) -> Result<NodeId, SbroadError> {
-        let clauses: Vec<NodeId> = derived.iter().map(RestrictInfo::clause).collect();
-        let (condition, kept_none) = match self.without_conjuncts(owner, base, dropped, state)? {
-            // Fold onto the remaining condition; a bare `true` may be replaced.
-            Some(kept) => self.fold_onto(kept, clauses)?,
-            None if clauses.is_empty() => {
-                let true_id = self.add_const(Value::Boolean(true));
-                // TODO: drop the bare `true` from restrictions? It restricts
-                // nothing and is kept only to match `RestrictionBuilder`, which
-                // records it too; skip it there as well if removed.
-                derived.push(RestrictInfo::columnless(true_id));
-                (true_id, true)
-            }
-            None => (self.and_of(clauses)?, true),
+        let current = state.owner_restriction(owner)?.clauses();
+        // Sources are conjuncts of this very condition, read at analysis. A
+        // conjunct may repeat through one shared node (`x <> false and x <>
+        // false` folded to `x and x`), so count nodes, not occurrences.
+        debug_assert!(
+            dropped.is_none_or(|dropped| dropped
+                .iter()
+                .all(|id| current.iter().any(|clause| clause.clause() == *id))),
+            "placement: a dropped conjunct is no conjunct of {base:?}"
+        );
+        let mut clauses: Vec<RestrictInfo> = current
+            .iter()
+            .filter(|info| dropped.is_none_or(|dropped| !dropped.contains(&info.clause())))
+            // A bare `true` (a join on `true`) gives way to a new conjunct.
+            .filter(|info| derived.is_empty() || !self.is_true(info.clause()))
+            .cloned()
+            .collect();
+        clauses.extend(derived);
+        let mut clauses = self.merge_clauses(clauses);
+        let condition = if clauses.is_empty() {
+            let true_id = self.add_const(Value::Boolean(true));
+            // TODO: drop the bare `true` from restrictions? It restricts
+            // nothing and is kept only to match `RestrictionBuilder`, which
+            // records it too; skip it there as well if removed.
+            clauses.push(RestrictInfo::columnless(true_id));
+            true_id
+        } else if clauses
+            .iter()
+            .map(RestrictInfo::clause)
+            .eq(current.iter().map(RestrictInfo::clause))
+        {
+            base
+        } else {
+            // New `AND` nodes only: a kept conjunct may be shared.
+            self.and_of(clauses.iter().map(RestrictInfo::clause).collect())?
         };
         if let Some(restrictions) = state.restrictions.as_mut() {
-            if kept_none {
-                restrictions.set(owner, derived);
-            } else {
-                if let Some(dropped) = dropped {
-                    restrictions.retain(owner, |clause| !dropped.contains(&clause));
-                }
-                restrictions.extend(owner, derived);
-            }
+            restrictions.set(owner, clauses);
         }
         self.remember_in_lists(condition)?;
         Ok(condition)
+    }
+
+    /// `clauses` of one condition, ordered by rank, the ones of a rank in
+    /// their order. The local engine checks conjuncts in this order, so a
+    /// conjunct of the query stays after the ones it was written after: they
+    /// may guard it (`b <> 2 AND 10 / (b - 2) > 1`).
+    ///
+    /// Of two equal `term = term` equalities only the earlier one stays, as
+    /// the later one filters nothing more; it keeps the lower rank, but the
+    /// rank of a conjunct of the query over 0, which a clause added on its
+    /// own guards nothing for.
+    fn merge_clauses(&self, clauses: Vec<RestrictInfo>) -> Vec<RestrictInfo> {
+        // A few equalities a condition: a scan, no hashing; a map past those.
+        const SCAN: usize = 16;
+        let mut merged: Vec<RestrictInfo> = Vec::with_capacity(clauses.len());
+        let mut scanned: Vec<([SourceTerm; 2], usize)> = Vec::new();
+        let mut equalities: AHashMap<[SourceTerm; 2], usize> = AHashMap::new();
+        for info in clauses {
+            if let Some(terms) = self.eq_terms(info.clause()) {
+                let same = |[a, b]: &[SourceTerm; 2]| {
+                    (*a == terms[0] && *b == terms[1]) || (*a == terms[1] && *b == terms[0])
+                };
+                let found = if equalities.is_empty() {
+                    scanned
+                        .iter()
+                        .find(|(seen, _)| same(seen))
+                        .map(|&(_, index)| index)
+                } else {
+                    let reversed = [terms[1].clone(), terms[0].clone()];
+                    equalities
+                        .get(&terms)
+                        .or_else(|| equalities.get(&reversed))
+                        .copied()
+                };
+                if let Some(index) = found {
+                    let other = &merged[index];
+                    let (low, high) = if other.rank() <= info.rank() {
+                        (other.rank(), info.rank())
+                    } else {
+                        (info.rank(), other.rank())
+                    };
+                    let rank = if low == 0 { high } else { low };
+                    if other.rank() != rank && info.rank() == rank {
+                        merged[index] = info;
+                    } else {
+                        merged[index] = other.clone().with_rank(rank);
+                    }
+                    continue;
+                }
+                if equalities.is_empty() && scanned.len() < SCAN {
+                    scanned.push((terms, merged.len()));
+                } else {
+                    equalities.extend(scanned.drain(..));
+                    equalities.insert(terms, merged.len());
+                }
+            }
+            merged.push(info);
+        }
+        merged.sort_by_key(RestrictInfo::rank);
+        merged
+    }
+
+    /// The two terms of a `term = term` equality of columns, constants and
+    /// bind values; `None` for any other clause.
+    pub(super) fn eq_terms(&self, clause: NodeId) -> Option<[SourceTerm; 2]> {
+        let Ok(Expression::Bool(BoolExpr {
+            op: Bool::Eq,
+            left,
+            right,
+        })) = self.get_expression_node(clause)
+        else {
+            return None;
+        };
+        let term = |id: NodeId| {
+            Some(match self.get_expression_node(id).ok()? {
+                Expression::Reference(Reference {
+                    target: ReferenceTarget::Single(rel_id),
+                    position,
+                    ..
+                }) => SourceTerm::Slot(Slot::new(*rel_id, *position)),
+                Expression::Constant(Constant { value }) => SourceTerm::Const(value.clone()),
+                Expression::Parameter(parameter) => {
+                    SourceTerm::Bind(BindValue::Param(parameter.index))
+                }
+                Expression::CurrentUser(_) => SourceTerm::Bind(BindValue::CurrentUser),
+                _ => return None,
+            })
+        };
+        Some([term(*left)?, term(*right)?])
+    }
+
+    /// Whether `clause` is a bare `true`.
+    fn is_true(&self, clause: NodeId) -> bool {
+        matches!(
+            self.get_expression_node(clause),
+            Ok(Expression::Constant(Constant {
+                value: Value::Boolean(true)
+            }))
+        )
     }
 
     /// Link `condition` in the undo log to its form with every conjunct
@@ -401,46 +615,6 @@ impl Plan {
         self.add_bool(left, Bool::In, row)
     }
 
-    /// `owner`'s condition `base` without its `dropped` top-level conjuncts,
-    /// the rest `AND`ed in their order; `None` when none remain. The conjuncts
-    /// come from `owner`'s restriction, still unchanged here. Builds new `AND`
-    /// nodes only and never changes a kept conjunct, which another node may
-    /// share.
-    ///
-    /// # Errors
-    /// - `owner` has no restriction.
-    /// - Building the `AND` fails.
-    fn without_conjuncts(
-        &mut self,
-        owner: NodeId,
-        base: NodeId,
-        dropped: Option<&AHashSet<NodeId>>,
-        state: &PlanningState,
-    ) -> Result<Option<NodeId>, SbroadError> {
-        let Some(dropped) = dropped.filter(|dropped| !dropped.is_empty()) else {
-            return Ok(Some(base));
-        };
-        let clauses = state.owner_restriction(owner)?.clauses();
-        let kept: Vec<NodeId> = clauses
-            .iter()
-            .map(RestrictInfo::clause)
-            .filter(|clause| !dropped.contains(clause))
-            .collect();
-        // Sources are conjuncts of this very condition, read at analysis. A
-        // conjunct may repeat through one shared node (`x <> false and x <>
-        // false` folded to `x and x`), so count nodes, not occurrences.
-        debug_assert!(
-            dropped
-                .iter()
-                .all(|id| clauses.iter().any(|clause| clause.clause() == *id)),
-            "placement: a dropped conjunct is no conjunct of {base:?}"
-        );
-        if kept.is_empty() {
-            return Ok(None);
-        }
-        self.and_of(kept).map(Some)
-    }
-
     /// Relink `parent` from `child` to `spliced` (the top of the inserted chain),
     /// retargeting the parent's restriction too, even when it gains no clause.
     /// The caller must register the inserted nodes as passthroughs of `child`
@@ -459,28 +633,6 @@ impl Plan {
             restrictions.retarget(parent, child, spliced);
         }
         Ok(())
-    }
-
-    /// Fold `clauses` onto an existing filter / condition `base`. A bare `true`
-    /// base (a join on `true`) is replaced rather than kept as `true AND ...`;
-    /// the flag tells whether it was.
-    fn fold_onto(
-        &mut self,
-        base: NodeId,
-        clauses: Vec<NodeId>,
-    ) -> Result<(NodeId, bool), SbroadError> {
-        if clauses.is_empty() {
-            return Ok((base, false));
-        }
-        if matches!(
-            self.get_expression_node(base)?,
-            Expression::Constant(Constant {
-                value: Value::Boolean(true)
-            })
-        ) {
-            return Ok((self.and_of(clauses)?, true));
-        }
-        Ok((self.concat_and_fold(base, clauses)?, false))
     }
 
     /// Fold `clauses` together with `AND`, left to right. `clauses` is never empty.
@@ -518,22 +670,84 @@ impl Plan {
         })
     }
 
+    /// The [`PlaceOrder`] of the subtree at `top_id`, in one walk.
+    pub(super) fn place_order(&self, top_id: NodeId) -> PlaceOrder {
+        // The query of each owner, by its `Projection`, until every query
+        // has its number.
+        let mut owners: AHashMap<NodeId, (Option<NodeId>, bool, u32)> = AHashMap::new();
+        let mut scopes: AHashMap<NodeId, u32> = AHashMap::new();
+        let mut seen: AHashSet<NodeId> = AHashSet::with_capacity(REL_CAPACITY);
+        let (mut selections, mut joins, mut queries) = (0_u32, 0_u32, 0_u32);
+        // `(node, its query, children done)`.
+        let mut stack: Vec<(NodeId, Option<NodeId>, bool)> = vec![(top_id, None, false)];
+        while let Some((node, scope, done)) = stack.pop() {
+            let Ok(rel) = self.get_relation_node(node) else {
+                continue;
+            };
+            if done {
+                match rel {
+                    Relational::Join(Join {
+                        kind: JoinKind::Inner,
+                        ..
+                    }) => {
+                        owners.insert(node, (scope, true, joins));
+                        joins += 1;
+                    }
+                    Relational::Projection(_) => {
+                        scopes.insert(node, queries);
+                        queries += 1;
+                    }
+                    _ => {}
+                }
+                continue;
+            }
+            // A shared CTE body is one query, numbered at its first use.
+            if !seen.insert(node) {
+                continue;
+            }
+            if let Relational::Selection(_) = rel {
+                owners.insert(node, (scope, false, selections));
+                selections += 1;
+            }
+            let inner = if let Relational::Projection(_) = rel {
+                Some(node)
+            } else {
+                scope
+            };
+            stack.push((node, scope, true));
+            let children: SmallVec<[NodeId; 4]> = self.nodes.rel_iter(node).collect();
+            stack.extend(
+                children
+                    .into_iter()
+                    .rev()
+                    .map(|child| (child, inner, false)),
+            );
+        }
+        let owners = owners
+            .into_iter()
+            .map(|(owner, (scope, on, index))| {
+                let scope = scope.map_or(PlaceKey::OUTER, |query| scopes[&query]);
+                (owner, PlaceKey { scope, on, index })
+            })
+            .collect();
+        PlaceOrder { owners, scopes }
+    }
+
     /// Child -> parent map over the subtree at `top_id`. `rel_iter` visits
     /// referenced subquery bodies too, so a scan inside an `IN` body resolves to
     /// its own enclosing filter.
     pub(super) fn rel_parents(&self, top_id: NodeId) -> AHashMap<NodeId, NodeId> {
         let mut parents: AHashMap<NodeId, NodeId> = AHashMap::with_capacity(REL_CAPACITY);
-        let mut seen: AHashSet<NodeId> = AHashSet::with_capacity(REL_CAPACITY);
         let mut stack = Vec::with_capacity(REL_CAPACITY);
         stack.push(top_id);
         while let Some(node) = stack.pop() {
-            if !seen.insert(node) {
-                // A shared CTE body has several call sites; keep the first parent.
-                continue;
-            }
             for child in self.nodes.rel_iter(node) {
-                parents.entry(child).or_insert(node);
-                stack.push(child);
+                // A shared CTE body has several call sites: the first parent
+                // is kept, and the body is walked once.
+                if let Entry::Vacant(entry) = parents.entry(child) {
+                    entry.insert(node);
+                    stack.push(child);
+                }
             }
         }
         parents

@@ -209,6 +209,7 @@ test-rs-sql:
 		-E 'package(sql-frontend) & test(/block_query_union_all_false_branch_has_no_motions/)' \
 		-E 'package(sql-planner) & test(/redistribution::scalar_aggregate_(on_single_shard_join|over_false)_under_union_all/)' \
 		-E 'package(sql-planner) & test(/transformation::(enrich|push_down)_restrictions/)' \
+		-E 'package(sql-planner) & test(/transformation::conjunct_order/)' \
 		-E 'package(sql-planner) & test(/prepared_sharding_key_pushed_below_global_join_stays_single_node/)' \
 		-E 'package(sql-planner) & test(/redistribution::conjunct_proof/)' \
 		-E 'package(sql-planner) & test(/redistribution::value_forms/)' \

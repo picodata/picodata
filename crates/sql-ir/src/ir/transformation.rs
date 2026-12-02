@@ -300,6 +300,11 @@ pub struct PlanningState {
     /// per AddMotions run (it adds no owners).
     #[cfg_attr(not(feature = "enrich_restrictions"), allow(dead_code))]
     pub(crate) where_over: AHashMap<NodeId, NodeId>,
+    /// Where each filter and INNER `ON` stands in the order the local engine
+    /// checks the conjuncts: built with the ranks, and a filter a pass adds
+    /// joins it.
+    #[cfg(feature = "enrich_restrictions")]
+    pub(in crate::ir::transformation) place_order: placement::PlaceOrder,
 }
 
 impl PlanningState {

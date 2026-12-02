@@ -220,7 +220,7 @@ fn a_one_sided_or_stays_in_the_on() {
     );
     assert_snapshot!(logical(&plan), @r"
     projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d, t2.e::int -> e, t2.f::int -> f, t2.g::int -> g, t2.h::int -> h)
-      join on (((t2.f::int = 1::int or t2.g::int = 2::int) and t.a::int = t2.e::int))
+      join on ((t.a::int = t2.e::int and (t2.f::int = 1::int or t2.g::int = 2::int)))
         scan t
         scan t2
     ");
@@ -1022,7 +1022,7 @@ fn a_subquery_moved_into_the_on_of_a_pinned_join_stays_in_place() {
     ), @r"
     projection (x.a::int -> a)
       selection (true::bool)
-        join on ((ROW(y.b::int, x.a::int) = ROW(1::int, 1::int) and y.a::int in ROW($0)) or ROW(y.b::int, x.b::int, x.a::int) = ROW(1::int, 2::int, 1::int))
+        join on ((ROW(x.a::int, y.b::int) = ROW(1::int, 1::int) and y.a::int in ROW($0)) or ROW(x.a::int, x.b::int, y.b::int) = ROW(1::int, 2::int, 1::int))
           scan t5 -> x
           motion [policy: segment([ref(b)]), program: ReshardIfNeeded]
             projection (y.bucket_id::int -> bucket_id, y.a::int -> a, y.b::int -> b)
@@ -1040,7 +1040,7 @@ fn a_subquery_moved_into_the_on_of_a_pinned_join_stays_in_place() {
     ), @r"
     projection (x.a::int -> a)
       selection (true::bool)
-        join on ((x.b::int = y.b::int and x.a::int = 1::int and y.a::int in ROW($0)) or (x.b::int = y.b::int and ROW(x.b::int, x.a::int) = ROW(2::int, 1::int)))
+        join on ((x.b::int = y.b::int and x.a::int = 1::int and y.a::int in ROW($0)) or (x.b::int = y.b::int and ROW(x.a::int, x.b::int) = ROW(1::int, 2::int)))
           scan t5 -> x
           motion [policy: full, program: ReshardIfNeeded]
             projection (y.bucket_id::int -> bucket_id, y.a::int -> a, y.b::int -> b)
@@ -1276,7 +1276,7 @@ fn a_clause_sharing_one_reference_node_enters_the_on() {
         scan
           projection (t1.c::int -> c0, t1.b::int -> c1)
             selection (true::bool)
-              join on ((t0.e::int = t1.b::int and (t1.c::int = $1::int or t1.c::int = t1.c::int or t1.c::int = t1.a::int or t1.c::int = $2::int or t1.c::int = t1.c::int or t1.b::int >= t1.a::int)))
+              join on ((t1.b::int = t0.e::int and (t1.c::int = $1::int or t1.c::int = t1.c::int or t1.c::int = t1.a::int or t1.c::int = $2::int or t1.c::int = t1.c::int or t1.b::int >= t1.a::int)))
                 scan t2 -> t0
                 scan t -> t1
     ");
