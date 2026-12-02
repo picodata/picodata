@@ -406,7 +406,9 @@ impl PretendCluster {
 
     /// Dumps diagnostics info for the panic messages.
     pub fn dump_state(&self) -> String {
-        self.dump_state_with_trace_tail(usize::MAX)
+        // Note that we cannot show the full trace because of tarantool's log
+        // line limit.
+        self.dump_state_with_trace_tail(180)
     }
 
     /// Dumps diagnostics info for the panic messages.

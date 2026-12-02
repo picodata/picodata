@@ -305,8 +305,8 @@ pub fn do_action(cluster: &PretendCluster, mut action: PretendAction) {
 /// Enumerates every `PretendAction` available in the `cluster` as this moment.
 ///
 /// The actions are returned in a deterministic order.
-pub fn determine_potential_actions(cluster: &PretendCluster) -> Vec<PretendAction> {
-    let mut actions = Vec::new();
+pub fn determine_potential_actions(cluster: &PretendCluster) -> PotentialActions {
+    let mut actions = PotentialActions::default();
 
     for (name, instance) in cluster.pretend_instances.borrow().iter() {
         if instance.is_down() {
@@ -314,7 +314,7 @@ pub fn determine_potential_actions(cluster: &PretendCluster) -> Vec<PretendActio
         }
 
         if !instance.cas_outbox.borrow().is_empty() {
-            actions.push(PretendAction::ResolveCasRequest {
+            actions.regular.push(PretendAction::ResolveCasRequest {
                 instance: name.clone(),
                 outcome: None,
             });
@@ -322,7 +322,7 @@ pub fn determine_potential_actions(cluster: &PretendCluster) -> Vec<PretendActio
 
         let applied = instance.applied_index.get();
         if applied < cluster.raft_log.last_index() {
-            actions.push(PretendAction::AdvanceGlobal {
+            actions.regular.push(PretendAction::AdvanceGlobal {
                 instance: name.clone(),
                 index: applied + 1,
                 dmls: None,
@@ -331,7 +331,7 @@ pub fn determine_potential_actions(cluster: &PretendCluster) -> Vec<PretendActio
 
         let lsn = instance.sharded_lsn.get();
         if lsn < instance.sharded_wal.len() && !instance.sharded_replication_paused.get() {
-            actions.push(PretendAction::AdvanceSharded {
+            actions.regular.push(PretendAction::AdvanceSharded {
                 instance: name.clone(),
                 lsn: lsn + 1,
                 entry: None,
@@ -339,14 +339,14 @@ pub fn determine_potential_actions(cluster: &PretendCluster) -> Vec<PretendActio
         }
 
         if !instance.unstable_wal.borrow().is_empty() {
-            actions.push(PretendAction::CommitWalWrite {
+            actions.regular.push(PretendAction::CommitWalWrite {
                 instance: name.clone(),
                 outcome: None,
             });
         }
 
         if let Some(request) = instance.rpc_inbox.borrow().front() {
-            actions.push(PretendAction::DeliverRpc {
+            actions.regular.push(PretendAction::DeliverRpc {
                 instance: name.clone(),
                 proc_name: request.request.proc,
                 outcome: None,
@@ -354,22 +354,34 @@ pub fn determine_potential_actions(cluster: &PretendCluster) -> Vec<PretendActio
         }
 
         if is_governor_poke_enabled(instance) {
-            actions.push(PretendAction::GovernorPoke {
+            actions.regular.push(PretendAction::GovernorPoke {
                 instance: name.clone(),
             });
         }
 
         if cluster.storage_ref_probability.get() > 0.0 {
             if !instance.move_started.get() && !instance.move_queued.get() {
-                actions.push(PretendAction::RequestStorageRef {
+                actions.storage_refs.push(PretendAction::RequestStorageRef {
                     instance: name.clone(),
                 });
             }
 
             if instance.storage_refs.get() > 0 {
-                actions.push(PretendAction::DropStorageRef {
+                let drop = PretendAction::DropStorageRef {
                     instance: name.clone(),
-                });
+                };
+                if instance
+                    .all_fibers()
+                    .iter()
+                    .any(|fiber| matches!(fiber.state(), FiberState::WaitStorageRefsDrained { .. }))
+                {
+                    // Only add storage ref drops to the regular pool if
+                    // somebody is actually waiting for refs to be dropped.
+                    // Otherwise the simulation could go into idle spinning.
+                    actions.regular.push(drop);
+                } else {
+                    actions.storage_refs.push(drop);
+                }
             }
         }
     }
@@ -377,7 +389,7 @@ pub fn determine_potential_actions(cluster: &PretendCluster) -> Vec<PretendActio
     for (instance, fiber) in cluster.all_fibers() {
         let state = fiber.state();
         if is_wait_satisfiable(&instance, &state) {
-            actions.push(PretendAction::SatisfyWait {
+            actions.regular.push(PretendAction::SatisfyWait {
                 fiber: fiber.id.clone(),
                 state: state.snapshot(),
             });
@@ -386,7 +398,10 @@ pub fn determine_potential_actions(cluster: &PretendCluster) -> Vec<PretendActio
         if state.is_wait_timeoutable()
             && !(cluster.timeout_each_wait_once.get() && cluster.was_wait_timed_out(&fiber))
         {
-            actions.push(PretendAction::TimeoutWait {
+            if !state.is_idle_wait() {
+                actions.have_non_idle_timeouts = true;
+            }
+            actions.timeouts.push(PretendAction::TimeoutWait {
                 fiber: fiber.id.clone(),
                 state: state.snapshot(),
             });
@@ -394,6 +409,28 @@ pub fn determine_potential_actions(cluster: &PretendCluster) -> Vec<PretendActio
     }
 
     actions
+}
+
+#[derive(Default, Debug)]
+pub struct PotentialActions {
+    /// All kinds of actions being performed on the simulated cluster except
+    /// for ones which go into separate fields bellow.
+    regular: Vec<PretendAction>,
+
+    /// Just the `TimeoutWait` actions. These are stored separately because we
+    /// pick from those based on a separate schedule.
+    timeouts: Vec<PretendAction>,
+
+    /// Whether either timeout pool has a non-idle wait.
+    have_non_idle_timeouts: bool,
+
+    /// Just the `RequestStorageRef` actions.
+    /// These are stored separately because they are special "world" actions
+    /// which simulate user behavior and don't affect convergence otherwise.
+    ///
+    /// Note that `DropStorageRef` does go into `regular` because it does affect
+    /// convergence - it unblocks move locks.
+    storage_refs: Vec<PretendAction>,
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -421,44 +458,19 @@ pub fn determine_potential_actions(cluster: &PretendCluster) -> Vec<PretendActio
 /// timeout probability is 0.
 pub fn step_once(cluster: &PretendCluster) -> bool {
     let actions = determine_potential_actions(cluster);
-    if actions.is_empty() {
-        // No more actions, simulation converged
-        return false;
-    }
 
-    // Timeouts and storage refs are drawn from pools of their own: a step
-    // first decides *whether* it times something out, and only then which wait,
-    // that way the injected timeout rate doesn't depend on how many fibers
-    // happen to be parked right now.
-    let mut regular = vec![];
-    let mut timeouts = vec![];
-    let mut storage_refs = vec![];
-    let mut have_non_idle_timeouts = false;
-    for action in actions {
-        match &action {
-            PretendAction::TimeoutWait { state, .. } => {
-                if !state.is_idle_wait() {
-                    have_non_idle_timeouts = true;
-                }
-                timeouts.push(action);
-            }
-            PretendAction::RequestStorageRef { .. } => storage_refs.push(action),
-            _ => regular.push(action),
-        }
-    }
+    let have_regular = !actions.regular.is_empty();
+    let have_timeouts = !actions.timeouts.is_empty();
 
-    let have_regular = !regular.is_empty();
-    let have_timeouts = !timeouts.is_empty();
-    // RequestStorageRef is a "world" action or a simulated external event, it's
-    // not necessary for convergence, so there's a separate queue for these
-    // events with a lower priority.
-    let have_storage_refs = !storage_refs.is_empty();
-
-    if !have_regular && !have_non_idle_timeouts {
+    if !have_regular && !actions.have_non_idle_timeouts {
         // Only idle waits remain, simulation converged
         return false;
     }
 
+    // RequestStorageRef is a "world" action or a simulated external event, it's
+    // not necessary for convergence, so there's a separate queue for these
+    // events with a lower priority.
+    let have_storage_refs = !actions.storage_refs.is_empty();
     let p_storage_ref = cluster.storage_ref_probability.get();
 
     let take_timeout =
@@ -478,11 +490,11 @@ pub fn step_once(cluster: &PretendCluster) -> bool {
 
         // Note: if timeout_each_wait_once is enabled, the `timeouts` only contains
         // unique timeouts which haven't been picked before.
-        candidates = timeouts;
+        candidates = actions.timeouts;
     } else if have_storage_refs && cluster.roll(p_storage_ref) {
-        candidates = storage_refs;
+        candidates = actions.storage_refs;
     } else {
-        candidates = regular;
+        candidates = actions.regular;
     }
 
     // Pick a random action
@@ -511,9 +523,6 @@ pub const MAX_SAFE_ITERATIONS: usize = 50_000;
 /// Simulation considered to be live-locked after this many iterations with no
 /// change in any state.
 const MAX_STEPS_WITHOUT_PROGRESS: usize = 20;
-
-/// How many trailing trace entries a livelock report prints.
-const LIVELOCK_TRACE_TAIL: usize = 200;
 
 /// Run the `cluster` simulation until cluster is resting.
 pub fn run_until_converged(cluster: &PretendCluster) {
@@ -656,13 +665,6 @@ pub fn assert_converged(instance: &PretendInstance) {
         panic_message("converged while still holding the storage move lock",),
     );
 
-    assert_eq!(
-        instance.storage_refs.get(),
-        0,
-        "{}",
-        panic_message("converged while still holding the storage refs",),
-    );
-
     let this_replicaset = topology_ref.this_replicaset();
     assert_eq!(
         this_replicaset.current_bucket_state_version,
@@ -803,6 +805,6 @@ fn assert_step_was_not_a_livelock(cluster: &PretendCluster) {
     assert!(
         steps < MAX_STEPS_WITHOUT_PROGRESS,
         "simulation: livelock — {steps} steps in a row changed nothing about the world\n{}",
-        cluster.dump_state_with_trace_tail(LIVELOCK_TRACE_TAIL),
+        cluster.dump_state(),
     );
 }
