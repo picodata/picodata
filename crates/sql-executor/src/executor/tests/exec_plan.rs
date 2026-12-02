@@ -73,6 +73,13 @@ fn execution_plan_clone_shares_ir_until_mutation() {
 }
 
 #[test]
+fn request_id_text_is_the_hyphenated_uuid() {
+    let plan = ExecutionPlan::new(Plan::default());
+    assert_eq!(plan.get_request_id(), plan.get_request_uuid().to_string());
+    assert_eq!(plan.clone().get_request_id(), plan.get_request_id());
+}
+
+#[test]
 fn update_delete_tuple_len_overlay_keeps_ir_intact() {
     let plan = sql_to_optimized_ir(r#"explain (logical) update "t" set "a" = 1"#, vec![]);
     let mut exec_plan = ExecutionPlan::new(plan);

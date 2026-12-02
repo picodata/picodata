@@ -4,8 +4,8 @@ use std::rc::Rc;
 
 use ahash::{AHashMap, AHashSet};
 use itertools::Itertools;
-use rustc_hash::FxHashSet;
 use smol_str::{format_smolstr, SmolStr};
+use uuid::fmt::Hyphenated;
 use uuid::Uuid;
 
 use crate::errors::{Entity, SbroadError};
@@ -18,7 +18,6 @@ use crate::executor::vtable::{VirtualTable, VirtualTableMap};
 use crate::executor::Buckets;
 use crate::ir::bucket::BucketSet;
 use crate::ir::columns::RelColumn;
-use crate::ir::helpers::RepeatableState;
 use crate::ir::node::expression::Expression;
 use crate::ir::node::relational::Relational;
 use crate::ir::node::{
@@ -83,15 +82,12 @@ impl SerializeAsEmptyState {
 }
 
 /// Wrapper over `Plan` containing `vtables` map.
-/// A map keyed by node ids of the plan. The keys do not come from the
-/// user, so the map uses fixed hash seeds and costs nothing to create.
-type NodeMap<V> = HashMap<NodeId, V, RepeatableState>;
-
 #[derive(Debug, Default, Clone)]
 pub struct ExecutionPlan {
     request_id: Uuid,
-    /// Text form of `request_id`, formatted on first use.
-    request_id_text: OnceCell<String>,
+    /// Text form of `request_id`, formatted on first use. A fixed buffer
+    /// keeps the clone of the plan free of allocations.
+    request_id_text: OnceCell<[u8; Hyphenated::LENGTH]>,
     /// IR plan contains motions.
     pub(crate) plan: Rc<Plan>,
     /// Virtual tables for `Motion` nodes.
@@ -102,7 +98,7 @@ pub struct ExecutionPlan {
     /// SQL parameter count for the currently selected `plan_id`.
     plan_id_sql_parameter_count: Option<usize>,
     /// Delete tuple lengths calculated for sharded updates during execution.
-    update_delete_tuple_lens: NodeMap<usize>,
+    update_delete_tuple_lens: Vec<(NodeId, usize)>,
     /// Read-only bucket predicate overlay for local SQL.
     ///
     /// Used for sharded tables whose primary key starts with `bucket_id`.
@@ -113,12 +109,12 @@ pub struct ExecutionPlan {
     ///
     /// Used by per-replicaset customization to render selected motions as if
     /// the opcode were disabled without mutating the IR plan.
-    serialize_as_empty_disabled_motions: HashSet<NodeId>,
+    serialize_as_empty_disabled_motions: Vec<NodeId>,
     /// Read-only overlay for motions whose subtree has already been materialized.
     ///
     /// Such motions are rendered and traversed as leaves without mutating the IR
     /// motion node.
-    unlinked_motions: FxHashSet<NodeId>,
+    unlinked_motions: Vec<NodeId>,
     /// Whether the dispatch of the top writes the metadata tuple before the
     /// rows of the result. iproto clients read it; pgproto has the describe
     /// and reads the rows only.
@@ -387,10 +383,10 @@ impl ExecutionPlan {
             vtables: VirtualTableMap::default(),
             plan_id: None,
             plan_id_sql_parameter_count: None,
-            update_delete_tuple_lens: NodeMap::default(),
+            update_delete_tuple_lens: Vec::new(),
             bucket_filter: None,
-            serialize_as_empty_disabled_motions: HashSet::new(),
-            unlinked_motions: FxHashSet::default(),
+            serialize_as_empty_disabled_motions: Vec::new(),
+            unlinked_motions: Vec::new(),
             must_write_result_metadata: true,
         };
         std::mem::replace(self, placeholder)
@@ -408,10 +404,10 @@ impl ExecutionPlan {
             vtables: VirtualTableMap::default(),
             plan_id: None,
             plan_id_sql_parameter_count: None,
-            update_delete_tuple_lens: NodeMap::default(),
+            update_delete_tuple_lens: Vec::new(),
             bucket_filter: None,
-            serialize_as_empty_disabled_motions: HashSet::new(),
-            unlinked_motions: FxHashSet::default(),
+            serialize_as_empty_disabled_motions: Vec::new(),
+            unlinked_motions: Vec::new(),
             must_write_result_metadata: true,
         }
     }
@@ -445,8 +441,13 @@ impl ExecutionPlan {
 
     #[must_use]
     pub fn get_request_id(&self) -> &str {
-        self.request_id_text
-            .get_or_init(|| self.request_id.to_string())
+        let text = self.request_id_text.get_or_init(|| {
+            let mut buf = [0; Hyphenated::LENGTH];
+            self.request_id.hyphenated().encode_lower(&mut buf);
+            buf
+        });
+        // SAFETY: `encode_lower` writes only ASCII hex digits and hyphens.
+        unsafe { std::str::from_utf8_unchecked(text) }
     }
 
     /// Returns the request id without formatting it as text.
@@ -550,7 +551,10 @@ impl ExecutionPlan {
     ) {
         self.plan_id = None;
         self.plan_id_sql_parameter_count = None;
-        self.serialize_as_empty_disabled_motions.extend(motion_ids);
+        let motions = &mut self.serialize_as_empty_disabled_motions;
+        motions.extend(motion_ids);
+        motions.sort_unstable();
+        motions.dedup();
     }
 
     /// Returns effective `SerializeAsEmptyTable` state.
@@ -568,7 +572,8 @@ impl ExecutionPlan {
         };
         if self
             .serialize_as_empty_disabled_motions
-            .contains(&motion_id)
+            .binary_search(&motion_id)
+            .is_ok()
         {
             return SerializeAsEmptyState::Disabled;
         }
@@ -593,13 +598,15 @@ impl ExecutionPlan {
                 Some(format_smolstr!("node ({motion_id:?}) is not motion")),
             ));
         };
-        self.unlinked_motions.insert(motion_id);
+        if let Err(pos) = self.unlinked_motions.binary_search(&motion_id) {
+            self.unlinked_motions.insert(pos, motion_id);
+        }
         Ok(())
     }
 
     /// Returns whether a motion subtree is currently treated as materialized.
     pub(crate) fn is_motion_subtree_unlinked(&self, motion_id: NodeId) -> bool {
-        self.unlinked_motions.contains(&motion_id)
+        self.unlinked_motions.binary_search(&motion_id).is_ok()
     }
 
     /// Returns whether a motion is rendered as a leaf: its subtree is unlinked,
@@ -1018,7 +1025,14 @@ impl ExecutionPlan {
             ));
         }
 
-        self.update_delete_tuple_lens.insert(update_id, len);
+        match self
+            .update_delete_tuple_lens
+            .iter_mut()
+            .find(|(id, _)| *id == update_id)
+        {
+            Some((_, old)) => *old = len,
+            None => self.update_delete_tuple_lens.push((update_id, len)),
+        }
         Ok(())
     }
 
@@ -1043,8 +1057,9 @@ impl ExecutionPlan {
         }
 
         self.update_delete_tuple_lens
-            .get(&update_id)
-            .copied()
+            .iter()
+            .find(|(id, _)| *id == update_id)
+            .map(|(_, len)| *len)
             .ok_or_else(|| {
                 SbroadError::Invalid(
                     Entity::Node,

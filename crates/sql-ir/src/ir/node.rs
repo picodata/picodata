@@ -88,7 +88,7 @@ impl Display for ArenaType {
 /// type plus one in the low byte. So `Result<NodeId, SbroadError>` is returned
 /// in two registers, not through the stack, and `Option<NodeId>` is 8 bytes.
 #[allow(clippy::module_name_repetitions)]
-#[derive(Clone, PartialEq, Eq, Hash, Copy)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Copy)]
 pub struct NodeId(NonZeroU64);
 
 const _: () = assert!(std::mem::size_of::<NodeId>() == 8);
