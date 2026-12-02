@@ -1270,11 +1270,12 @@ fn static_bucket_proofs_preserve_shared_keys() {
     }
 }
 
-/// The full motion under the join is Global: it must not hide the CTE's key.
+/// The full motion under the join is Global and preserves the left CTE's key.
 #[test]
 fn static_bucket_proofs_keep_key_across_full_motion_join() {
-    let query = "EXPLAIN (LOGICAL) WITH cte AS (SELECT a, b FROM t5 WHERE a = 1) \
-                 SELECT c1.a FROM cte c1 JOIN cte c2 ON c1.b = c2.b \
+    let query = "EXPLAIN (LOGICAL) WITH c1 AS (SELECT a, b FROM t5 WHERE a = 1), \
+                 c2 AS (SELECT a, b FROM t5 WHERE a = 2) \
+                 SELECT c1.a FROM c1 JOIN c2 ON c1.b = c2.b \
                  ORDER BY c1.a LIMIT 1";
     let plan = sql_to_optimized_ir(query, vec![]);
     let explain = explain_logical(&plan).unwrap();
@@ -1690,9 +1691,8 @@ fn union_on_one_shard_under_union() {
     ");
 }
 
-/// `add_motions` memoizes bucket proofs and union verdicts; in debug builds
-/// every cache hit is checked against a recomputation from the current plan.
-/// Run shapes where processed subtrees are rewritten or read again.
+/// Run shapes where `add_motions` rewrites or reads processed subtrees again.
+/// Debug builds check cached bucket proofs against the current plan.
 #[test]
 fn motions_cache_matches_recomputation() {
     for query in [

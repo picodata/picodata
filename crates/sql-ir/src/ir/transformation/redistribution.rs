@@ -5,7 +5,7 @@ use itertools::Itertools;
 use serde::{Deserialize, Serialize};
 use smol_str::{format_smolstr, SmolStr};
 use std::cmp::Ordering;
-use std::collections::{HashMap, HashSet};
+use std::collections::{hash_map::Entry, HashMap, HashSet};
 use std::fmt::Display;
 use std::rc::Rc;
 
@@ -34,6 +34,7 @@ use crate::ir::node::{
 };
 use crate::ir::transformation::equality_facts::{BindValue, ClassId, EqualityFacts};
 use crate::ir::transformation::PlanningState;
+use crate::ir::tree::relation::children_then_subqueries;
 use crate::ir::tree::traversal::{NodeIter, PostOrder, REL_CAPACITY};
 use crate::ir::value::Value;
 use crate::ir::{Node, Plan};
@@ -334,9 +335,8 @@ struct Strategy {
 struct MotionsCache {
     /// Routing proofs, including unknown placement at a motion boundary.
     single_node: AHashMap<NodeId, BucketProof>,
-    /// Whether a union will still expose a one-stage scalar aggregate on the
-    /// storages after the strategy returned by `resolve_union_conflicts` is applied.
-    union_aggregates: AHashMap<NodeId, bool>,
+    /// Whether a planned subtree computes a scalar aggregate in its storage stage.
+    shard_scalar_aggregates: AHashMap<NodeId, bool>,
     /// Facts routes and single-node decisions, see `bucket::facts_route`.
     facts_proof: FactsProof,
     /// A node of each bind value, see `Plan::facts_bound_node`. Built on the
@@ -797,23 +797,39 @@ impl Plan {
             return Ok(BucketProof::new_empty());
         }
         for &child in rel_children {
-            // A motion inserted after the analysis has no classes.
-            if !facts.is_analyzed(child) {
-                continue;
-            }
-            if let Ok(Distribution::Segment { keys }) = self.rel_distr_ref(child) {
-                for key in keys.iter() {
-                    let pins: Option<Vec<_>> = key
-                        .positions
-                        .iter()
-                        .map(|pos| self.facts_pin(facts, child, *pos, cache))
-                        .collect();
-                    let Some(pins) = pins.filter(|pins| !pins.is_empty()) else {
-                        continue;
-                    };
-                    let (parts, route): (Vec<_>, Vec<_>) = pins.into_iter().unzip();
-                    let key_buckets = StaticResolver.buckets_from_unbound_key(&parts, None)?;
-                    buckets = buckets.conjunct(&key_buckets);
+            buckets = self.apply_input_bucket_pins(child, buckets, facts, cache, Some(rel_id))?;
+        }
+        Ok(buckets)
+    }
+
+    /// Bound the buckets of one input's contributing rows. During a motion
+    /// check there is no route host until the planner accepts the proof.
+    fn apply_input_bucket_pins(
+        &self,
+        child: NodeId,
+        mut buckets: BucketProof,
+        facts: &EqualityFacts,
+        cache: &mut MotionsCache,
+        route_host: Option<NodeId>,
+    ) -> Result<BucketProof, SbroadError> {
+        // A motion inserted after the analysis has no classes.
+        if !facts.is_analyzed(child) {
+            return Ok(buckets);
+        }
+        if let Ok(Distribution::Segment { keys }) = self.rel_distr_ref(child) {
+            for key in keys.iter() {
+                let pins: Option<Vec<_>> = key
+                    .positions
+                    .iter()
+                    .map(|pos| self.facts_pin(facts, child, *pos, cache))
+                    .collect();
+                let Some(pins) = pins.filter(|pins| !pins.is_empty()) else {
+                    continue;
+                };
+                let (parts, route): (Vec<_>, Vec<_>) = pins.into_iter().unzip();
+                let key_buckets = StaticResolver.buckets_from_unbound_key(&parts, None)?;
+                buckets = buckets.conjunct(&key_buckets);
+                if let Some(rel_id) = route_host {
                     cache.facts_proof.add_route(rel_id, FactsRoute::Key(route));
                     for pos in key.positions.iter() {
                         if let Some(same) = self.facts_same(facts, child, *pos, cache) {
@@ -822,25 +838,28 @@ impl Plan {
                     }
                 }
             }
-            let mut positions_cache = crate::ir::bucket::ShardPositionsCache::new();
-            let Some(positions) = self.shard_columns_positions(child, &mut positions_cache)? else {
+        }
+        let mut positions_cache = crate::ir::bucket::ShardPositionsCache::new();
+        let Some(positions) = self.shard_columns_positions(child, &mut positions_cache)? else {
+            return Ok(buckets);
+        };
+        for pos in positions.into_iter().flatten() {
+            let pin = match self.facts_pin(facts, child, pos, cache) {
+                Some(pin) => Some(pin),
+                None => self.facts_bucket_param(facts, child, pos, cache),
+            };
+            let Some((part, route)) = pin else {
                 continue;
             };
-            for pos in positions.into_iter().flatten() {
-                let pin = match self.facts_pin(facts, child, pos, cache) {
-                    Some(pin) => Some(pin),
-                    None => self.facts_bucket_param(facts, child, pos, cache),
-                };
-                let Some((part, route)) = pin else {
-                    continue;
-                };
-                let id_buckets = match part {
-                    UnboundKeyPart::Value(value) => {
-                        StaticResolver.buckets_from_bucket_id(value, None)?
-                    }
-                    _ => BucketProof::new_at_most_one(),
-                };
-                buckets = buckets.conjunct(&id_buckets);
+            let id_buckets = match part {
+                UnboundKeyPart::Value(value) => {
+                    StaticResolver.buckets_from_bucket_id(value, None)?
+                }
+                UnboundKeyPart::Param(index) => BucketProof::from_bucket_id_param(index),
+                UnboundKeyPart::CurrentUser => BucketProof::new_at_most_one(),
+            };
+            buckets = buckets.conjunct(&id_buckets);
+            if let Some(rel_id) = route_host {
                 cache
                     .facts_proof
                     .add_route(rel_id, FactsRoute::BucketId(route));
@@ -850,6 +869,85 @@ impl Plan {
             }
         }
         Ok(buckets)
+    }
+
+    /// An inner join can use one bucket even when an input projects away its
+    /// sharding key. The subtree gives its own bucket bound, and facts can
+    /// narrow the rows an input contributes through an enclosing filter.
+    fn keep_join_inputs_on_one_bucket(
+        &self,
+        join_id: NodeId,
+        outer: NodeId,
+        inner: NodeId,
+        cache: &mut MotionsCache,
+        state: &PlanningState,
+    ) -> Result<bool, SbroadError> {
+        let Some(facts) = &state.facts else {
+            return Ok(false);
+        };
+        if !self.is_simple_join_input(inner)? || !self.is_simple_join_input(outer)? {
+            return Ok(false);
+        }
+        let inner_buckets = self.single_node_buckets(inner, cache, state)?;
+        let inner_buckets =
+            self.apply_input_bucket_pins(inner, inner_buckets, facts, cache, None)?;
+        if !inner_buckets.is_single_node_filtered() {
+            return Ok(false);
+        }
+        let outer_buckets = self.single_node_buckets(outer, cache, state)?;
+        let outer_buckets =
+            self.apply_input_bucket_pins(outer, outer_buckets, facts, cache, None)?;
+        if !outer_buckets.shares_key(&inner_buckets) {
+            return Ok(false);
+        }
+        // Bucket discovery applies the join's pins to its input buckets.
+        // Record them even if no parent needs the join's proof.
+        self.facts_filter_buckets(join_id, &[outer, inner], &[], cache, state)?;
+        cache.facts_proof.single_node.insert(join_id);
+        Ok(true)
+    }
+
+    /// A table scan with filters and plain projections, optionally behind
+    /// one CTE or derived table. Keep the motion when inlining would combine
+    /// join trees, compound SELECTs, or nested query blocks.
+    fn is_simple_join_input(&self, mut id: NodeId) -> Result<bool, SbroadError> {
+        let mut can_unwrap_scan = true;
+        loop {
+            let child = match self.get_relation_node(id)? {
+                Relational::ScanRelation(_) => return Ok(true),
+                Relational::ScanCte(ScanCte { child, .. })
+                | Relational::ScanSubQuery(ScanSubQuery { child, .. })
+                    if can_unwrap_scan =>
+                {
+                    can_unwrap_scan = false;
+                    id = *child;
+                    continue;
+                }
+                Relational::Selection(Selection {
+                    child, subqueries, ..
+                }) if subqueries.is_empty() => *child,
+                Relational::Projection(Projection {
+                    child: Some(child),
+                    group_by: None,
+                    having: None,
+                    is_distinct: false,
+                    windows,
+                    subqueries,
+                    output,
+                    ..
+                }) if windows.is_empty()
+                    && subqueries.is_empty()
+                    && !self.contains_aggregates(*output, true)? =>
+                {
+                    *child
+                }
+                _ => return Ok(false),
+            };
+            if self.has_volatile_expressions(id)? {
+                return Ok(false);
+            }
+            id = child;
+        }
     }
 
     fn compute_single_node_buckets(
@@ -1886,10 +1984,18 @@ impl Plan {
             (Distribution::Global, _) | (_, Distribution::Global)
         );
 
+        let facts_policy = self.motion_policy_for_inner_via_facts(rel_id, state)?;
+        if matches!(facts_policy, MotionPolicy::Full | MotionPolicy::Segment(_))
+            && matches!(join_kind, JoinKind::Inner)
+            && self.get_relation_subqueries(rel_id)?.is_empty()
+            && self.keep_join_inputs_on_one_bucket(rel_id, outer, inner, cache, state)?
+        {
+            return Ok(());
+        }
+
         // Move the inner child first: the condition then refers to its Motion,
         // so subquery policies below see where inner rows really are.
         let mut inner_strategy = Strategy::new(rel_id);
-        let facts_policy = self.motion_policy_for_inner_via_facts(rel_id, state)?;
         inner_strategy.upsert_child(inner, facts_policy, Program::default());
         self.insert_motion_nodes(inner_strategy, state)?;
 
@@ -2841,7 +2947,6 @@ impl Plan {
                 );
             }
         }
-        cache.union_aggregates.insert(rel_id, shares_one_bucket);
         Ok(map)
     }
 
@@ -2921,41 +3026,63 @@ impl Plan {
     /// Whether the stage computing `rel_id` also computes a scalar aggregate
     /// (no GROUP BY) one-stage on the storages. Such an aggregate yields a row
     /// on a shard with empty input. Stops at nodes computed elsewhere: the
-    /// inputs of Segment / Full motions and Single / Global subtrees. A union
-    /// already resolved answers from the cache.
+    /// inputs of Segment / Full motions and Single / Global subtrees.
     fn has_shard_scalar_aggregate(
         &self,
         rel_id: NodeId,
-        cache: &MotionsCache,
+        cache: &mut MotionsCache,
     ) -> Result<bool, SbroadError> {
-        let mut stack = vec![rel_id];
-        // CTE subtrees are shared: visit each node once.
-        let mut seen = AHashSet::new();
-        while let Some(id) = stack.pop() {
-            if !seen.insert(id) {
-                continue;
-            }
-            if let Some(&exposed) = cache.union_aggregates.get(&id) {
-                // Recompute the verdict from the union's current subtree,
-                // after its strategy was applied, without the cache.
-                #[cfg(debug_assertions)]
-                debug_assert_eq!(
-                    exposed,
-                    self.has_shard_scalar_aggregate(id, &MotionsCache::default())?,
-                    "stale union aggregate verdict cached for {id:?}"
-                );
-                if exposed {
-                    return Ok(true);
+        self.cached_subtree_verdict(rel_id, &mut cache.shard_scalar_aggregates, |id| {
+            self.shard_scalar_aggregate_of_node(id)
+        })
+    }
+
+    /// Check a subtree once per node. A node with no verdict inherits the
+    /// logical OR of its children's verdicts.
+    fn cached_subtree_verdict(
+        &self,
+        rel_id: NodeId,
+        verdicts: &mut AHashMap<NodeId, bool>,
+        of_node: impl Fn(NodeId) -> Result<Option<bool>, SbroadError>,
+    ) -> Result<bool, SbroadError> {
+        let mut id = rel_id;
+        let mut path = Vec::new();
+        'visit: loop {
+            let found = match verdicts.entry(id) {
+                Entry::Occupied(entry) => *entry.get(),
+                Entry::Vacant(entry) => {
+                    let found = match of_node(id)? {
+                        Some(found) => found,
+                        None => {
+                            let mut children = self.nodes.rel_iter(id);
+                            if let Some(child) = children.next() {
+                                path.push((id, children));
+                                id = child;
+                                continue;
+                            }
+                            false
+                        }
+                    };
+                    entry.insert(found);
+                    found
                 }
-                continue;
+            };
+            // A positive result settles every ancestor on the path. A negative
+            // result settles a parent only after all its children are checked.
+            if found {
+                verdicts.extend(path.into_iter().map(|(parent, _)| (parent, true)));
+                return Ok(true);
             }
-            match self.shard_scalar_aggregate_of_node(id)? {
-                Some(true) => return Ok(true),
-                Some(false) => continue,
-                None => stack.extend(self.nodes.rel_iter(id)),
+            while let Some((parent, children)) = path.last_mut() {
+                if let Some(child) = children.next() {
+                    id = child;
+                    continue 'visit;
+                }
+                verdicts.insert(*parent, false);
+                path.pop();
             }
+            return Ok(false);
         }
-        Ok(false)
     }
 
     /// Set the distribution improved by subqueries or derive it from the output.
@@ -3176,6 +3303,11 @@ impl Plan {
                         &mut cache,
                         state,
                     )?;
+                    // The projection may have checked its GROUP BY or HAVING
+                    // before adding the motions for its final stage.
+                    for child in group_by.into_iter().chain(having) {
+                        cache.shard_scalar_aggregates.remove(&child);
+                    }
                 }
                 RelOwned::ScanFunction(ScanFunction { function, .. }) => {
                     // Every instance must compute the same rows, so the
@@ -3644,6 +3776,26 @@ impl Plan {
         Ok(())
     }
 
+    /// Inlining a reused CTE can copy joins or set operations into each use.
+    /// Walk to the first branch in the SQL fragment, stopping at motions that
+    /// materialize their input in another stage.
+    fn cte_body_has_multiple_inputs(&self, mut id: NodeId) -> Result<bool, SbroadError> {
+        loop {
+            let rel = self.get_relation_node(id)?;
+            if rel.is_non_local_motion() {
+                return Ok(false);
+            }
+            let mut inputs = children_then_subqueries(rel);
+            let Some(child) = inputs.next() else {
+                return Ok(false);
+            };
+            if inputs.next().is_some() {
+                return Ok(true);
+            }
+            id = child;
+        }
+    }
+
     fn add_motions_for_scan_cte(
         &mut self,
         id: NodeId,
@@ -3665,8 +3817,13 @@ impl Plan {
             let body_id = self.get_first_rel_child(id)?;
             let is_single_node = self.is_single_node_subtree(body_id, cache, state)?;
             let is_reused = cte_ref_counts.get(&child).copied().unwrap_or(0) > 1;
-            // Global CTEs still need VALUES and reuse materialization checks.
-            if !is_single_node || matches!(self.rel_distr_ref(body_id)?, Distribution::Global) {
+            // A single-node proof bounds routing. Repeated expansion can still
+            // exceed the storage SQL limits. Global CTEs also need the VALUES
+            // and reuse checks in resolve_cte_conflicts.
+            if !is_single_node
+                || matches!(self.rel_distr_ref(body_id)?, Distribution::Global)
+                || (is_reused && self.cte_body_has_multiple_inputs(body_id)?)
+            {
                 let strategy = self.resolve_cte_conflicts(id, is_reused)?;
                 self.insert_motion_nodes(strategy, state)?;
                 let new_child_id = self.get_first_rel_child(id)?;

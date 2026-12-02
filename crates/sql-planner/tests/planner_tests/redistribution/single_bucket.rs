@@ -13,6 +13,184 @@ fn explain(query: &str) -> String {
 }
 
 #[test]
+fn inner_join_on_one_bucket_without_projected_key() {
+    for (inner_key, outer_key) in [("5", "5"), ("$1", "$1"), ("5", "6"), ("$1", "$2")] {
+        let cte = format!(
+            "WITH c AS (SELECT 1 FROM t3_2 WHERE a = {inner_key}) \
+             SELECT 1 FROM t5 JOIN c ON true WHERE t5.a = {outer_key}"
+        );
+        let derived_table = format!(
+            "SELECT 1 FROM t5 JOIN (SELECT 1 FROM t3_2 WHERE a = {inner_key}) c \
+             ON true WHERE t5.a = {outer_key}"
+        );
+        for query in [cte, derived_table] {
+            let plan = explain(&query);
+            assert_eq!(
+                plan.contains("motion ["),
+                inner_key != outer_key,
+                "{query}\n{plan}"
+            );
+        }
+    }
+}
+
+#[test]
+fn inner_join_skips_segment_motion_on_one_bucket() {
+    for (outer_key, inner_key) in [("5", "5"), ("5", "7"), ("$1", "$1"), ("$1", "$2")] {
+        let query = format!(
+            "SELECT 1 FROM t5 JOIN (SELECT b FROM t3_2 WHERE a = {inner_key}) c \
+             ON t5.a = c.b WHERE t5.a = {outer_key}"
+        );
+        let plan = explain(&query);
+        let needs_motion = inner_key != outer_key;
+        assert_eq!(plan.contains("motion ["), needs_motion, "{query}\n{plan}");
+        assert_eq!(
+            plan.contains("motion [policy: segment"),
+            needs_motion,
+            "{query}\n{plan}"
+        );
+    }
+}
+
+#[test]
+fn aggregates_over_inner_join_without_projected_key_use_one_stage() {
+    for group_by in ["", " GROUP BY t5.a"] {
+        let query = format!(
+            "WITH c AS (SELECT 1 FROM t3_2 WHERE a = $1) \
+             SELECT count(*) FROM t5 JOIN c ON true WHERE t5.a = $1{group_by}"
+        );
+        let plan = explain(&query);
+        assert!(!plan.contains("motion ["), "{query}\n{plan}");
+    }
+}
+
+#[test]
+fn inner_join_on_one_bucket_id_parameter() {
+    for (outer_filter, moves_inner) in [
+        ("t5.bucket_id = $1", false),
+        ("t5.bucket_id = $2", true),
+        ("t5.a = $1", true),
+    ] {
+        let query = format!(
+            "WITH c AS (SELECT 1 FROM t3_2 WHERE bucket_id = $1) \
+             SELECT 1 FROM t5 JOIN c ON true WHERE {outer_filter}"
+        );
+        let plan = explain(&query);
+        assert_eq!(plan.contains("motion ["), moves_inner, "{query}\n{plan}");
+    }
+}
+
+#[test]
+fn set_operations_on_bucket_id_parameters() {
+    for (projection, operation, right_param, needs_motion) in [
+        ("count(*)", "UNION ALL", "$1", false),
+        ("count(*)", "UNION", "$1", false),
+        ("b", "EXCEPT", "$1", false),
+        ("count(*)", "EXCEPT", "$1", true),
+        ("count(*)", "UNION ALL", "$2", true),
+        ("b", "EXCEPT", "$2", true),
+    ] {
+        let query = format!(
+            "SELECT {projection} FROM t5 WHERE bucket_id = $1 \
+             {operation} SELECT {projection} FROM t3_2 WHERE bucket_id = {right_param}"
+        );
+        let plan = explain(&query);
+        assert_eq!(plan.contains("motion ["), needs_motion, "{query}\n{plan}");
+    }
+}
+
+#[test]
+fn same_bucket_joins_keep_motions_for_reused_join_ctes() {
+    let mut ctes = vec![String::from("c0 AS (SELECT a FROM t5 WHERE a = 5)")];
+    for level in 1..=6 {
+        let prev = level - 1;
+        ctes.push(format!(
+            "c{level} AS (SELECT x.a FROM c{prev} x JOIN c{prev} y ON true)"
+        ));
+    }
+    let ctes = ctes.join(", ");
+
+    let nested = explain(&format!("WITH {ctes} SELECT a FROM c6"));
+    assert_eq!(
+        nested.matches("motion [policy: full").count(),
+        5,
+        "{nested}"
+    );
+
+    let wide_subquery = explain(&format!(
+        "WITH {ctes} SELECT t5.a FROM t5 JOIN (SELECT 1 FROM t3_2 WHERE a = 5) c \
+         ON true WHERE t5.a = 5 AND EXISTS (SELECT c6.a FROM c6 JOIN c0 ON true)"
+    ));
+    let (main, subqueries) = wide_subquery.split_once("\nsubquery ").unwrap();
+    assert!(!main.contains("motion ["), "{wide_subquery}");
+    assert!(
+        subqueries.contains("motion [policy: full"),
+        "{wide_subquery}"
+    );
+}
+
+#[test]
+fn same_bucket_join_materializes_reused_union_cte_once() {
+    let plan = explain(
+        "WITH c AS (SELECT a FROM t5 WHERE a = 5 \
+                    UNION ALL SELECT a FROM t3_2 WHERE a = 5) \
+         SELECT x.a FROM c x JOIN c y ON true",
+    );
+    let (main, cte) = plan.split_once("\nsubquery ").unwrap();
+    assert!(!main.contains("motion ["), "{plan}");
+    assert_eq!(cte.matches("motion [policy: full").count(), 1, "{plan}");
+}
+
+#[test]
+fn same_bucket_join_keeps_motion_for_nested_ctes() {
+    let plan = explain(
+        "WITH c AS (SELECT 1 FROM t3_2 WHERE a = 5), d AS (SELECT * FROM c) \
+         SELECT t5.a FROM t5 JOIN d ON true WHERE t5.a = 5",
+    );
+    assert_eq!(plan.matches("motion [policy: full").count(), 1, "{plan}");
+}
+
+#[test]
+fn right_deep_same_bucket_joins() {
+    for (expression, motions) in [("a", 11), ("pico_instance_uuid()", 12)] {
+        let mut query = format!("SELECT {expression} AS id FROM t5 WHERE a = 5");
+        for _ in 0..12 {
+            query = format!(
+                "SELECT r.id FROM (SELECT 1 FROM t3_2 WHERE a = 5) l JOIN ({query}) r ON true"
+            );
+        }
+        let plan = explain(&query);
+        assert_eq!(
+            plan.matches("motion [policy: full").count(),
+            motions,
+            "{plan}"
+        );
+    }
+}
+
+#[test]
+fn inner_join_with_only_one_pinned_input_keeps_motion() {
+    let plan = explain("SELECT * FROM t5 JOIN (SELECT a FROM t3_2 WHERE a = 5) c ON true");
+    assert!(plan.contains("motion [policy: full"), "{plan}");
+}
+
+#[test]
+fn nested_same_bucket_joins_keep_motions_for_scalar_aggregates() {
+    let mut query = String::from("SELECT a FROM t5 WHERE a = 5");
+    for _ in 0..6 {
+        query = format!(
+            "SELECT l.a FROM ({query}) l JOIN (SELECT max(b) FROM t3_2 WHERE a = 5) r ON true"
+        );
+    }
+    // The last join has a simple right input, but its left input contains joins.
+    let query =
+        format!("SELECT l.a FROM ({query}) l JOIN (SELECT 1 FROM t3_2 WHERE a = 5) r ON true");
+    let plan = explain(&query);
+    assert_eq!(plan.matches("motion [").count(), 7, "{plan}");
+    assert_eq!(plan.matches("motion [policy: full").count(), 7, "{plan}");
+}
+
+#[test]
 fn union_all_of_scalar_aggregates_on_one_parameter() {
     insta::assert_snapshot!(explain(
         "SELECT count(*) FROM t5 WHERE a = $1 UNION ALL SELECT count(*) FROM t3_2 WHERE a = $1"

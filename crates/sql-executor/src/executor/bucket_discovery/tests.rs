@@ -2424,6 +2424,59 @@ fn lost_witness_of_a_single_node_proof_fails() {
     );
 }
 
+/// The join must reject a wider route if it loses its routing evidence and
+/// its input filters.
+#[test]
+fn inner_join_without_motion_rejects_wider_route() {
+    use crate::ir::node::relational::{MutRelational, Relational};
+    use crate::test_helpers::sql_to_optimized_ir;
+
+    let sql = "SELECT count(*) FROM t5 JOIN (SELECT 1 FROM t3_2 WHERE a = 5) c \
+               ON true WHERE t5.a = 5";
+    let mut plan = sql_to_optimized_ir(sql, vec![]);
+    assert!(plan.slices().slices().is_empty());
+    let join = single_rel(&plan, plan.get_top().unwrap(), |rel| {
+        matches!(rel, Relational::Join(_))
+    });
+    let coordinator = RouterRuntimeMock::new();
+    let mut query = ExecutingQuery::from_plan(&coordinator, plan.clone()).unwrap();
+    assert_eq!(
+        buckets_of_key(&[Value::from(5)]),
+        query.bucket_discovery(join).unwrap()
+    );
+
+    // Bypass the right filter so it no longer bounds the join's route. The
+    // projection is constant and can read directly from the scan.
+    let right = plan.get_rel_child(join, 1).unwrap();
+    let projection = plan.get_first_rel_child(right).unwrap();
+    let filter = plan.get_first_rel_child(projection).unwrap();
+    let Relational::Selection(selection) = plan.get_relation_node(filter).unwrap() else {
+        unreachable!()
+    };
+    plan.change_child(projection, filter, selection.child)
+        .unwrap();
+
+    // Restriction enrichment can also place the enclosing filter in ON.
+    let always = plan.add_const(Value::Boolean(true));
+    let MutRelational::Join(node) = plan.get_mut_relation_node(join).unwrap() else {
+        unreachable!()
+    };
+    node.condition = always;
+
+    assert!(Rc::make_mut(&mut plan.facts_proof)
+        .routes
+        .remove(&join)
+        .is_some());
+    let mut query = ExecutingQuery::from_plan(&coordinator, plan).unwrap();
+    let error = query.bucket_discovery(join).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("Join proven single-node by the planner"),
+        "{error}"
+    );
+}
+
 /// A node with a facts witness is routed by the walk and the witness
 /// together, the witness distorted to the bucket of 2 here. A walk of the
 /// bucket of 1 meets it too: nothing is left for the input of `count(*)`,

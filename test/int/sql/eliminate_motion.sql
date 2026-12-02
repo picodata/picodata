@@ -615,8 +615,7 @@ limit 1
         projection (c1.id::int -> id, c1.a::int -> a, c1.b::int -> b, c2.id::int -> id, c2.a::int -> a, c2.b::int -> b)
           join on (c1.b::int = c2.b::int)
             scan cte c1($0)
-            motion [policy: full, program: ReshardIfNeeded]
-              scan cte c2($0)
+            scan cte c2($0)
 subquery $0:
   projection (t.id::int -> id, t.a::int -> a, t.b::int -> b)
     selection (t.a::int = 1::int)
@@ -976,6 +975,375 @@ CREATE TABLE sb_g (a INT PRIMARY KEY, b INT) DISTRIBUTED GLOBALLY;
 INSERT INTO sb_t VALUES (1, 10), (2, 20), (3, 30), (4, 40), (5, 5), (7, 7);
 INSERT INTO sb_t2 VALUES (1, 10), (2, 21), (3, 30), (4, 41), (5, 50);
 INSERT INTO sb_g VALUES (1, 100);
+
+-- TEST: init-segment-join
+-- SQL:
+CREATE TABLE sb_join_rhs (a INT PRIMARY KEY, b INT);
+INSERT INTO sb_join_rhs VALUES (5, 5), (7, 5);
+
+-- TEST: segment-join-same-bucket
+-- SQL:
+SELECT sb_t.a FROM sb_t JOIN (SELECT b FROM sb_join_rhs WHERE a = $1) AS c
+ON sb_t.a = c.b WHERE sb_t.a = $1;
+-- PARAMS:
+5
+-- EXPECTED:
+5
+
+-- TEST: segment-join-different-buckets
+-- SQL:
+SELECT sb_t.a FROM sb_t JOIN (SELECT b FROM sb_join_rhs WHERE a = $1) AS c
+ON sb_t.a = c.b WHERE sb_t.a = $2;
+-- PARAMS:
+7, 5
+-- EXPECTED:
+5
+
+-- TEST: cte-join-same-bucket
+-- SQL:
+WITH cte AS (SELECT 1 FROM sb_t2 WHERE a = 5)
+SELECT sb_t.a FROM sb_t JOIN cte ON true WHERE sb_t.a = 5;
+-- EXPECTED:
+5
+
+-- TEST: cte-join-same-bucket-explain
+-- SKIP_FOR: 1rsX1
+-- SQL:
+EXPLAIN (LOGICAL, RAW, BUCKETS)
+WITH cte AS (SELECT 1 FROM sb_t2 WHERE a = 5)
+SELECT sb_t.a FROM sb_t JOIN cte ON true WHERE sb_t.a = 5;
+-- EXPECTED:
+──────────────────────────────────────────────────────────────────────
+ # Logical plan                                                       
+──────────────────────────────────────────────────────────────────────
+''
+projection (sb_t.a::int -> a)
+  selection (sb_t.a::int = 5::int)
+    join on (true::bool)
+      scan sb_t
+      scan cte cte($0)
+subquery $0:
+  projection (1::int -> col_1)
+    selection (sb_t2.a::int = 5::int)
+      scan sb_t2
+''
+──────────────────────────────────────────────────────────────────────
+ # Raw plan                                                           
+──────────────────────────────────────────────────────────────────────
+''
+╭────────────────────────────────────────╮
+│ 1. Query (CONST-FILTERED STORAGE, 1/2) │
+╰────────────────────────────────────────╯
+''
+SELECT "sb_t"."a" FROM "sb_t" INNER JOIN ( SELECT 1::int as "col_1" FROM "sb_t2" WHERE "sb_t2"."a" = 5::int ) as "cte" ON true::bool WHERE "sb_t"."a" = 5::int
+''
+plan:
+    [0] SEARCH TABLE sb_t USING PRIMARY KEY (a=?) (~1 row)
+        [0] SEARCH TABLE sb_t2 USING PRIMARY KEY (a=?) (~1 row)
+''
+buckets = [219]
+''
+──────────────────────────────────────────────────────────────────────
+ # Buckets                                                            
+──────────────────────────────────────────────────────────────────────
+''
+buckets = [219]
+
+-- TEST: cte-join-different-buckets
+-- SQL:
+WITH cte AS (SELECT 1 FROM sb_t2 WHERE a = 5)
+SELECT sb_t.a FROM sb_t JOIN cte ON true WHERE sb_t.a = 7;
+-- EXPECTED:
+7
+
+-- TEST: cte-join-different-buckets-explain
+-- SKIP_FOR: 1rsX1
+-- SQL:
+EXPLAIN (LOGICAL, RAW, BUCKETS)
+WITH cte AS (SELECT 1 FROM sb_t2 WHERE a = 5)
+SELECT sb_t.a FROM sb_t JOIN cte ON true WHERE sb_t.a = 7;
+-- EXPECTED:
+──────────────────────────────────────────────────────────────────────
+ # Logical plan                                                       
+──────────────────────────────────────────────────────────────────────
+''
+projection (sb_t.a::int -> a)
+  selection (sb_t.a::int = 7::int)
+    join on (true::bool)
+      scan sb_t
+      motion [policy: full, program: ReshardIfNeeded]
+        scan cte cte($0)
+subquery $0:
+  projection (1::int -> col_1)
+    selection (sb_t2.a::int = 5::int)
+      scan sb_t2
+''
+──────────────────────────────────────────────────────────────────────
+ # Raw plan                                                           
+──────────────────────────────────────────────────────────────────────
+''
+╭────────────────────────────────────────╮
+│ 1. Query (CONST-FILTERED STORAGE, 1/2) │
+╰────────────────────────────────────────╯
+''
+SELECT 1::int as "col_1" FROM "sb_t2" WHERE "sb_t2"."a" = 5::int
+''
+plan:
+    [0] SEARCH TABLE sb_t2 USING PRIMARY KEY (a=?) (~1 row)
+''
+buckets = [219]
+''
+╭────────────────────────────────────────╮
+│ 2. Query (CONST-FILTERED STORAGE, 1/2) │
+╰────────────────────────────────────────╯
+''
+SELECT "sb_t"."a" FROM "sb_t" INNER JOIN "_tmp_7474690528864750291_0136" as "cte" ON true::bool WHERE "sb_t"."a" = 7::int
+''
+plan:
+    [0] SEARCH TABLE sb_t USING PRIMARY KEY (a=?) (~1 row)
+        [0] SCAN TABLE _tmp_7474690528864750291_0136 AS cte (~1048576 rows)
+''
+buckets = [1860]
+''
+──────────────────────────────────────────────────────────────────────
+ # Buckets                                                            
+──────────────────────────────────────────────────────────────────────
+''
+buckets <= [1-3000]
+
+-- TEST: cte-join-shared-parameter
+-- SQL:
+WITH cte AS (SELECT 1 FROM sb_t2 WHERE a = $1)
+SELECT sb_t.a FROM sb_t JOIN cte ON true WHERE sb_t.a = $1;
+-- PARAMS:
+5
+-- EXPECTED:
+5
+
+-- TEST: cte-join-shared-parameter-empty-cte
+-- SQL:
+WITH cte AS (SELECT 1 FROM sb_t2 WHERE a = $1)
+SELECT sb_t.a FROM sb_t JOIN cte ON true WHERE sb_t.a = $1;
+-- PARAMS:
+7
+-- EXPECTED:
+
+-- TEST: cte-join-count
+-- SQL:
+WITH cte AS (SELECT 1 FROM sb_t2 WHERE a = $1)
+SELECT count(*) FROM sb_t JOIN cte ON true WHERE sb_t.a = $1;
+-- PARAMS:
+5
+-- EXPECTED:
+1
+
+-- TEST: cte-join-count-empty
+-- SQL:
+WITH cte AS (SELECT 1 FROM sb_t2 WHERE a = $1)
+SELECT count(*) FROM sb_t JOIN cte ON true WHERE sb_t.a = $1;
+-- PARAMS:
+7
+-- EXPECTED:
+0
+
+-- TEST: cte-join-count-null
+-- SQL:
+WITH cte AS (SELECT 1 FROM sb_t2 WHERE a = $1)
+SELECT count(*) FROM sb_t JOIN cte ON true WHERE sb_t.a = $1;
+-- PARAMS:
+null
+-- EXPECTED:
+0
+
+-- TEST: cte-join-grouped-count
+-- SQL:
+WITH cte AS (SELECT 1 FROM sb_t2 WHERE a = $1)
+SELECT sb_t.a, count(*) FROM sb_t JOIN cte ON true WHERE sb_t.a = $1 GROUP BY sb_t.a;
+-- PARAMS:
+5
+-- EXPECTED:
+5, 1
+
+-- TEST: cte-join-grouped-count-empty
+-- SQL:
+WITH cte AS (SELECT 1 FROM sb_t2 WHERE a = $1)
+SELECT sb_t.a, count(*) FROM sb_t JOIN cte ON true WHERE sb_t.a = $1 GROUP BY sb_t.a;
+-- PARAMS:
+7
+-- EXPECTED:
+
+-- TEST: cte-join-grouped-count-null
+-- SQL:
+WITH cte AS (SELECT 1 FROM sb_t2 WHERE a = $1)
+SELECT sb_t.a, count(*) FROM sb_t JOIN cte ON true WHERE sb_t.a = $1 GROUP BY sb_t.a;
+-- PARAMS:
+null
+-- EXPECTED:
+
+-- TEST: cte-join-independent-parameters
+-- SQL:
+WITH cte AS (SELECT 1 FROM sb_t2 WHERE a = $1)
+SELECT sb_t.a FROM sb_t JOIN cte ON true WHERE sb_t.a = $2;
+-- PARAMS:
+5, 7
+-- EXPECTED:
+7
+
+-- TEST: cte-join-shared-bucket-id-parameter
+-- SQL:
+WITH cte AS (SELECT 1 FROM sb_t2 WHERE bucket_id = $1)
+SELECT sb_t.a FROM sb_t JOIN cte ON true WHERE sb_t.bucket_id = $1;
+-- PARAMS:
+219
+-- EXPECTED:
+5
+
+-- TEST: cte-join-independent-bucket-id-parameters
+-- SQL:
+WITH cte AS (SELECT 1 FROM sb_t2 WHERE bucket_id = $1)
+SELECT sb_t.a FROM sb_t JOIN cte ON true WHERE sb_t.bucket_id = $2;
+-- PARAMS:
+219, 1860
+-- EXPECTED:
+7
+
+-- TEST: cte-join-null-bucket-id-parameter
+-- SQL:
+WITH cte AS (SELECT 1 FROM sb_t2 WHERE bucket_id = $1)
+SELECT sb_t.a FROM sb_t JOIN cte ON true WHERE sb_t.bucket_id = $1;
+-- PARAMS:
+null
+-- EXPECTED:
+
+-- TEST: cte-join-more-than-64-sources-after-inlining
+-- SQL:
+WITH c0 AS (SELECT a FROM sb_t WHERE a = 5),
+     c1 AS (SELECT x.a FROM c0 x JOIN c0 y ON true),
+     c2 AS (SELECT x.a FROM c1 x JOIN c1 y ON true),
+     c3 AS (SELECT x.a FROM c2 x JOIN c2 y ON true),
+     c4 AS (SELECT x.a FROM c3 x JOIN c3 y ON true),
+     c5 AS (SELECT x.a FROM c4 x JOIN c4 y ON true),
+     c6 AS (SELECT x.a FROM c5 x JOIN c5 y ON true)
+SELECT c6.a FROM c6 JOIN c0 ON true;
+-- EXPECTED:
+5
+
+-- TEST: cte-join-storage-parser-depth
+-- SQL:
+WITH c0 AS (SELECT abs(abs(abs(abs(abs(abs(abs(abs(abs(a))))))))) AS a
+            FROM sb_t WHERE a = 5),
+     c1 AS (SELECT r.a FROM c0 l JOIN c0 r ON true),
+     c2 AS (SELECT r.a FROM c0 l JOIN c1 r ON true),
+     c3 AS (SELECT r.a FROM c0 l JOIN c2 r ON true),
+     c4 AS (SELECT r.a FROM c0 l JOIN c3 r ON true),
+     c5 AS (SELECT r.a FROM c0 l JOIN c4 r ON true),
+     c6 AS (SELECT r.a FROM c0 l JOIN c5 r ON true),
+     c7 AS (SELECT r.a FROM c0 l JOIN c6 r ON true),
+     c8 AS (SELECT r.a FROM c0 l JOIN c7 r ON true),
+     c9 AS (SELECT r.a FROM c0 l JOIN c8 r ON true),
+     c10 AS (SELECT r.a FROM c0 l JOIN c9 r ON true)
+SELECT a FROM c10;
+-- EXPECTED:
+5
+
+-- TEST: cte-join-expansion-across-union-all-branches
+-- SQL:
+WITH c0 AS (SELECT a FROM sb_t WHERE a = 5),
+     c1 AS (SELECT x.a FROM c0 x JOIN c0 y ON true
+            UNION ALL SELECT a FROM sb_t2 WHERE a = 5 AND a + 1 = 3),
+     c2 AS (SELECT x.a FROM c1 x JOIN c1 y ON true
+            UNION ALL SELECT a FROM sb_t2 WHERE a = 5 AND a + 1 = 3),
+     c3 AS (SELECT x.a FROM c2 x JOIN c2 y ON true
+            UNION ALL SELECT a FROM sb_t2 WHERE a = 5 AND a + 1 = 3),
+     c4 AS (SELECT x.a FROM c3 x JOIN c3 y ON true
+            UNION ALL SELECT a FROM sb_t2 WHERE a = 5 AND a + 1 = 3),
+     c5 AS (SELECT x.a FROM c4 x JOIN c4 y ON true
+            UNION ALL SELECT a FROM sb_t2 WHERE a = 5 AND a + 1 = 3),
+     c6 AS (SELECT x.a FROM c5 x JOIN c5 y ON true
+            UNION ALL SELECT a FROM sb_t2 WHERE a = 5 AND a + 1 = 3),
+     c7 AS (SELECT x.a FROM c6 x JOIN c6 y ON true
+            UNION ALL SELECT a FROM sb_t2 WHERE a = 5 AND a + 1 = 3),
+     c8 AS (SELECT x.a FROM c7 x JOIN c7 y ON true
+            UNION ALL SELECT a FROM sb_t2 WHERE a = 5 AND a + 1 = 3),
+     c9 AS (SELECT x.a FROM c8 x JOIN c8 y ON true
+            UNION ALL SELECT a FROM sb_t2 WHERE a = 5 AND a + 1 = 3),
+     c10 AS (SELECT x.a FROM c9 x JOIN c9 y ON true
+             UNION ALL SELECT a FROM sb_t2 WHERE a = 5 AND a + 1 = 3)
+SELECT a FROM c10;
+-- EXPECTED:
+5
+
+-- TEST: cte-join-expansion-with-shared-bucket-id-parameter
+-- SQL:
+WITH c0 AS (SELECT a FROM sb_t WHERE bucket_id = $1
+            UNION ALL SELECT a FROM sb_t2 WHERE bucket_id = $1 AND b < 0),
+     c1 AS (SELECT x.a FROM c0 x JOIN c0 y ON x.a = y.a),
+     c2 AS (SELECT x.a FROM c1 x JOIN c1 y ON x.a = y.a),
+     c3 AS (SELECT x.a FROM c2 x JOIN c2 y ON x.a = y.a),
+     c4 AS (SELECT x.a FROM c3 x JOIN c3 y ON x.a = y.a),
+     c5 AS (SELECT x.a FROM c4 x JOIN c4 y ON x.a = y.a),
+     c6 AS (SELECT x.a FROM c5 x JOIN c5 y ON x.a = y.a),
+     c7 AS (SELECT x.a FROM c6 x JOIN c6 y ON x.a = y.a)
+SELECT a FROM c7;
+-- PARAMS:
+219
+-- EXPECTED:
+5
+
+-- TEST: shared-bucket-id-union-all-of-counts
+-- SQL:
+SELECT count(*) FROM sb_t WHERE bucket_id = $1 UNION ALL SELECT count(*) FROM sb_t2 WHERE bucket_id = $1;
+-- PARAMS:
+1860
+-- UNORDERED:
+1, 0
+
+-- TEST: shared-bucket-id-union-all-of-counts-null
+-- SQL:
+SELECT count(*) FROM sb_t WHERE bucket_id = $1 UNION ALL SELECT count(*) FROM sb_t2 WHERE bucket_id = $1;
+-- PARAMS:
+null
+-- EXPECTED:
+0, 0
+
+-- TEST: shared-bucket-id-union-of-counts
+-- SQL:
+SELECT count(*) FROM sb_t WHERE bucket_id = $1 UNION SELECT count(*) FROM sb_t2 WHERE bucket_id = $1;
+-- PARAMS:
+219
+-- EXPECTED:
+1
+
+-- TEST: shared-bucket-id-union-of-counts-null
+-- SQL:
+SELECT count(*) FROM sb_t WHERE bucket_id = $1 UNION SELECT count(*) FROM sb_t2 WHERE bucket_id = $1;
+-- PARAMS:
+null
+-- EXPECTED:
+0
+
+-- TEST: shared-bucket-id-except
+-- SQL:
+SELECT b FROM sb_t WHERE bucket_id = $1 EXCEPT SELECT b FROM sb_t2 WHERE bucket_id = $1;
+-- PARAMS:
+219
+-- EXPECTED:
+5
+
+-- TEST: shared-bucket-id-except-null
+-- SQL:
+SELECT b FROM sb_t WHERE bucket_id = $1 EXCEPT SELECT b FROM sb_t2 WHERE bucket_id = $1;
+-- PARAMS:
+null
+-- EXPECTED:
+
+-- TEST: shared-bucket-id-except-of-counts
+-- SQL:
+SELECT count(*) FROM sb_t WHERE bucket_id = $1 EXCEPT SELECT count(*) FROM sb_t2 WHERE bucket_id = $1;
+-- PARAMS:
+1860
+-- EXPECTED:
+1
 
 -- TEST: param-key-union-all-of-counts
 -- SQL:

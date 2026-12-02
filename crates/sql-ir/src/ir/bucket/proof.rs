@@ -23,6 +23,8 @@ enum KeyPart {
     CurrentUser,
     /// An explicit `bucket_id = <id>`.
     BucketId(u64),
+    /// An explicit `bucket_id = $n`, which uses the bound value without hashing.
+    BucketIdParam(u16),
 }
 
 impl KeyPart {
@@ -76,6 +78,14 @@ impl BucketProof {
             upper,
             nonempty,
             keys: HashSet::with_hasher(RepeatableState),
+        }
+    }
+
+    pub(crate) fn from_bucket_id_param(index: u16) -> Self {
+        Self::Filtered {
+            upper: 1,
+            nonempty: false,
+            keys: HashSet::from_iter([RoutingKey(vec![KeyPart::BucketIdParam(index)])]),
         }
     }
 
