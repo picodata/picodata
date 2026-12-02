@@ -10,9 +10,10 @@
 //! preserved side, so its clauses are not restrictions.
 
 use std::cell::RefCell;
+use std::collections::hash_map::Entry;
 use std::collections::HashMap;
 
-use ahash::{AHashMap, AHashSet};
+use ahash::AHashMap;
 use smallvec::SmallVec;
 
 use crate::errors::SbroadError;
@@ -305,20 +306,40 @@ impl<'p> RestrictionBuilder<'p> {
         if let Some(&found) = self.casts_below.borrow().get(&column) {
             return Ok(found);
         }
-        let found = self.walk_casts_below(column)?;
-        self.casts_below.borrow_mut().insert(column, found);
+        // The memo is the visited set too: each column walked is entered as
+        // `false` until the walk ends. A walk that finds no cast has seen all
+        // below them, so they stay; one that finds a cast takes them back, as
+        // only the path to the cast is `true`. Chains of copies are shared by
+        // many columns, so each is walked once. The two branches of a set
+        // operation may read one CTE body: it is walked once as well.
+        let mut entered: SmallVec<[RelColumn; 8]> = SmallVec::new();
+        let found = self.walk_casts_below(column, &mut entered);
+        let mut memo = self.casts_below.borrow_mut();
+        if !matches!(found, Ok(false)) {
+            for column in entered {
+                memo.remove(&column);
+            }
+        }
+        let found = found?;
+        memo.insert(column, found);
         Ok(found)
     }
 
-    fn walk_casts_below(&self, column: RelColumn) -> Result<bool, SbroadError> {
-        // Each column once: the two branches of a set operation may read one
-        // CTE body, and a chain of them would double the walk at each level.
-        let mut visited: AHashSet<RelColumn> = AHashSet::new();
+    fn walk_casts_below(
+        &self,
+        column: RelColumn,
+        entered: &mut SmallVec<[RelColumn; 8]>,
+    ) -> Result<bool, SbroadError> {
         let mut stack: SmallVec<[RelColumn; 4]> = smallvec::smallvec![column];
         while let Some(column) = stack.pop() {
-            if !visited.insert(column) {
-                continue;
+            match self.casts_below.borrow_mut().entry(column) {
+                Entry::Occupied(known) if *known.get() => return Ok(true),
+                Entry::Occupied(_) => continue,
+                Entry::Vacant(entry) => {
+                    entry.insert(false);
+                }
             }
+            entered.push(column);
             let output = match self.plan.get_relation_node(column.rel_id)? {
                 Relational::Motion(_) => continue,
                 Relational::Union(Union { left, right, .. })
