@@ -362,6 +362,17 @@ impl Plan {
         // Classes whose every clause is planned. Only these replace sources;
         // a class `classify` skips is not complete.
         let mut complete: Vec<ClassId> = Vec::new();
+        // Classes whose pairs would all repeat their sources, see
+        // `pairs_restate_sources`: planned no further, their sources stay.
+        let mut restated: Vec<ClassId> = Vec::new();
+        // The sources by class: sorted, a class's ones in a run.
+        let mut sources_by_class: Vec<&SourceEquality> = facts.source_equalities().iter().collect();
+        sources_by_class.sort_by_key(|source| source.class_id);
+        let sources_of = |class_id: ClassId| {
+            let start = sources_by_class.partition_point(|source| source.class_id < class_id);
+            let end = sources_by_class.partition_point(|source| source.class_id <= class_id);
+            &sources_by_class[start..end]
+        };
         let casts = RestrictionBuilder::new(self);
         for (class_id, class, action) in candidates {
             match action {
@@ -412,6 +423,48 @@ impl Plan {
                     }
                 }
                 ClassAction::Pairs => {
+                    if self.pairs_restate_sources(class, sources_of(class_id))? {
+                        #[cfg(debug_assertions)]
+                        {
+                            let mut pairs = Vec::new();
+                            self.plan_class_pairs(
+                                class_id,
+                                class,
+                                &parents,
+                                &mut lift_index,
+                                &mut stated_pairs,
+                                &mut pairs,
+                                state,
+                            )?;
+                            // What it would plan: the sources, side for side.
+                            let mut derived: Vec<_> = pairs
+                                .iter()
+                                .map(|pair| {
+                                    let (a, b) = (pair.left, pair.right);
+                                    (Some(pair.placement), a.min(b), a.max(b))
+                                })
+                                .collect();
+                            let mut stated: Vec<_> = sources_of(class_id)
+                                .iter()
+                                .map(|source| {
+                                    let [SourceTerm::Slot(a), SourceTerm::Slot(b)] = source.terms
+                                    else {
+                                        unreachable!("checked: two columns");
+                                    };
+                                    let at = Placement::InnerJoinOn(source.owner_rel);
+                                    (Some(at), a.min(b), a.max(b))
+                                })
+                                .collect();
+                            derived.sort_unstable_by_key(|&(_, a, b)| (a, b));
+                            stated.sort_unstable_by_key(|&(_, a, b)| (a, b));
+                            debug_assert_eq!(
+                                derived, stated,
+                                "enrich_restrictions: pairs of {class_id:?} do not restate its sources"
+                            );
+                        }
+                        restated.push(class_id);
+                        continue;
+                    }
                     self.plan_class_pairs(
                         class_id,
                         class,
@@ -428,7 +481,8 @@ impl Plan {
             complete.push(class_id);
         }
         complete.sort_unstable();
-        self.order_enrichment(facts, state, &mut planned, &complete)?;
+        restated.sort_unstable();
+        self.order_enrichment(facts, state, &mut planned, &complete, &restated)?;
         // An emptied filter / ON loses its own conjuncts too: only a bare
         // `false` makes bucket discovery see the condition as empty.
         for &(placement, _) in &planned.empty {
@@ -469,6 +523,73 @@ impl Plan {
         debug_assert_eq!(seen, emitted.len(), "a derived clause is no restriction");
     }
 
+    /// Whether the pairs [`Self::plan_class_pairs`] would plan for `class`
+    /// are exactly its `sources`, told without planning them. It plans a
+    /// spanning set over the groups of its lowest members, one group per
+    /// relation: a pair inside a group with two columns, one at each join
+    /// that brings two groups together (the one its `ON` states, if any), and
+    /// one on the output of a join that holds a group itself. So the pairs
+    /// are the sources when each source is a column pair across the operands
+    /// of its own INNER join, one per join, each group holds one column off
+    /// any join's output, and there is one group more than sources: then
+    /// every join that brings groups together states its pair.
+    ///
+    /// # Errors
+    /// - Reading a node or an output column fails.
+    fn pairs_restate_sources(
+        &self,
+        class: &EquivalenceClass,
+        sources: &[&SourceEquality],
+    ) -> Result<bool, SbroadError> {
+        let mut joins: SmallVec<[NodeId; 4]> = SmallVec::with_capacity(sources.len());
+        for source in sources {
+            let [SourceTerm::Slot(a), SourceTerm::Slot(b)] = source.terms else {
+                return Ok(false);
+            };
+            // Only a plain equality is repeated, not one under `IS TRUE`.
+            if !matches!(
+                self.get_expression_node(source.expr_id)?,
+                Expression::Bool(BoolExpr { op: Bool::Eq, .. })
+            ) {
+                return Ok(false);
+            }
+            let Relational::Join(Join {
+                kind: JoinKind::Inner,
+                left,
+                right,
+                ..
+            }) = self.get_relation_node(source.owner_rel)?
+            else {
+                return Ok(false);
+            };
+            let across = (a.rel_id == *left && b.rel_id == *right)
+                || (a.rel_id == *right && b.rel_id == *left);
+            if !across || joins.contains(&source.owner_rel) {
+                return Ok(false);
+            }
+            joins.push(source.owner_rel);
+        }
+        let mut groups = 0;
+        let mut last: Option<NodeId> = None;
+        for &member in class.members.iter() {
+            if !self.is_lowest_member(member, &class.members)? {
+                continue;
+            }
+            // Members are sorted, so one relation's lowest ones are adjacent.
+            if last == Some(member.rel_id)
+                || matches!(self.get_relation_node(member.rel_id)?, Relational::Join(_))
+            {
+                return Ok(false);
+            }
+            last = Some(member.rel_id);
+            groups += 1;
+            if groups > sources.len() + 1 {
+                return Ok(false);
+            }
+        }
+        Ok(groups == sources.len() + 1)
+    }
+
     /// Rank the planned clauses and choose the sources they replace, so that
     /// the local engine checks the conjuncts of the query still in their
     /// order: a conjunct may guard the ones after it (`b <> 2 AND 10 / (b - 2)
@@ -496,6 +617,7 @@ impl Plan {
         state: &PlanningState,
         planned: &mut Enrichment,
         complete: &[ClassId],
+        restated: &[ClassId],
     ) -> Result<(), SbroadError> {
         // Every source with its fold placement and rank, by class: sorted
         // vectors sized by the sources, not by every (singleton) class, and
@@ -564,7 +686,12 @@ impl Plan {
                     && ((*a == terms[0] && *b == terms[1]) || (*a == terms[1] && *b == terms[0]))
             })
         };
-        let mut kept = vec![false; sources.len()];
+        // A restated class planned no pair: each of its sources repeats one,
+        // as its pairs would, so it stays and comes first.
+        let mut kept: Vec<bool> = sources
+            .iter()
+            .map(|(source, _, _)| restated.binary_search(&source.class_id).is_ok())
+            .collect();
 
         // A star column that repeats a source is dropped after the loop
         // below: until then its placement still serves the lowest member.
