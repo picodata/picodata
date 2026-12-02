@@ -91,6 +91,20 @@ impl Plan {
         Ok(new_top_id)
     }
 
+    /// Whether `expr_id` is what an `IN` list was expanded into: the undo log
+    /// leads from it to the `IN`.
+    ///
+    /// # Errors
+    /// - The old form is no expression.
+    pub(super) fn is_in_expansion(&self, expr_id: NodeId) -> Result<bool, SbroadError> {
+        let oldest = *self.undo.get_oldest(&expr_id);
+        Ok(oldest != expr_id
+            && matches!(
+                self.get_expression_node(oldest)?,
+                Expression::Bool(BoolExpr { op: Bool::In, .. })
+            ))
+    }
+
     pub fn replace_in_operator(&mut self) -> Result<&mut Self, SbroadError> {
         let top_id = self.get_top()?;
         self.replace_in_operator_in_subtree(top_id)

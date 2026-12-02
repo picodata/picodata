@@ -599,3 +599,28 @@ fn an_on_copy_of_a_dropped_where_pin_comes_first() {
       true::bool
     "#);
 }
+
+#[test]
+fn value_lists_move_as_written_after_their_guard() {
+    // `NOT IN` is one conjunct and an `IN` inside `OR` stays a list: both go
+    // into the `ON` as written, after `y.b > 0`.
+    let sql = local_sql(
+        r#"SELECT x.a FROM x JOIN y ON x.a = y.a
+           WHERE y.b > 0 AND 10 / y.b NOT IN (1, 2) AND (y.c IN (3, 4) OR y.d = 5)"#,
+    );
+    assert_snapshot!(sql, @r#"
+    SELECT
+      "x"."a"
+    FROM
+      "x"
+      INNER JOIN "y" ON "x"."a" = "y"."a"
+      and "y"."b" > 0::int
+      and not 10::int / "y"."b" in (1::int, 2::int)
+      and (
+        "y"."c" in (3::int, 4::int)
+        or "y"."d" = 5::int
+      )
+    WHERE
+      true::bool
+    "#);
+}

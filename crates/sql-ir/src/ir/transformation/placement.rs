@@ -13,9 +13,10 @@ use crate::ir::helpers::RepeatableState;
 use crate::ir::node::expression::Expression;
 use crate::ir::node::relational::{MutRelational, Relational};
 use crate::ir::node::{
-    BoolExpr, Constant, Join, NodeId, Reference, ReferenceTarget, Selection, SubQueryReference,
+    BoolExpr, Constant, Join, NodeId, Reference, ReferenceTarget, Row, Selection,
+    SubQueryReference, UnaryExpr,
 };
-use crate::ir::operator::{Bool, JoinKind};
+use crate::ir::operator::{Bool, JoinKind, Unary};
 use crate::ir::transformation::equality_facts::{BindValue, Slot, SourceTerm};
 use crate::ir::transformation::restriction::RestrictInfo;
 use crate::ir::transformation::PlanningState;
@@ -300,7 +301,7 @@ impl Plan {
     ) -> Result<NodeId, SbroadError> {
         let derived = self.merge_clauses(derived);
         let filter = self.and_of(derived.iter().map(RestrictInfo::clause).collect())?;
-        self.remember_in_lists(filter)?;
+        self.remember_in_lists(filter, derived.iter().map(RestrictInfo::clause))?;
         let new_sel = self.add_select(child, filter)?;
         // `add_select` starts with no subqueries: the filter's own come next.
         self.sync_condition_subqueries(new_sel, filter, &derived)?;
@@ -393,8 +394,8 @@ impl Plan {
     ) -> Result<NodeId, SbroadError> {
         let current = state.owner_restriction(owner)?.clauses();
         // Sources are conjuncts of this very condition, read at analysis. A
-        // conjunct may repeat through one shared node (`x <> false and x <>
-        // false` folded to `x and x`), so count nodes, not occurrences.
+        // conjunct may repeat through one shared node, as a fold may leave it,
+        // so count nodes, not occurrences.
         debug_assert!(
             dropped.is_none_or(|dropped| dropped
                 .iter()
@@ -427,10 +428,11 @@ impl Plan {
             // New `AND` nodes only: a kept conjunct may be shared.
             self.and_of(clauses.iter().map(RestrictInfo::clause).collect())?
         };
+        let conjuncts: SmallVec<[NodeId; 8]> = clauses.iter().map(RestrictInfo::clause).collect();
         if let Some(restrictions) = state.restrictions.as_mut() {
             restrictions.set(owner, clauses);
         }
-        self.remember_in_lists(condition)?;
+        self.remember_in_lists(condition, conjuncts)?;
         Ok(condition)
     }
 
@@ -533,55 +535,144 @@ impl Plan {
         )
     }
 
-    /// Link `condition` in the undo log to its form with every conjunct
-    /// expanded from an `IN` turned back into it. The local SQL renders the
-    /// oldest form, and a rebuilt condition otherwise loses the link and shows
-    /// the `OR` chain, which for a long list exceeds the expression tree limit
-    /// of the local engine.
+    /// Link `condition`, the `AND` of `conjuncts`, in the undo log to its form
+    /// with every `IN` list its conjuncts were expanded from back in place
+    /// ([`Self::in_origin`]). The callers know the conjuncts: the condition
+    /// is not walked again. The
+    /// local SQL renders the oldest form, and a rebuilt condition otherwise
+    /// loses the link and shows the `OR` chain, which for a long list exceeds
+    /// the expression tree limit of the local engine.
     ///
     /// # Errors
     /// - Reading an expression or building the `AND` fails.
-    pub(super) fn remember_in_lists(&mut self, condition: NodeId) -> Result<(), SbroadError> {
+    pub(super) fn remember_in_lists(
+        &mut self,
+        condition: NodeId,
+        conjuncts: impl IntoIterator<Item = NodeId>,
+    ) -> Result<(), SbroadError> {
         if *self.undo.get_oldest(&condition) != condition {
             return Ok(());
         }
-        let conjuncts = self.nodes.and_conjuncts(condition);
-        let mut origins = Vec::with_capacity(conjuncts.len());
-        for conjunct in &conjuncts {
-            origins.push(self.in_origin(*conjunct)?);
+        let mut origins: SmallVec<[NodeId; 8]> = SmallVec::new();
+        let mut changed = false;
+        for conjunct in conjuncts {
+            let origin = self.in_origin(conjunct)?;
+            changed |= origin != conjunct;
+            origins.push(origin);
         }
-        if origins != conjuncts {
-            let origin = self.and_of(origins)?;
+        if changed {
+            let origin = self.and_of(origins.into_vec())?;
             self.undo.add(origin, condition);
         }
         Ok(())
     }
 
-    /// The `IN` that `clause` was expanded from, or `clause` itself. Only an
-    /// `IN` is taken from the undo log, and only if it reads nothing the
-    /// clause does not: other old forms, or an `IN` whose expansion constant
-    /// folding has cut, may reference columns the clause no longer does. Such
-    /// an `IN` is rebuilt from the current expansion instead.
+    /// `clause` with each `IN` list it was expanded from back in place, as
+    /// the user wrote it: at the top, under `AND`, `OR`, `NOT`, `IS TRUE`,
+    /// `IS FALSE` or `IS NULL`, as `x IN (..) OR y = 1` or `NOT (x IN (..))`.
+    /// Nodes on the way to a list are new; `clause` itself is returned when
+    /// it has none.
+    ///
+    /// # Errors
+    /// - Reading the clause or building the new nodes fails.
+    pub(super) fn in_origin(&mut self, clause: NodeId) -> Result<NodeId, SbroadError> {
+        if let Some(origin) = self.in_list_origin(clause)? {
+            return Ok(origin);
+        }
+        if self.in_skeleton_children(clause)?.is_empty() {
+            return Ok(clause);
+        }
+        // Post-order without recursion: a hand-written `OR` chain is deep.
+        let mut origins: AHashMap<NodeId, NodeId> = AHashMap::new();
+        let mut stack = vec![(clause, false)];
+        while let Some((id, children_done)) = stack.pop() {
+            if !children_done {
+                if let Some(origin) = self.in_list_origin(id)? {
+                    origins.insert(id, origin);
+                    continue;
+                }
+                let children = self.in_skeleton_children(id)?;
+                if !children.is_empty() {
+                    stack.push((id, true));
+                    stack.extend(children.into_iter().map(|child| (child, false)));
+                }
+                continue;
+            }
+            let origin = |child: NodeId| origins.get(&child).copied();
+            let rebuilt = match self.get_expression_node(id)? {
+                Expression::Bool(BoolExpr { left, op, right }) => {
+                    let (left, op, right) = (*left, *op, *right);
+                    match (origin(left), origin(right)) {
+                        (None, None) => None,
+                        (new_left, new_right) => Some(self.add_bool(
+                            new_left.unwrap_or(left),
+                            op,
+                            new_right.unwrap_or(right),
+                        )?),
+                    }
+                }
+                Expression::Unary(UnaryExpr { op, child }) => {
+                    let op = *op;
+                    match origin(*child) {
+                        Some(child) => Some(self.add_unary(op, child)?),
+                        None => None,
+                    }
+                }
+                Expression::Row(Row { list, .. }) => {
+                    origin(list[0]).map(|child| self.nodes.add_row(vec![child]))
+                }
+                _ => unreachable!("only the boolean skeleton is walked"),
+            };
+            if let Some(rebuilt) = rebuilt {
+                origins.insert(id, rebuilt);
+            }
+        }
+        Ok(origins.get(&clause).copied().unwrap_or(clause))
+    }
+
+    /// The parts of `clause` [`Self::in_origin`] looks for `IN` lists in.
+    pub(super) fn in_skeleton_children(
+        &self,
+        clause: NodeId,
+    ) -> Result<SmallVec<[NodeId; 2]>, SbroadError> {
+        Ok(match self.get_expression_node(clause)? {
+            Expression::Bool(BoolExpr {
+                op: Bool::And | Bool::Or,
+                left,
+                right,
+            }) => smallvec![*left, *right],
+            Expression::Unary(UnaryExpr {
+                op: Unary::Not | Unary::IsTrue | Unary::IsFalse | Unary::IsNull,
+                child,
+            }) => smallvec![*child],
+            Expression::Row(Row { list, .. }) if list.len() == 1 => smallvec![list[0]],
+            _ => SmallVec::new(),
+        })
+    }
+
+    /// The `IN` that `clause` itself was expanded from, if it was. Taken from
+    /// the undo log only if it reads nothing the clause does not: an `IN`
+    /// whose expansion constant folding has cut may reference columns the
+    /// clause no longer does. Such an `IN` is rebuilt from the current
+    /// expansion instead.
     ///
     /// # Errors
     /// - Reading the old form fails.
-    pub(super) fn in_origin(&mut self, clause: NodeId) -> Result<NodeId, SbroadError> {
-        let oldest = *self.undo.get_oldest(&clause);
-        if !matches!(
-            self.get_expression_node(oldest)?,
-            Expression::Bool(BoolExpr { op: Bool::In, .. })
-        ) {
-            return Ok(clause);
+    pub(super) fn in_list_origin(&mut self, clause: NodeId) -> Result<Option<NodeId>, SbroadError> {
+        if !self.is_in_expansion(clause)? {
+            return Ok(None);
         }
+        let oldest = *self.undo.get_oldest(&clause);
         // Only what they read is compared: no walk down the source chains.
         let (old_slots, old_subqueries) = self.clause_reads(oldest)?;
         let (new_slots, new_subqueries) = self.clause_reads(clause)?;
         let reads_more = old_slots.iter().any(|s| !new_slots.contains(s))
             || old_subqueries.iter().any(|sq| !new_subqueries.contains(sq));
         if !reads_more {
-            return Ok(oldest);
+            return Ok(Some(oldest));
         }
-        self.rebuild_in(clause)
+        let rebuilt = self.rebuild_in(clause)?;
+        Ok((rebuilt != clause).then_some(rebuilt))
     }
 
     /// `l IN (r1, .., rn)` for an `OR` chain of `l = ri` sharing one `l` node,

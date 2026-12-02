@@ -206,6 +206,12 @@ impl Plan {
             Expression::Bool(BoolExpr { op, left, right }) => {
                 let (remember_left, remember_right) = (*left, *right);
 
+                // An `IN` list stays one conjunct, `NOT (x = 1 OR x = 2)`: its
+                // chain of `<>` would route nothing and split into a conjunct
+                // per value, which the local SQL could not show as `NOT IN`.
+                if matches!(not_state, NotState::On { .. }) && self.is_in_expansion(expr_id)? {
+                    return self.cover_with_not(expr_id, &not_state);
+                }
                 if let NotState::On { .. } = not_state {
                     let negated_op: Option<(Bool, bool)> = op.negate();
                     let Some((negated_op, should_negate_children)) = negated_op else {

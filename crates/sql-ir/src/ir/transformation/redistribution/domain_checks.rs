@@ -278,7 +278,7 @@ impl Plan {
                 let infos = self.restrict_infos(parts.iter().copied())?;
                 (self.and_of(parts)?, infos)
             };
-            self.remember_in_lists(condition)?;
+            self.remember_in_lists(condition, infos.iter().map(RestrictInfo::clause))?;
             match self.get_mut_relation_node(owner)? {
                 MutRelational::Selection(Selection { filter, .. }) => *filter = condition,
                 MutRelational::Join(Join { condition: on, .. }) => *on = condition,
@@ -591,7 +591,8 @@ impl Plan {
         #[cfg(feature = "enrich_restrictions")]
         if !clauses.is_empty() {
             // The local SQL keeps the `IN` lists the copies were expanded from.
-            self.remember_in_lists(filter)?;
+            let conjuncts = self.nodes.and_conjuncts(filter);
+            self.remember_in_lists(filter, conjuncts)?;
         }
         // Preserve duplicate names with `SELECT *` and retain the shard column.
         // The SQL backend expands references for sources with system columns.

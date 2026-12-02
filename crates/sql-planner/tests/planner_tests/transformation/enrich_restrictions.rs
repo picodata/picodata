@@ -1669,6 +1669,56 @@ fn join_sql(ex_plan: &ExecutionPlan, top: NodeId, snapshot: Snapshot) -> String 
         .unwrap()
 }
 
+/// A long value list reaches the storage as one `IN`, whatever moved its
+/// conjunct: the local engine rejects a tree of 200 and more nodes, which a
+/// list expanded into a chain of `=` or `<>` exceeds.
+#[test]
+fn a_long_in_list_stays_an_in_in_sql() {
+    let list = (1..=256)
+        .map(|value| value.to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let join = "SELECT t.a FROM t JOIN t AS x ON t.a = x.a";
+    let subquery = "SELECT a FROM (SELECT a, b FROM t)";
+    let queries = [
+        "SELECT a FROM t WHERE b NOT IN (LIST)".to_string(),
+        "SELECT a FROM t WHERE a = 1 AND b NOT IN (LIST)".to_string(),
+        "SELECT a FROM t WHERE a = 1 AND (b IN (LIST) OR b = 0)".to_string(),
+        "SELECT a FROM t WHERE a = 1 AND NOT (b IN (LIST) OR b = 0)".to_string(),
+        "SELECT a FROM t WHERE a IN (1, 2) AND b NOT IN (LIST)".to_string(),
+        // The condition is rebuilt for the pin of `b`.
+        "SELECT a FROM t WHERE a = 1 AND b NOT IN (LIST) AND b = a".to_string(),
+        format!("{join} WHERE x.b NOT IN (LIST)"),
+        format!("{join} WHERE t.a = 1 AND x.b NOT IN (LIST)"),
+        format!("{join} WHERE x.a = 1 AND x.b NOT IN (LIST)"),
+        format!("{join} AND x.b NOT IN (LIST) WHERE t.a = 1"),
+        format!("{join} WHERE t.a = 1 AND x.b IN (LIST)"),
+        format!("{join} WHERE t.a = 1 AND (x.b IN (LIST) OR x.col_0 = 0)"),
+        format!("{join} WHERE t.a = 1 AND NOT (x.b IN (LIST) OR x.col_0 = 0)"),
+        format!("{subquery} WHERE b NOT IN (LIST)"),
+        format!("{subquery} WHERE a = 1 AND b NOT IN (LIST)"),
+        format!("{subquery} WHERE a = 1 AND (b IN (LIST) OR a = 0)"),
+        format!("{subquery} WHERE a = 1 AND NOT (b IN (LIST) OR a = 0)"),
+        // Under `IS NULL` too: a nullable column makes the list unknown.
+        "SELECT a FROM t WHERE a = 1 AND (b IN (LIST)) IS NULL".to_string(),
+        format!("{join} WHERE t.a = 1 AND (x.b IN (LIST)) IS NULL"),
+        format!("{subquery} WHERE a = 1 AND (b IN (LIST)) IS NULL"),
+    ];
+    for query in queries {
+        let ex_plan = ExecutionPlan::new(optimized_join_plan(&query.replace("LIST", &list), false));
+        let top = ex_plan.get_ir_plan().get_top().unwrap();
+        let sql = join_sql(&ex_plan, top, Snapshot::Oldest);
+        let comparisons = sql.matches(" = ").count() + sql.matches(" <> ").count();
+        // The pin and the join pair, or the lone comparison next to the list.
+        let head = &sql[..sql.len().min(300)];
+        assert!(
+            comparisons <= 3,
+            "{comparisons} comparisons: {query}\n{head}"
+        );
+        assert!(sql.contains(" in ("), "no IN: {query}\n{head}");
+    }
+}
+
 #[test]
 fn preserved_side_filter_stays_above_left_join_in_sql() {
     // The derived l.a = 1 replaces the original WHERE above the LEFT JOIN and

@@ -782,11 +782,19 @@ impl Plan {
         columns: &AHashMap<Slot, Slot>,
     ) -> Result<NodeId, SbroadError> {
         let moved = self.relocate_expr(clause, columns)?;
-        // The copy keeps the `IN` it was expanded from for the local SQL.
-        let origin = self.in_origin(clause)?;
-        if origin != clause {
-            let moved_origin = self.relocate_expr(origin, columns)?;
-            self.undo.add(moved_origin, moved);
+        // Each expansion in the copy keeps the `IN` list it came from for the
+        // local SQL. The copy has the shape of the clause, walked side by side.
+        let mut stack = vec![(clause, moved)];
+        while let Some((old, new)) = stack.pop() {
+            if let Some(origin) = self.in_list_origin(old)? {
+                let moved_origin = self.relocate_expr(origin, columns)?;
+                self.undo.add(moved_origin, new);
+                continue;
+            }
+            let old_children = self.in_skeleton_children(old)?;
+            let new_children = self.in_skeleton_children(new)?;
+            debug_assert_eq!(old_children.len(), new_children.len());
+            stack.extend(old_children.into_iter().zip(new_children));
         }
         Ok(moved)
     }

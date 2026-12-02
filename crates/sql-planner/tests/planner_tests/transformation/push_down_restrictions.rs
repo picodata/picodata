@@ -566,9 +566,9 @@ fn two_subqueries_of_one_or_move_together() {
 }
 
 #[test]
-fn one_body_of_two_conjuncts_is_listed_once_at_their_new_owner() {
-    // `NOT IN` states its subquery twice: both conjuncts read `t` only, so
-    // they land together and the new filter lists the body once.
+fn one_body_of_a_not_in_is_listed_once_at_its_new_owner() {
+    // `NOT IN` states its subquery once per value in one conjunct that reads
+    // `t` only: the new filter lists the body once.
     let plan = run_push_down(
         r#"SELECT * FROM (SELECT * FROM "t") AS "t" JOIN "t2" ON true
            WHERE NOT ((SELECT max("e") FROM "t2" AS "x") IN ("t"."a", "t"."b"))"#,
@@ -579,7 +579,7 @@ fn one_body_of_two_conjuncts_is_listed_once_at_their_new_owner() {
         join on (true::bool)
           scan t
             projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d)
-              selection ((ROW($0) <> t.a::int and ROW($0) <> t.b::int))
+              selection (not ROW($0) in ROW(t.a::int, t.b::int))
                 scan t
           scan t2
     subquery $0:
@@ -631,8 +631,8 @@ fn a_subquery_clause_over_both_operands_enters_the_on() {
 
 #[test]
 fn a_body_shared_across_join_operands_enters_the_on() {
-    // The two conjuncts of `NOT IN` share one body and read the two operands:
-    // they move together into the ON of the inner join, with the body.
+    // `NOT IN` over a subquery is one conjunct and reads the two operands: it
+    // moves into the ON of the inner join, with the body.
     let plan = run_push_down(
         r#"SELECT * FROM "t" JOIN "t2" ON true
            WHERE NOT ((SELECT max("e") FROM "t2" AS "x") IN ("t"."a", "t2"."f"))"#,
@@ -640,7 +640,7 @@ fn a_body_shared_across_join_operands_enters_the_on() {
     assert_snapshot!(logical(&plan), @r"
     projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d, t2.e::int -> e, t2.f::int -> f, t2.g::int -> g, t2.h::int -> h)
       selection (true::bool)
-        join on ((ROW($0) <> t.a::int and ROW($0) <> t2.f::int))
+        join on (not (ROW($0) = t.a::int or ROW($0) = t2.f::int))
           scan t
           scan t2
     subquery $0:
@@ -744,7 +744,7 @@ fn a_component_descends_to_the_lower_join_that_first_needs_both_sides() {
         join on (true::bool)
           scan s
             projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d, t2.e::int -> e, t2.f::int -> f, t2.g::int -> g, t2.h::int -> h)
-              join on ((t.a::int = t2.e::int and ROW($0) <> t.b::int and ROW($0) <> t2.f::int))
+              join on ((t.a::int = t2.e::int and not (ROW($0) = t.b::int or ROW($0) = t2.f::int)))
                 scan t
                 scan t2
           scan t2 -> z
@@ -767,7 +767,7 @@ fn a_component_over_one_join_operand_descends_below_the_join() {
         join on (true::bool)
           scan s
             projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d)
-              selection ((ROW($0) <> t.a::int and ROW($0) <> t.b::int))
+              selection (not ROW($0) in ROW(t.a::int, t.b::int))
                 scan t
           scan t2
     subquery $0:
@@ -779,9 +779,8 @@ fn a_component_over_one_join_operand_descends_below_the_join() {
 
 #[test]
 fn a_component_stops_at_the_last_place_common_to_its_conjuncts() {
-    // Alone, `$0 <> s.b` would reach `t`; with `$0 <> z.f` it stops at the
-    // upper join, the deepest place that sees both: the component moves into
-    // its ON.
+    // `NOT IN` reads `s.b` and `z.f`: it stops at the upper join, the deepest
+    // place that sees both, and moves into its ON.
     let plan = run_push_down(
         r#"SELECT * FROM (SELECT * FROM "t" JOIN "t2" ON "t"."a" = "t2"."e") AS "s"
            JOIN "t2" AS "z" ON true
@@ -790,7 +789,7 @@ fn a_component_stops_at_the_last_place_common_to_its_conjuncts() {
     assert_snapshot!(logical(&plan), @r"
     projection (s.a::int -> a, s.b::int -> b, s.c::int -> c, s.d::int -> d, s.e::int -> e, s.f::int -> f, s.g::int -> g, s.h::int -> h, z.e::int -> e, z.f::int -> f, z.g::int -> g, z.h::int -> h)
       selection (true::bool)
-        join on ((ROW($0) <> s.b::int and ROW($0) <> z.f::int))
+        join on (not (ROW($0) = s.b::int or ROW($0) = z.f::int))
           scan s
             projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d, t2.e::int -> e, t2.f::int -> f, t2.g::int -> g, t2.h::int -> h)
               join on (t.a::int = t2.e::int)
@@ -805,8 +804,8 @@ fn a_component_stops_at_the_last_place_common_to_its_conjuncts() {
 }
 
 #[test]
-fn a_column_less_conjunct_moves_with_its_component() {
-    // `$0 <> 10` reads no column but shares the body with `$0 <> t.a`.
+fn a_constant_in_a_not_in_list_moves_with_it() {
+    // `10` in the list reads no column: the `NOT IN` moves by `t.a`.
     let plan = run_push_down(
         r#"SELECT * FROM (SELECT * FROM "t") AS "t" JOIN "t2" ON true
            WHERE NOT ((SELECT max("e") FROM "t2" AS "x") IN ("t"."a", 10))"#,
@@ -817,7 +816,7 @@ fn a_column_less_conjunct_moves_with_its_component() {
         join on (true::bool)
           scan t
             projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d)
-              selection ((ROW($0) <> t.a::int and ROW($0) <> 10::int))
+              selection (not ROW($0) in ROW(t.a::int, 10::int))
                 scan t
           scan t2
     subquery $0:
@@ -848,8 +847,8 @@ fn a_column_less_component_stays() {
 
 #[test]
 fn a_not_in_list_component_moves_whole_into_the_on() {
-    // `NOT (x IN (b, c, f))` becomes three conjuncts over one body `x`; one
-    // reads `t2`, so all three stop at the join and move into its ON.
+    // `NOT (x IN (b, c, f))` stays one conjunct over the body `x`; it reads
+    // `t2`, so it stops at the join and moves into its ON.
     let plan = run_push_down(
         r#"SELECT * FROM "t" JOIN "t2" ON "t"."a" = "t2"."e"
            WHERE NOT ((SELECT max("e") FROM "t2" AS "x") IN ("t"."b", "t"."c", "t2"."f"))"#,
@@ -857,7 +856,7 @@ fn a_not_in_list_component_moves_whole_into_the_on() {
     assert_snapshot!(logical(&plan), @r"
     projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d, t2.e::int -> e, t2.f::int -> f, t2.g::int -> g, t2.h::int -> h)
       selection (true::bool)
-        join on ((t.a::int = t2.e::int and ROW($0) <> t.b::int and ROW($0) <> t.c::int and ROW($0) <> t2.f::int))
+        join on ((t.a::int = t2.e::int and not (ROW($0) = t.b::int or ROW($0) = t.c::int or ROW($0) = t2.f::int)))
           scan t
           scan t2
     subquery $0:
@@ -891,10 +890,10 @@ fn a_not_in_list_component_stays_whole_above_a_left_join() {
 }
 
 #[test]
-fn a_large_component_relocates_each_conjunct_by_its_own_columns() {
-    // Five conjuncts share the body `x`; each reads its own part of `v`, one
-    // reads none. The projection reverses the columns, so every reference
-    // must land on its own column of `t`.
+fn a_long_not_in_relocates_each_column_on_its_own() {
+    // The list reads four columns of `v` and a constant. The projection
+    // reverses the columns, so every reference must land on its own column
+    // of `t`.
     let plan = run_push_down(
         r#"SELECT * FROM (SELECT "d" AS "p", "c" AS "q", "b" AS "r", "a" AS "s" FROM "t") AS "v"
            JOIN "t2" ON true
@@ -906,7 +905,7 @@ fn a_large_component_relocates_each_conjunct_by_its_own_columns() {
         join on (true::bool)
           scan v
             projection (t.d::int -> p, t.c::int -> q, t.b::int -> r, t.a::int -> s)
-              selection ((ROW($0) <> t.a::int and ROW($0) <> t.b::int and ROW($0) <> t.c::int and ROW($0) <> 10::int and ROW($0) <> t.d::int + t.a::int))
+              selection (not ROW($0) in ROW(t.a::int, t.b::int, t.c::int, 10::int, t.d::int + t.a::int))
                 scan t
           scan t2
     subquery $0:
@@ -918,8 +917,8 @@ fn a_large_component_relocates_each_conjunct_by_its_own_columns() {
 
 #[test]
 fn components_and_independent_conjuncts_keep_their_order_at_a_common_place() {
-    // Two `NOT IN` components with an independent OR between them all land on
-    // `t`: there they keep the WHERE order.
+    // Two `NOT IN` with an independent OR between them all land on `t`: there
+    // they keep the WHERE order.
     let plan = run_push_down(
         r#"SELECT * FROM (SELECT * FROM "t") AS "t" JOIN "t2" ON true
            WHERE NOT ((SELECT max("e") FROM "t2" AS "x") IN ("t"."a", "t"."b"))
@@ -932,7 +931,7 @@ fn components_and_independent_conjuncts_keep_their_order_at_a_common_place() {
         join on (true::bool)
           scan t
             projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d)
-              selection ((ROW($1) <> t.a::int and ROW($1) <> t.b::int and (t.c::int = 1::int or t.d::int = 2::int) and ROW($0) <> t.c::int and ROW($0) <> t.d::int))
+              selection ((not ROW($1) in ROW(t.a::int, t.b::int) and (t.c::int = 1::int or t.d::int = 2::int) and not ROW($0) in ROW(t.c::int, t.d::int)))
                 scan t
           scan t2
     subquery $0:
@@ -1054,8 +1053,8 @@ fn a_subquery_moved_into_the_on_of_a_pinned_join_stays_in_place() {
 }
 
 #[test]
-fn an_unmovable_conjunct_stays_with_its_component() {
-    // `$0 <> lower(t.a)` and `$0 <> 'z'` share the body; the OR is independent.
+fn an_unmovable_not_in_stays() {
+    // `NOT IN` reads the body and a call of `lower`; the OR is independent.
     let mut plan = sql_to_ir_without_bind(
         r#"SELECT * FROM "t" JOIN "t2" ON true
            WHERE NOT (CAST((SELECT max("e") FROM "t2" AS "x") AS text)
@@ -1064,8 +1063,8 @@ fn an_unmovable_conjunct_stays_with_its_component() {
         &[],
     );
 
-    // Mark `lower` volatile in the plan to exercise the movement guard:
-    // `$0 <> lower(t.a)` must then stay in place.
+    // Mark `lower` volatile in the plan to exercise the movement guard: the
+    // `NOT IN` must then stay in place.
     let Relational::Selection(Selection { filter, .. }) =
         plan.get_relation_node(top_where(&plan)).unwrap()
     else {
@@ -1098,11 +1097,10 @@ fn an_unmovable_conjunct_stays_with_its_component() {
 
     let plan = push_down(plan);
 
-    // Neither can `$0 <> 'z'`, which shares its body. The OR stays as well:
-    // the WHERE right above the inner join already filters `t`.
+    // The OR is independent and enters the ON right under the WHERE.
     assert_snapshot!(logical(&plan), @r"
     projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d, t2.e::int -> e, t2.f::int -> f, t2.g::int -> g, t2.h::int -> h)
-      selection ((ROW($0)::text <> lower(t.a::int::text)::text and ROW($0)::text <> 'z'::text))
+      selection (not ROW($0)::text in ROW(lower(t.a::int::text)::text, 'z'::text))
         join on (t.c::int = 1::int or t.d::int = 2::int)
           scan t
           scan t2
@@ -1121,7 +1119,7 @@ mod subquery_lists {
 
     #[test]
     fn a_new_filter_lists_a_copied_body_once() {
-        // Each conjunct of `NOT IN` states `x + y`: the moved ones name x, y, x, y.
+        // `NOT IN` states `x + y` once per value: the moved copy names x, y, x, y.
         let plan = run_push_down(
             "SELECT t5.a FROM (SELECT * FROM t5) AS t5 JOIN t3_2 ON true \
              WHERE NOT ((SELECT max(a) FROM t3_2 AS x) + (SELECT max(b) FROM t3_2 AS y) \
@@ -1133,7 +1131,7 @@ mod subquery_lists {
             join on (true::bool)
               scan t5
                 projection (t5.a::int -> a, t5.b::int -> b)
-                  selection ((ROW($1) + ROW($0) <> t5.a::int and ROW($1) + ROW($0) <> t5.b::int))
+                  selection (not ROW($1) + ROW($0) in ROW(t5.a::int, t5.b::int))
                     scan t5
               scan t3_2
         subquery $0:
@@ -1283,16 +1281,15 @@ fn a_clause_sharing_one_reference_node_enters_the_on() {
 }
 
 #[test]
-fn a_conjunct_repeated_through_one_node_stays_in_the_on() {
-    // `x NOT IN (false, false)` becomes `x <> false and x <> false`, and both
-    // `x <> false` fold to the one node `x`: the join condition lists it twice.
-    // It reads `v` only, which the INNER ON already filters, so it stays.
+fn a_not_in_over_one_operand_stays_in_the_on() {
+    // `x NOT IN (false, false)` stays one conjunct. It reads `v` only, which
+    // the INNER ON already filters, so it stays.
     let plan = run_push_down(
         r#"SELECT * FROM (VALUES (1)) AS v JOIN t ON (v."COLUMN_1" IS NOT NULL) NOT IN (FALSE, FALSE)"#,
     );
     assert_snapshot!(logical(&plan), @r#"
     projection (v."COLUMN_1"::int -> "COLUMN_1", t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d)
-      join on ((not v."COLUMN_1"::int is null and not v."COLUMN_1"::int is null))
+      join on (not ((not v."COLUMN_1"::int is null) = false::bool or (not v."COLUMN_1"::int is null) = false::bool))
         scan v
           values
             value ROW(1::int)
