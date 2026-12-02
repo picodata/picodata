@@ -436,6 +436,82 @@ fn on_commit_runs_oldest_first_and_on_rollback_newest_first() {
     space.drop().unwrap();
 }
 
+thread_local! {
+    static STATELESS_RUNS: RefCell<Vec<(&'static str, TxnId, usize)>> = const { RefCell::new(vec![]) };
+}
+
+fn record_stateless_run(kind: &'static str, e: &TxnEvent) {
+    STATELESS_RUNS.with_borrow_mut(|r| r.push((kind, e.txn_id(), e.stmts().count())));
+}
+
+#[tarantool::test]
+fn stateless_txn_triggers_run_with_the_event() {
+    // Callbacks with no captures take the path with no allocation.
+    let space = new_space("trg_stateless");
+    let add = || {
+        transaction::on_commit(|e: &TxnEvent| record_stateless_run("commit", e)).unwrap();
+        transaction::on_rollback(|e: &TxnEvent| record_stateless_run("rollback", e)).unwrap();
+    };
+
+    transaction::begin().unwrap();
+    space.insert(&(1, "a")).unwrap();
+    let id = transaction::id().unwrap();
+    add();
+    transaction::commit().unwrap();
+    assert_eq!(STATELESS_RUNS.take(), [("commit", id, 1)]);
+
+    transaction::begin().unwrap();
+    space.insert(&(2, "b")).unwrap();
+    space.insert(&(3, "c")).unwrap();
+    let id = transaction::id().unwrap();
+    add();
+    transaction::rollback().unwrap();
+    assert_eq!(STATELESS_RUNS.take(), [("rollback", id, 2)]);
+    space.drop().unwrap();
+}
+
+thread_local! {
+    static ZST_DROPS: Cell<usize> = const { Cell::new(0) };
+}
+
+/// A ZST with a `Drop`. A callback that captures it must be dropped also
+/// when it does not run.
+struct ZstDrop;
+
+impl Drop for ZstDrop {
+    fn drop(&mut self) {
+        ZST_DROPS.set(ZST_DROPS.get() + 1);
+    }
+}
+
+#[tarantool::test]
+fn zst_txn_trigger_with_a_drop_is_dropped() {
+    let space = new_space("trg_zst_drop");
+    let ran = Rc::new(Cell::new(0));
+    ZST_DROPS.set(0);
+
+    for commit in [true, false] {
+        transaction::begin().unwrap();
+        space.insert(&(u32::from(commit), "a")).unwrap();
+        let token = ZstDrop;
+        let f = move |_: &TxnEvent| capture_value(&token);
+        assert_eq!(std::mem::size_of_val(&f), 0);
+        transaction::on_commit(f).unwrap();
+        // Not a ZST: it shows that the commit ran the callbacks.
+        let r = ran.clone();
+        transaction::on_commit(move |_: &TxnEvent| r.set(r.get() + 1)).unwrap();
+        if commit {
+            transaction::commit().unwrap();
+        } else {
+            transaction::rollback().unwrap();
+        }
+    }
+    assert_eq!(ran.get(), 1);
+    // One drop after the run, one drop after the rollback with no run.
+    assert_eq!(ZST_DROPS.get(), 2);
+    space.drop().unwrap();
+}
+
 #[tarantool::test]
 fn txn_trigger_outside_a_transaction_is_refused() {
     let dropped = Rc::new(Cell::new(0));

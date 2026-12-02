@@ -5,6 +5,7 @@ use crate::transaction::{self, TxnId};
 use crate::tuple::Tuple;
 use std::ffi::{c_int, c_void};
 use std::marker::PhantomData;
+use std::mem;
 use std::ptr::NonNull;
 
 /// The state of one transaction trigger. The C list owns it: Tarantool
@@ -30,6 +31,26 @@ where
     0
 }
 
+/// `run` for a callback with no state: see `add_txn_trigger`. `data` is
+/// not used.
+unsafe extern "C-unwind" fn run_stateless_txn_trigger<F>(
+    _data: NonNull<c_void>,
+    event: *mut c_void,
+) -> c_int
+where
+    F: FnOnce(&TxnEvent) + 'static,
+{
+    // SAFETY: `F` is a ZST, so this read accesses no memory.
+    // `add_txn_trigger` forgot the one value of `F` that it got, and
+    // Tarantool calls `run` at most one time, so this takes that value
+    // back exactly one time.
+    // FIXME: use `std::mem::conjure_zst` when we move to Rust 1.100+
+    let f: F = NonNull::<F>::dangling().read();
+    f(&TxnEvent::new(event));
+    // A non-zero result makes Tarantool panic.
+    0
+}
+
 unsafe extern "C-unwind" fn destroy_txn_trigger<F>(data: NonNull<c_void>) {
     // SAFETY: `data` came from `Box::into_raw` in `add_txn_trigger`, and
     // Tarantool calls `destroy` exactly one time.
@@ -48,16 +69,27 @@ where
     let Some(txn) = (unsafe { ffi::box_check_txn() }) else {
         return Err(BoxError::last());
     };
-    let data = Box::into_raw(Box::new(TxnTriggerData { callback: Some(f) }));
-    // SAFETY: `Box::into_raw` never returns NULL. `txn` is the active
-    // transaction, and the trigger is new. The list owns the trigger: the
-    // end of the transaction calls `destroy_txn_trigger` and frees it.
+    // A callback with no state and nothing to drop needs no memory: the
+    // trampoline makes it again from its type. Then there is no
+    // allocation and no `destroy`.
+    let stateless = mem::size_of::<F>() == 0 && !mem::needs_drop::<F>();
+    let (run, destroy, data): (ffi::BoxTriggerRunFn, Option<ffi::BoxTriggerDestroyFn>, _) =
+        if stateless {
+            mem::forget(f);
+            // `data` is not read. A dangling pointer is the address of a
+            // ZST, as in `Box<F>` for a ZST.
+            (run_stateless_txn_trigger::<F>, None, NonNull::dangling())
+        } else {
+            let data = Box::into_raw(Box::new(TxnTriggerData { callback: Some(f) }));
+            // SAFETY: `Box::into_raw` never returns NULL.
+            let data = unsafe { NonNull::new_unchecked(data.cast()) };
+            (run_txn_trigger::<F>, Some(destroy_txn_trigger::<F>), data)
+        };
+    // SAFETY: `txn` is the active transaction, and the trigger is new. The
+    // list owns the trigger: the end of the transaction calls `destroy` (if
+    // any) and frees it.
     unsafe {
-        let trigger = ffi::box_trigger_new(
-            run_txn_trigger::<F>,
-            Some(destroy_txn_trigger::<F>),
-            NonNull::new_unchecked(data.cast()),
-        );
+        let trigger = ffi::box_trigger_new(run, destroy, data);
         ffi::box_trigger_add(list(txn), trigger);
     }
     Ok(())
