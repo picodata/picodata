@@ -33,6 +33,9 @@ use crate::tier::Tier;
 use crate::tlog;
 use crate::traft::RaftId;
 use crate::util::test_rng_seed;
+use rand::rngs::StdRng;
+use rand::seq::IndexedRandom;
+use rand::SeedableRng;
 use smol_str::SmolStr;
 use std::rc::Rc;
 
@@ -405,23 +408,23 @@ fn simulation_replica_sharded_lag_random() {
 // crash/restart
 ////////////////////////////////////////////////////////////////////////////////
 
-/// Which stage of the initial distribution [`do_simulation_crash_restart`]
-/// crashes an instance at.
-#[derive(Clone, Copy, Debug)]
-enum CrashCheckpoint {
-    ActualizeShardedState,
-    ActualizeBucketStateVersion,
-}
-
 /// Drives an instance to `checkpoint`, crashes it mid-action, restarts it,
 /// nudges it back into action the way a governor noticing it came back would,
 /// and asserts the distribution still converges to the same final state as
 /// the crash-free run.
-fn do_simulation_crash_restart(params: ReshardingTestParameters, checkpoint: CrashCheckpoint) {
+fn do_simulation_crash_restart(params: ReshardingTestParameters, checkpoint: ReshardingActionKind) {
     tlog!(
         Info,
         "random seed: {}, checkpoint: {checkpoint:?}",
         params.seed
+    );
+    assert!(
+        matches!(
+            checkpoint,
+            ReshardingActionKind::UpdateLocalBucketState
+                | ReshardingActionKind::FinalizeGlobalBucketStateVersion
+        ),
+        "invalid simulation setup: {checkpoint}"
     );
 
     let (tier, bucket_count) = ("red", 3000);
@@ -449,22 +452,7 @@ fn do_simulation_crash_restart(params: ReshardingTestParameters, checkpoint: Cra
     request_resharding_status(&cluster, crashed, ReshardingStatus::Initialize);
     request_resharding_status(&cluster, peer, ReshardingStatus::Initialize);
 
-    match checkpoint {
-        CrashCheckpoint::ActualizeShardedState => {
-            run_until_last_action(
-                &cluster,
-                crashed,
-                ReshardingActionKind::ActualizeShardedState,
-            );
-        }
-        CrashCheckpoint::ActualizeBucketStateVersion => {
-            run_until_last_action(
-                &cluster,
-                crashed,
-                ReshardingActionKind::ActualizeBucketStateVersion,
-            );
-        }
-    }
+    run_until_last_action(&cluster, crashed, checkpoint);
 
     crash_instance(&cluster, crashed);
     restart_instance(&cluster, crashed);
@@ -478,26 +466,29 @@ fn do_simulation_crash_restart(params: ReshardingTestParameters, checkpoint: Cra
 }
 
 #[::tarantool::test]
-fn simulation_crash_restart_actualize_sharded_state_fixed() {
+fn simulation_crash_restart_update_local_bucket_state_fixed() {
     let params = ReshardingTestParameters::with_seed(1770229753053184);
-    do_simulation_crash_restart(params, CrashCheckpoint::ActualizeShardedState);
+    do_simulation_crash_restart(params, ReshardingActionKind::UpdateLocalBucketState);
 }
 
 #[::tarantool::test]
-fn simulation_crash_restart_actualize_bucket_state_version_fixed() {
+fn simulation_crash_restart_finalize_global_bucket_state_version_fixed() {
     let params = ReshardingTestParameters::with_seed(1770229753053185);
-    do_simulation_crash_restart(params, CrashCheckpoint::ActualizeBucketStateVersion);
+    do_simulation_crash_restart(
+        params,
+        ReshardingActionKind::FinalizeGlobalBucketStateVersion,
+    );
 }
 
 #[::tarantool::test]
 fn simulation_crash_restart_random() {
     let params = ReshardingTestParameters::with_fresh_seed();
-    let seed = params.seed;
-    let checkpoint = match seed % 2 {
-        0 => CrashCheckpoint::ActualizeShardedState,
-        _ => CrashCheckpoint::ActualizeBucketStateVersion,
-    };
-    do_simulation_crash_restart(params, checkpoint);
+    let mut rng = StdRng::seed_from_u64(params.seed);
+    let checkpoints = [
+        ReshardingActionKind::UpdateLocalBucketState,
+        ReshardingActionKind::FinalizeGlobalBucketStateVersion,
+    ];
+    do_simulation_crash_restart(params, *checkpoints.choose(&mut rng).unwrap());
 }
 
 ////////////////////////////////////////////////////////////////////////////////

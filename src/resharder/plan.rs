@@ -79,8 +79,8 @@ pub fn plan_resharding_action(
         let action = initialize_sharded_states(platform, this_replicaset, &topology_ref)?;
         debug_assert_action_kind!(
             action,
-            ReshardingAction::ActualizeBucketStateVersion { .. }
-                | ReshardingAction::ActualizeShardedState { .. }
+            ReshardingAction::UpdateLocalBucketState { .. }
+                | ReshardingAction::FinalizeGlobalBucketStateVersion { .. }
         );
         return Ok(action);
     }

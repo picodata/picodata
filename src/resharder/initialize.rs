@@ -60,9 +60,7 @@ pub fn initialize_sharded_states(
 
         let version_bump = make_actualization_dmls(this_replicaset)?;
 
-        return Ok(ReshardingAction::ActualizeBucketStateVersion(
-            ActualizeBucketStateVersion { version_bump },
-        ));
+        return Ok(FinalizeGlobalBucketStateVersion { version_bump }.into());
     }
 
     //
@@ -75,28 +73,26 @@ pub fn initialize_sharded_states(
         let changes =
             find_sharded_bucket_updates(platform, range.clone(), from_state, to_state, None)?;
         if !changes.is_empty() {
-            return Ok(ReshardingAction::ActualizeShardedState(
-                ActualizeShardedState {
-                    from_state,
-                    to_state,
-                    range,
-                    changes,
-                },
-            ));
+            return Ok(UpdateLocalBucketState {
+                from_state,
+                to_state,
+                range,
+                changes,
+            }
+            .into());
         }
 
         let (from_state, to_state) = (Some(VBS::Receiving), VBS::Active);
         let changes =
             find_sharded_bucket_updates(platform, range.clone(), from_state, to_state, None)?;
         if !changes.is_empty() {
-            return Ok(ReshardingAction::ActualizeShardedState(
-                ActualizeShardedState {
-                    from_state,
-                    to_state,
-                    range,
-                    changes,
-                },
-            ));
+            return Ok(UpdateLocalBucketState {
+                from_state,
+                to_state,
+                range,
+                changes,
+            }
+            .into());
         }
     }
 
@@ -111,7 +107,5 @@ pub fn initialize_sharded_states(
 
     let version_bump = make_actualization_dmls(this_replicaset)?;
 
-    Ok(ReshardingAction::ActualizeBucketStateVersion(
-        ActualizeBucketStateVersion { version_bump },
-    ))
+    Ok(FinalizeGlobalBucketStateVersion { version_bump }.into())
 }

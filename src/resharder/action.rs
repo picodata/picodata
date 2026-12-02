@@ -33,14 +33,14 @@ crate::define_ReshardingAction! {
         pub timeout: Duration,
     }
 
-    pub struct ActualizeShardedState {
+    pub struct UpdateLocalBucketState {
         pub from_state: Option<VshardBucketState>,
         pub to_state: VshardBucketState,
         pub range: BucketIdRange,
         pub changes: Vec<VshardBucketRecord>,
     }
 
-    pub struct ActualizeBucketStateVersion {
+    pub struct FinalizeGlobalBucketStateVersion {
         pub version_bump: Vec<Dml>,
     }
 }

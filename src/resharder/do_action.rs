@@ -49,7 +49,7 @@ pub async fn do_action(
             _ = platform.wait_until_master(timeout);
         }
 
-        Action::ActualizeShardedState(ActualizeShardedState {
+        Action::UpdateLocalBucketState(UpdateLocalBucketState {
             from_state,
             to_state,
             range,
@@ -66,7 +66,9 @@ pub async fn do_action(
             debug::inspect_space_bucket(platform)?; // TODO(resharding): remove from final implementation
         }
 
-        Action::ActualizeBucketStateVersion(ActualizeBucketStateVersion { version_bump }) => {
+        Action::FinalizeGlobalBucketStateVersion(FinalizeGlobalBucketStateVersion {
+            version_bump,
+        }) => {
             actual_status.send_modify(|(status, _)| *status = ReshardingStatus::CleaningUp);
             tlog!(
                 Debug,
