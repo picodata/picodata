@@ -1,5 +1,5 @@
 import pytest
-from conftest import MAX_LOGIN_ATTEMPTS, Cluster, Instance, TarantoolError
+from conftest import MAX_LOGIN_ATTEMPTS, Cluster, Instance, TarantoolError, make_config
 from tarantool.error import NetworkError  # type: ignore
 from tarantool.connection import Connection  # type: ignore
 
@@ -456,11 +456,13 @@ def to_set_of_tuples(list_of_lists):
 
 
 def test_acl_from_snapshot(cluster: Cluster):
-    i1 = cluster.add_instance(wait_online=True, replicaset_name="R1")
-    i2 = cluster.add_instance(wait_online=True, replicaset_name="R1")
-    i3 = cluster.add_instance(wait_online=True, replicaset_name="R1")
-    i4 = cluster.add_instance(wait_online=True, replicaset_name="R2")
-    i5 = cluster.add_instance(wait_online=True, replicaset_name="R2")
+    cluster.set_config_file(yaml=make_config(2))
+    i1 = cluster.add_instance(wait_online=False, tier="arbiter")
+    cluster.add_instance(wait_online=False, tier="storage")
+    cluster.add_instance(wait_online=False, tier="storage")
+    cluster.wait_online()
+    cluster.wait_until_buckets_balanced()
+    i4, [i5] = cluster.replicaset_instances(tier="storage")
 
     #
     # Initial state.
@@ -541,8 +543,6 @@ def test_acl_from_snapshot(cluster: Cluster):
 
     # Compact log to trigger snapshot generation.
     i1.raft_compact_log()
-    i2.raft_compact_log()
-    i3.raft_compact_log()
 
     #
     # Catchup by snapshot.

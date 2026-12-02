@@ -1,4 +1,4 @@
-from conftest import Cluster, Instance, TarantoolError
+from conftest import Cluster, Instance, TarantoolError, make_config
 from framework.log import log
 from framework.thread import spawn_thread
 import pytest
@@ -6,16 +6,17 @@ import time
 
 
 def test_global_space_dml_catchup_by_log(cluster: Cluster):
+    cluster.set_config_file(yaml=make_config(2))
     # Leader
-    i1 = cluster.add_instance(wait_online=True, replicaset_name="r1")
-    # For quorum
-    i2 = cluster.add_instance(wait_online=True, replicaset_name="r1")
-    # For quorum
-    i3 = cluster.add_instance(wait_online=True, replicaset_name="r1")
+    i1 = cluster.add_instance(wait_online=False, tier="arbiter")
     # Catcher-upper replicaset master
-    i4 = cluster.add_instance(wait_online=True, replicaset_name="r2")
+    cluster.add_instance(wait_online=False, tier="storage")
     # Catcher-upper replicaset follower
-    i5 = cluster.add_instance(wait_online=True, replicaset_name="r2")
+    cluster.add_instance(wait_online=False, tier="storage")
+
+    cluster.wait_online()
+    cluster.wait_until_buckets_balanced()
+    i4, [i5] = cluster.replicaset_instances(tier="storage")
 
     cluster.create_table(
         dict(
@@ -38,8 +39,6 @@ def test_global_space_dml_catchup_by_log(cluster: Cluster):
     index, res_row_count = i1.cas("insert", "candy", [2, "milk chocolate", 6.9])
     assert res_row_count == 1
     i1.raft_wait_index(index)
-    i2.raft_wait_index(index)
-    i3.raft_wait_index(index)
     i4.raft_wait_index(index)
     i5.raft_wait_index(index)
 
@@ -49,8 +48,6 @@ def test_global_space_dml_catchup_by_log(cluster: Cluster):
         [2, "milk chocolate", 6.9],
     ]
     assert i1.call("box.space.candy:select") == expected_tuples
-    assert i2.call("box.space.candy:select") == expected_tuples
-    assert i3.call("box.space.candy:select") == expected_tuples
     assert i4.call("box.space.candy:select") == expected_tuples
     assert i5.call("box.space.candy:select") == expected_tuples
 
@@ -67,8 +64,6 @@ def test_global_space_dml_catchup_by_log(cluster: Cluster):
     index, res_row_count = i1.cas("insert", "candy", [3, "ice cream", 0.3])
     assert res_row_count == 1
     i1.raft_wait_index(index)
-    i2.raft_wait_index(index)
-    i3.raft_wait_index(index)
 
     # Dml applied ok again
     expected_tuples = [
@@ -76,8 +71,6 @@ def test_global_space_dml_catchup_by_log(cluster: Cluster):
         [3, "ice cream", 0.3],
     ]
     assert i1.call("box.space.candy:select") == expected_tuples
-    assert i2.call("box.space.candy:select") == expected_tuples
-    assert i3.call("box.space.candy:select") == expected_tuples
 
     # Master catch up by log
     i4.start()
@@ -99,16 +92,17 @@ def test_global_space_dml_catchup_by_log(cluster: Cluster):
 
 
 def test_global_space_dml_catchup_by_snapshot(cluster: Cluster):
+    cluster.set_config_file(yaml=make_config(2))
     # Leader
-    i1 = cluster.add_instance(wait_online=True, replicaset_name="r1")
-    # For quorum
-    i2 = cluster.add_instance(wait_online=True, replicaset_name="r1")
-    # For quorum
-    i3 = cluster.add_instance(wait_online=True, replicaset_name="r1")
+    i1 = cluster.add_instance(wait_online=False, tier="arbiter")
     # Catcher-upper replicaset master
-    i4 = cluster.add_instance(wait_online=True, replicaset_name="r2")
+    cluster.add_instance(wait_online=False, tier="storage")
     # Catcher-upper replicaset follower
-    i5 = cluster.add_instance(wait_online=True, replicaset_name="r2")
+    cluster.add_instance(wait_online=False, tier="storage")
+
+    cluster.wait_online()
+    cluster.wait_until_buckets_balanced()
+    i4, [i5] = cluster.replicaset_instances(tier="storage")
 
     cluster.create_table(
         dict(
@@ -131,8 +125,6 @@ def test_global_space_dml_catchup_by_snapshot(cluster: Cluster):
     index, res_row_count = i1.cas("insert", "candy", [2, "milk chocolate", 6.9])
     assert res_row_count == 1
     i1.raft_wait_index(index)
-    i2.raft_wait_index(index)
-    i3.raft_wait_index(index)
     i4.raft_wait_index(index)
     i5.raft_wait_index(index)
 
@@ -142,8 +134,6 @@ def test_global_space_dml_catchup_by_snapshot(cluster: Cluster):
         [2, "milk chocolate", 6.9],
     ]
     assert i1.call("box.space.candy:select") == expected_tuples
-    assert i2.call("box.space.candy:select") == expected_tuples
-    assert i3.call("box.space.candy:select") == expected_tuples
     assert i4.call("box.space.candy:select") == expected_tuples
     assert i5.call("box.space.candy:select") == expected_tuples
 
@@ -160,8 +150,6 @@ def test_global_space_dml_catchup_by_snapshot(cluster: Cluster):
     index, res_row_count = i1.cas("insert", "candy", [3, "ice cream", 0.3])
     assert res_row_count == 1
     i1.raft_wait_index(index)
-    i2.raft_wait_index(index)
-    i3.raft_wait_index(index)
 
     # Dml applied ok again
     expected_tuples = [
@@ -169,13 +157,9 @@ def test_global_space_dml_catchup_by_snapshot(cluster: Cluster):
         [3, "ice cream", 0.3],
     ]
     assert i1.call("box.space.candy:select") == expected_tuples
-    assert i2.call("box.space.candy:select") == expected_tuples
-    assert i3.call("box.space.candy:select") == expected_tuples
 
     # Compact raft log to trigger snapshot generation
     i1.raft_compact_log()
-    i2.raft_compact_log()
-    i3.raft_compact_log()
 
     # Master catch up by snapshot
     i4.start()

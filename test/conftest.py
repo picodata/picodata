@@ -3319,13 +3319,22 @@ class Cluster:
 
         return ret
 
-    def replicaset_instances(self, replicaset_name: str) -> tuple[Instance, list[Instance]]:
+    def replicaset_instances(
+        self, replicaset_name: str | None = None, tier: str | None = None
+    ) -> tuple[Instance, list[Instance]]:
         """Returns a pair of (replicaset master, list of other replicas) for a given replicaset."""
+        assert replicaset_name or tier, "one of these must be supplied"
+
         [[master_name]] = self.leader().sql(
-            "SELECT current_master_name FROM _pico_replicaset WHERE name = ?", replicaset_name
+            "SELECT current_master_name FROM _pico_replicaset WHERE name = ? OR tier = ?", replicaset_name, tier
         )
+
         master = next(i for i in self.instances if i.name == master_name)
-        replicas = [i for i in self.instances if i.replicaset_name == replicaset_name and i.name != master_name]
+        replicas = [
+            i
+            for i in self.instances
+            if (i.replicaset_name == replicaset_name or i.tier == tier) and i.name != master_name
+        ]
         return master, replicas
 
     def master_change_counter(self, replicaset_name: str) -> int:
@@ -3992,3 +4001,21 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: pytest.ExitCode):
 @pytest.fixture(scope="session")
 def registry():
     return get_or_make_registry()
+
+
+def make_config(storage_replication_factor: int) -> str:
+    """Returns config file contents in yaml format for a cluster with an arbiter
+    tier and a storage tier with a given replication factor.
+    """
+    return f"""
+cluster:
+    name: test
+    tier:
+        arbiter:
+            replication_factor: 1
+            can_vote: true
+            bucket_count: 0
+        storage:
+            replication_factor: {storage_replication_factor}
+            can_vote: false
+    """

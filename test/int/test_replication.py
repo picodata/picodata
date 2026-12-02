@@ -11,25 +11,8 @@ from conftest import (
     Retriable,
     TarantoolError,
     log_crawler,
+    make_config,
 )
-
-
-def make_config(storage_replication_factor: int) -> str:
-    """Returns config file contents in yaml format for a cluster with an arbiter
-    tier and a storage tier with a given replication factor.
-    """
-    return f"""
-cluster:
-    name: test
-    tier:
-        arbiter:
-            replication_factor: 1
-            can_vote: true
-            bucket_count: 0
-        storage:
-            replication_factor: {storage_replication_factor}
-            can_vote: false
-    """
 
 
 def wait_vclock(i: Instance, vclock_expected: dict[int, int]):
