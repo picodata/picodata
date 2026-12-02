@@ -1267,9 +1267,9 @@ pub fn dispatch_impl<'p>(
     };
     let tier_runtime = coordinator.get_vshard_object_by_tier(tier.as_ref())?;
     plan.prepare_bucket_filter_for_dispatch(top_id, buckets)?;
-    let frozen_plan = Rc::new(plan.take());
-    let dispatch_result = dispatch_frozen(&frozen_plan, top_id, buckets, &tier_runtime, port);
-    restore_frozen_plan(plan, frozen_plan)?;
+    let dispatch_result = dispatch_routed(plan, top_id, buckets, &tier_runtime, port);
+    plan.clear_bucket_filter();
+    plan.clear_serialize_as_empty_overlay();
     dispatch_result
 }
 
@@ -1359,27 +1359,10 @@ pub fn dispatch_block<'p>(
     )
 }
 
-/// Puts the plan that `dispatch_impl` froze for the dispatch back into `plan`.
-fn restore_frozen_plan(
-    plan: &mut ExecutionPlan,
-    frozen_plan: Rc<ExecutionPlan>,
-) -> Result<(), SbroadError> {
-    let mut restored = Rc::try_unwrap(frozen_plan).map_err(|_| {
-        SbroadError::Invalid(
-            Entity::Plan,
-            Some("frozen execution plan is still referenced".into()),
-        )
-    })?;
-    restored.clear_bucket_filter();
-    restored.clear_serialize_as_empty_overlay();
-    *plan = restored;
-    Ok(())
-}
-
 /// Runs the subtree on any node, writes an empty result, or sends it to
 /// the replicasets of `buckets`.
-fn dispatch_frozen<'p>(
-    plan: &Rc<ExecutionPlan>,
+fn dispatch_routed<'p>(
+    plan: &ExecutionPlan,
     top_id: NodeId,
     buckets: &Buckets,
     runtime: &impl Vshard,
@@ -1398,7 +1381,7 @@ fn dispatch_frozen<'p>(
         } else {
             top_id
         };
-        return runtime.exec_ir_on_any_node(Rc::clone(plan), top_id, buckets, port);
+        return runtime.exec_ir_on_any_node(plan, top_id, buckets, port);
     }
     if has_zero_limit_clause(plan, top_id)? {
         return empty_plan_write_for_top(port, plan, top_id);
@@ -1409,18 +1392,18 @@ fn dispatch_frozen<'p>(
             Entity::SubTree,
             Some("plan customization is needed only when executing on multiple replicasets".into()),
         )),
-        Buckets::Any => runtime.exec_ir_on_any_node(Rc::clone(plan), top_id, buckets, port),
+        Buckets::Any => runtime.exec_ir_on_any_node(plan, top_id, buckets, port),
         // No bucket matches, so no row exists anywhere in the cluster.
         Buckets::Filtered(BucketSet::Exact(bucket_ids)) if bucket_ids.is_empty() => {
             if flags.emits_row_from_empty_input {
-                runtime.exec_ir_on_any_node(Rc::clone(plan), top_id, buckets, port)
+                runtime.exec_ir_on_any_node(plan, top_id, buckets, port)
             } else {
                 empty_plan_write_for_top(port, plan, top_id)
             }
         }
         Buckets::All | Buckets::Filtered(_) => {
             let custom = flags.has_segmented_tables || flags.has_customization_opcodes;
-            runtime.exec_ir_on_buckets(Rc::clone(plan), top_id, buckets, custom, port)
+            runtime.exec_ir_on_buckets(plan, top_id, buckets, custom, port)
         }
     }
 }

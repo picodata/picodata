@@ -52,7 +52,9 @@ impl<V: Encode> MsgpackEncode for ArrayMsgpackEncoder<'_, V> {
     }
 }
 
-/// Datasource for DQL queries over an immutable execution plan.
+/// Datasource for DQL queries. It owns a copy of the execution plan: a
+/// storage can ask for the full plan after a cache miss while the request
+/// is in flight.
 pub struct DqlProtocol {
     plan_id: u64,
     sender_id: u64,
@@ -60,7 +62,7 @@ pub struct DqlProtocol {
     sql_top_id: NodeId,
     constant_ids: Vec<NodeId>,
     params: Vec<Value>,
-    plan: Rc<ExecutionPlan>,
+    plan: ExecutionPlan,
 }
 
 /// The DQL message of the router.
@@ -749,7 +751,7 @@ fn dql_sql_top_id_for_top(
 /// - If the plan id is not set.
 /// - If the selected subtree cannot be inspected or parameterized.
 pub fn build_dql_protocol_for_top(
-    exec_plan: Rc<ExecutionPlan>,
+    exec_plan: ExecutionPlan,
     top_id: NodeId,
     sender_id: u64,
 ) -> Result<DqlProtocol, SbroadError> {
@@ -812,7 +814,7 @@ mod tests {
             .get_motion_subtree_root(motions[0])
             .unwrap();
         exec_plan.set_plan_id(subtree_top).unwrap();
-        let dql = build_dql_protocol_for_top(Rc::new(exec_plan), subtree_top, 42).unwrap();
+        let dql = build_dql_protocol_for_top(exec_plan, subtree_top, 42).unwrap();
         assert!(dql.vtables().is_empty());
 
         let miss = ExecutionCacheMissData::try_from(&dql).unwrap();

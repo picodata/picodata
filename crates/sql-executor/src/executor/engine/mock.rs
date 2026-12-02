@@ -1372,7 +1372,7 @@ impl QueryCache for RouterRuntimeMock {
 impl Vshard for RouterRuntimeMock {
     fn exec_ir_on_any_node<'p>(
         &self,
-        sub_plan: Rc<ExecutionPlan>,
+        sub_plan: &ExecutionPlan,
         top_id: NodeId,
         buckets: &Buckets,
         port: &mut impl Port<'p>,
@@ -1399,7 +1399,7 @@ impl Vshard for RouterRuntimeMock {
 
     fn exec_ir_on_buckets<'p>(
         &self,
-        sub_plan: Rc<ExecutionPlan>,
+        sub_plan: &ExecutionPlan,
         top_id: NodeId,
         buckets: &Buckets,
         _custom: bool,
@@ -1441,7 +1441,7 @@ impl Vshard for &RouterRuntimeMock {
 
     fn exec_ir_on_any_node<'p>(
         &self,
-        sub_plan: Rc<ExecutionPlan>,
+        sub_plan: &ExecutionPlan,
         top_id: NodeId,
         buckets: &Buckets,
         port: &mut impl Port<'p>,
@@ -1452,7 +1452,7 @@ impl Vshard for &RouterRuntimeMock {
 
     fn exec_ir_on_buckets<'p>(
         &self,
-        sub_plan: Rc<ExecutionPlan>,
+        sub_plan: &ExecutionPlan,
         top_id: NodeId,
         buckets: &Buckets,
         _custom: bool,
@@ -1487,7 +1487,7 @@ pub enum DispatchInfo {
 
 fn mock_dispatch<'p>(
     runtime: &RouterRuntimeMock,
-    plan: Rc<ExecutionPlan>,
+    plan: &ExecutionPlan,
     top_id: NodeId,
     buckets: &Buckets,
     port: &mut impl Port<'p>,
@@ -1497,17 +1497,17 @@ fn mock_dispatch<'p>(
 
     match buckets {
         Buckets::All if is_single => {
-            let (pattern, params) = to_sql(&plan, top_id);
+            let (pattern, params) = to_sql(plan, top_id);
             let mp = rmp_serde::to_vec(&DispatchInfo::All(pattern, params)).unwrap();
             port.add_mp(mp.as_slice());
         }
         Buckets::Any if !flags.has_customization_opcodes => {
-            let (pattern, params) = to_sql(&plan, top_id);
+            let (pattern, params) = to_sql(plan, top_id);
             let mp = rmp_serde::to_vec(&DispatchInfo::Any(pattern, params)).unwrap();
             port.add_mp(mp.as_slice());
         }
         _ => {
-            let info = custom_plan_dispatch(runtime, &plan, top_id, buckets);
+            let info = custom_plan_dispatch(runtime, plan, top_id, buckets);
             let mp = rmp_serde::to_vec(&DispatchInfo::Filtered(info)).unwrap();
             port.add_mp(mp.as_slice());
         }

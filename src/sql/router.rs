@@ -775,7 +775,7 @@ pub(crate) fn calculate_bucket_id(
 impl Vshard for Tier {
     fn exec_ir_on_buckets<'p>(
         &self,
-        sub_plan: Rc<ExecutionPlan>,
+        sub_plan: &ExecutionPlan,
         top_id: NodeId,
         buckets: &Buckets,
         custom: bool,
@@ -810,7 +810,7 @@ impl Vshard for Tier {
 
     fn exec_ir_on_any_node<'p>(
         &self,
-        sub_plan: Rc<ExecutionPlan>,
+        sub_plan: &ExecutionPlan,
         top_id: NodeId,
         buckets: &Buckets,
         port: &mut impl Port<'p>,

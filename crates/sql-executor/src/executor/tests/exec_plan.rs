@@ -23,6 +23,7 @@ use insta::{assert_snapshot, assert_yaml_snapshot};
 use pretty_assertions::assert_eq;
 use smol_str::SmolStr;
 use sql_explain::explain::explain_logical;
+use std::borrow::Cow;
 use std::rc::Rc;
 
 pub(super) fn reshard_vtable(
@@ -2152,15 +2153,14 @@ fn single_node_plan_is_shared() {
     let top_id = plan.get_top().unwrap();
     let mut exec_plan = ExecutionPlan::new(plan);
     exec_plan.set_vtables(VirtualTableMap::from_iter([(top_id, two_bucket_vtable())]));
-    let exec_plan = Rc::new(exec_plan);
 
-    let all = prepare_single_node_plan(Rc::clone(&exec_plan), top_id).unwrap();
+    let all = prepare_single_node_plan(&exec_plan, top_id).unwrap();
     assert!(
-        Rc::ptr_eq(&exec_plan, &all),
+        matches!(all, Cow::Borrowed(_)),
         "all the buckets need no filter"
     );
 
-    let one = prepare_single_rs_ir_plan(Rc::clone(&exec_plan), &[1], top_id).unwrap();
+    let one = prepare_single_rs_ir_plan(&exec_plan, &[1], top_id).unwrap();
     assert_eq!(1, one.get_vtables()[&top_id].get_tuples().len());
 }
 
@@ -2174,7 +2174,7 @@ fn single_node_plan_disables_sae() {
 
     let (mut exec_plan, _) = serialize_as_empty_exec_plan();
     exec_plan.set_vtables(VirtualTableMap::from_iter([(top_id, Rc::clone(&vtable))]));
-    let plan = prepare_single_node_plan(Rc::new(exec_plan), top_id).unwrap();
+    let plan = prepare_single_node_plan(&exec_plan, top_id).unwrap();
 
     assert!(
         !plan
@@ -2186,7 +2186,7 @@ fn single_node_plan_disables_sae() {
     assert!(Rc::ptr_eq(&vtable, &plan.get_vtables()[&top_id]));
 }
 
-/// Whether a replicaset of `bucket_ids` gets the shared plan, not a copy,
+/// Whether a replicaset of `bucket_ids` borrows the plan, not a copy,
 /// for virtual tables of two rows with these bucket indexes.
 fn single_rs_plan_is_shared(indexes: &[&[(u64, &[usize])]], bucket_ids: &[u64]) -> bool {
     let plan = sql_to_optimized_ir(r#"select "a" from "t5""#, vec![]);
@@ -2203,9 +2203,8 @@ fn single_rs_plan_is_shared(indexes: &[&[(u64, &[usize])]], bucket_ids: &[u64]) 
         vtables.insert(NodeId::new32(i as u32), Rc::new(vtable));
     }
     exec_plan.set_vtables(vtables);
-    let exec_plan = Rc::new(exec_plan);
-    let plan = prepare_single_rs_ir_plan(Rc::clone(&exec_plan), bucket_ids, top_id).unwrap();
-    Rc::ptr_eq(&exec_plan, &plan)
+    let plan = prepare_single_rs_ir_plan(&exec_plan, bucket_ids, top_id).unwrap();
+    matches!(plan, Cow::Borrowed(_))
 }
 
 #[test]

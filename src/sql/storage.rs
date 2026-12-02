@@ -650,12 +650,11 @@ impl Vshard for StorageRuntime {
 
     fn exec_ir_on_any_node<'p>(
         &self,
-        ex_plan: Rc<ExecutionPlan>,
+        ex_plan: &ExecutionPlan,
         top_id: NodeId,
         buckets: &Buckets,
         port: &mut impl Port<'p>,
     ) -> Result<(), SbroadError> {
-        let ex_plan = ex_plan.as_ref();
         let plan = ex_plan.get_ir_plan();
 
         if plan.is_raw_explain() {
@@ -720,7 +719,7 @@ impl Vshard for StorageRuntime {
 
     fn exec_ir_on_buckets<'p>(
         &self,
-        _sub_plan: Rc<ExecutionPlan>,
+        _sub_plan: &ExecutionPlan,
         _top_id: NodeId,
         _buckets: &Buckets,
         _custom: bool,

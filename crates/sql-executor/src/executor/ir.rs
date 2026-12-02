@@ -373,25 +373,6 @@ fn bucket_column_source(plan: &Plan, rel_id: NodeId) -> Result<Option<RelColumn>
 }
 
 impl ExecutionPlan {
-    /// Moves the plan out and leaves an empty placeholder in its place.
-    /// Unlike `std::mem::take()`, it does not allocate an empty IR plan.
-    pub(crate) fn take(&mut self) -> Self {
-        let placeholder = ExecutionPlan {
-            request_id: Uuid::nil(),
-            request_id_text: OnceCell::new(),
-            plan: Plan::empty(),
-            vtables: VirtualTableMap::default(),
-            plan_id: None,
-            plan_id_sql_parameter_count: None,
-            update_delete_tuple_lens: Vec::new(),
-            bucket_filter: None,
-            serialize_as_empty_disabled_motions: Vec::new(),
-            unlinked_motions: Vec::new(),
-            must_write_result_metadata: true,
-        };
-        std::mem::replace(self, placeholder)
-    }
-
     pub fn new(plan: Plan) -> Self {
         Self::from_shared_plan(Rc::new(plan))
     }

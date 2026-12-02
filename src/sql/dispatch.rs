@@ -51,6 +51,7 @@ use sql_protocol::decode::{execute_read_response, SqlExecute, TupleIter};
 use sql_protocol::dml::delete::DeleteFullPacket;
 use sql_protocol::dql_encoder::{DQLOptions, MsgpackEncode};
 use sql_protocol::encode::write_metadata;
+use std::borrow::Cow;
 use std::cell::{Cell, LazyCell};
 use std::collections::hash_map::Entry;
 use std::collections::HashMap;
@@ -431,16 +432,16 @@ pub(crate) fn plan_dispatch<'p>(
     port: &mut impl Port<'p>,
     bucket_count: u64,
     tier: &str,
-    ex_plan: Rc<ExecutionPlan>,
+    ex_plan: &ExecutionPlan,
     top_id: NodeId,
     buckets: &Buckets,
     custom: bool,
 ) -> SqlResult<()> {
     let deadline = Instant::now_fiber().saturating_add(DEFAULT_QUERY_TIMEOUT);
-    let query_type = query_type_for_top(&ex_plan, top_id)?;
+    let query_type = query_type_for_top(ex_plan, top_id)?;
     // DML always runs on the leader: the read preference is an option of DQL.
     let read_preference = match query_type {
-        QueryType::DQL => effective_read_preference(&ex_plan)?,
+        QueryType::DQL => effective_read_preference(ex_plan)?,
         QueryType::DML => ReadPreference::Leader,
     };
     // The grouping costs a Lua call per bucket, so all buckets are grouped
@@ -462,7 +463,7 @@ pub(crate) fn plan_dispatch<'p>(
                 prepare_single_rs_ir_plan(ex_plan, bucket_ids, top_id)?
             }
             None if custom => prepare_single_node_plan(ex_plan, top_id)?,
-            _ => ex_plan,
+            _ => Cow::Borrowed(ex_plan),
         };
         let timeout = deadline.duration_since(Instant::now_fiber());
         return execute_locally(port, local_plan, top_id, buckets, timeout, &query_type);
@@ -487,11 +488,11 @@ pub(crate) fn plan_dispatch<'p>(
     }
     match query_type {
         QueryType::DQL => {
-            let row_len = row_len(&ex_plan, top_id)?;
+            let row_len = row_len(ex_plan, top_id)?;
             let max_rows = ex_plan.get_sql_motion_row_max();
             // All custom plans must return the same metadata,
             // so we can use the original plan to write it to the port.
-            port_write_metadata_for_top(port, &ex_plan, top_id)?;
+            port_write_metadata_for_top(port, ex_plan, top_id)?;
             // For read_preference = 'replica' | 'any', we follow an optimistic scenario.
             // Plan will be routed to RO replica, so references from vshard will not help.
             let do_two_step = groups.len() != 1 && read_preference == ReadPreference::Leader;
@@ -538,14 +539,15 @@ enum Targets {
 /// cache miss: the query meta storage keeps the plans while the guards live.
 /// A custom plan can have a second plan for its extra `plan_id`.
 fn dql_requests(
-    ex_plan: Rc<ExecutionPlan>,
+    ex_plan: &ExecutionPlan,
     top_id: NodeId,
     groups: RsBuckets,
     custom: bool,
 ) -> SqlResult<(Targets, CacheGuard, Option<CacheGuard>)> {
     let sender_id = local_sender_id()?;
     if !custom {
-        let data_source = build_dql_protocol_for_top(ex_plan, top_id, sender_id)
+        // The copy is cheap: the IR and the virtual tables are shared through `Rc`.
+        let data_source = build_dql_protocol_for_top(ex_plan.clone(), top_id, sender_id)
             .map_err(|e| SbroadError::DispatchError(e.to_smolstr()))?;
         let tuple = encode_dql_tuple(&data_source)?;
         let guard = QueryMetaStorage::new().put(data_source)?;
@@ -555,12 +557,12 @@ fn dql_requests(
         return Ok((Targets::Shared(tuple, replicasets_of(groups)), guard, None));
     }
 
-    let (rs_plan, extra_plan_id) = prepare_rs_to_ir_map(&groups, ex_plan.as_ref().clone(), top_id)?;
+    let (rs_plan, extra_plan_id) = prepare_rs_to_ir_map(&groups, ex_plan.clone(), top_id)?;
     let mut tuples = HashMap::with_capacity(rs_plan.len());
     let mut exec_plan = None;
     let mut extra_exec_plan = None;
     for (rs, ex_plan) in rs_plan {
-        let data_source = build_dql_protocol_for_top(Rc::new(ex_plan), top_id, sender_id)?;
+        let data_source = build_dql_protocol_for_top(ex_plan, top_id, sender_id)?;
         tuples.insert(rs, encode_dql_tuple(&data_source)?);
         if Some(data_source.plan_id()) != extra_plan_id {
             exec_plan = Some(data_source);
@@ -579,24 +581,24 @@ fn dql_requests(
 }
 
 fn dml_requests(
-    ex_plan: Rc<ExecutionPlan>,
+    ex_plan: &ExecutionPlan,
     top_id: NodeId,
     groups: RsBuckets,
     custom: bool,
 ) -> SqlResult<(Targets, Option<CacheGuard>)> {
     if !custom {
-        let (tuple, plan) = build_dml_request(ex_plan, top_id)?.into_message()?;
+        let (tuple, plan) = build_dml_request(Cow::Borrowed(ex_plan), top_id)?.into_message()?;
         return Ok((
             Targets::Shared(tuple, replicasets_of(groups)),
             put_query_meta(plan)?,
         ));
     }
 
-    let (rs_plan, _) = prepare_rs_to_ir_map(&groups, ex_plan.as_ref().clone(), top_id)?;
+    let (rs_plan, _) = prepare_rs_to_ir_map(&groups, ex_plan.clone(), top_id)?;
     let mut tuples = HashMap::with_capacity(rs_plan.len());
     let mut plan = None;
     for (rs, ex_plan) in rs_plan {
-        let (tuple, rs_plan) = build_dml_request(Rc::new(ex_plan), top_id)?.into_message()?;
+        let (tuple, rs_plan) = build_dml_request(Cow::Owned(ex_plan), top_id)?.into_message()?;
         tuples.insert(rs, tuple);
         plan = rs_plan;
     }
@@ -696,7 +698,7 @@ fn replicasets_of(groups: RsBuckets) -> Vec<String> {
 /// Runs a statement on this instance under a storage ref.
 fn execute_locally<'p>(
     port: &mut impl Port<'p>,
-    ex_plan: Rc<ExecutionPlan>,
+    ex_plan: Cow<ExecutionPlan>,
     top_id: NodeId,
     buckets: &Buckets,
     timeout: Duration,
@@ -706,7 +708,7 @@ fn execute_locally<'p>(
     let (kind, res) = match query_type {
         QueryType::DQL => {
             let res = with_local_bucket_ref(timeout, || {
-                StorageRuntime::new().exec_ir_on_any_node(ex_plan, top_id, buckets, port)
+                StorageRuntime::new().exec_ir_on_any_node(&ex_plan, top_id, buckets, port)
             });
             ("dql", res)
         }
@@ -1180,7 +1182,9 @@ fn group_by_replicaset(
 
 /// Creates a typed DML request that can later be either encoded for remote
 /// execution or executed locally without re-parsing the protocol payload.
-fn build_dml_request(ex_plan: Rc<ExecutionPlan>, top_id: NodeId) -> SqlResult<DmlRequest> {
+/// A custom plan of a replicaset is owned and moves into the DQL protocol;
+/// a shared plan is borrowed and is copied only when the DML has a DQL.
+fn build_dml_request(ex_plan: Cow<ExecutionPlan>, top_id: NodeId) -> SqlResult<DmlRequest> {
     let plan = ex_plan.get_ir_plan();
     let relation_node = plan.get_relation_node(top_id)?;
 
@@ -1237,9 +1241,12 @@ fn build_dml_request(ex_plan: Rc<ExecutionPlan>, top_id: NodeId) -> SqlResult<Dm
 
                     let types = vtable_columns(plan, *child)?;
                     let pattern = init_delete_tuple_builder(plan, top_id)?;
-                    let plan =
-                        build_dql_protocol_for_top(Rc::clone(&ex_plan), top_id, local_sender_id()?)
-                            .map_err(|e| SbroadError::DispatchError(e.to_smolstr()))?;
+                    let plan = build_dql_protocol_for_top(
+                        ex_plan.into_owned(),
+                        top_id,
+                        local_sender_id()?,
+                    )
+                    .map_err(|e| SbroadError::DispatchError(e.to_smolstr()))?;
                     Ok(DmlRequest::DeleteFiltered {
                         core,
                         types,
@@ -1285,7 +1292,7 @@ fn build_dml_request(ex_plan: Rc<ExecutionPlan>, top_id: NodeId) -> SqlResult<Dm
                 let types = vtable_columns(plan, *child)?;
                 let pattern = init_insert_tuple_builder(plan, types.as_slice(), top_id)?;
                 let plan =
-                    build_dql_protocol_for_top(Rc::clone(&ex_plan), top_id, local_sender_id()?)
+                    build_dql_protocol_for_top(ex_plan.into_owned(), top_id, local_sender_id()?)
                         .map_err(|e| SbroadError::DispatchError(e.to_smolstr()))?;
                 Ok(DmlRequest::InsertLocal {
                     core,
@@ -1328,9 +1335,12 @@ fn build_dml_request(ex_plan: Rc<ExecutionPlan>, top_id: NodeId) -> SqlResult<Dm
                     debug_assert!(with_dql, "LocalUpdate cannot be used without DQL");
                     let types = vtable_columns(plan, *child)?;
                     let pattern = init_local_update_tuple_builder(plan, types.as_slice(), top_id)?;
-                    let plan =
-                        build_dql_protocol_for_top(Rc::clone(&ex_plan), top_id, local_sender_id()?)
-                            .map_err(|e| SbroadError::DispatchError(e.to_smolstr()))?;
+                    let plan = build_dql_protocol_for_top(
+                        ex_plan.into_owned(),
+                        top_id,
+                        local_sender_id()?,
+                    )
+                    .map_err(|e| SbroadError::DispatchError(e.to_smolstr()))?;
                     Ok(DmlRequest::UpdateLocal {
                         core,
                         types,

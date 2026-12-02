@@ -202,7 +202,7 @@ fn insert_local_data(count: usize) -> LocalInsertData<'static> {
     };
     let types = vtable_columns(ir, *child).unwrap();
     let pattern = init_insert_tuple_builder(ir, &types, top).unwrap();
-    let dql = build_dql_protocol_for_top(Rc::new(exec_plan), top, 1).unwrap();
+    let dql = build_dql_protocol_for_top(exec_plan, top, 1).unwrap();
     LocalInsertData::new(core, types, pattern, Box::leak(Box::new(dql)))
 }
 
@@ -261,7 +261,7 @@ fn dql_source(count: usize) -> DqlProtocol {
     let sql = "SELECT t.a FROM t JOIN (SELECT a, b, c FROM s) AS q ON t.c = q.c WHERE t.a > ?";
     let exec_plan = materialized_plan(sql, vec![Value::Integer(42)], count);
     let top = exec_plan.get_ir_plan().get_top().unwrap();
-    build_dql_protocol_for_top(Rc::new(exec_plan), top, 1).unwrap()
+    build_dql_protocol_for_top(exec_plan, top, 1).unwrap()
 }
 
 /// The core data of the delete at the top of `exec_plan`, as
@@ -319,7 +319,7 @@ fn delete_filtered_data(count: usize) -> FilteredDeleteData<'static> {
     let top = ir.get_top().unwrap();
     let types = vtable_columns(ir, child).unwrap();
     let pattern = init_delete_tuple_builder(ir, top).unwrap();
-    let dql = build_dql_protocol_for_top(Rc::new(exec_plan), top, 1).unwrap();
+    let dql = build_dql_protocol_for_top(exec_plan, top, 1).unwrap();
     FilteredDeleteData::new(core, types, pattern, Box::leak(Box::new(dql)))
 }
 
@@ -386,7 +386,7 @@ fn update_local_data(count: usize) -> LocalUpdateData<'static> {
     let top = ir.get_top().unwrap();
     let types = vtable_columns(ir, child).unwrap();
     let pattern = init_local_update_tuple_builder(ir, &types, top).unwrap();
-    let dql = build_dql_protocol_for_top(Rc::new(exec_plan), top, 1).unwrap();
+    let dql = build_dql_protocol_for_top(exec_plan, top, 1).unwrap();
     LocalUpdateData::new(core, types, pattern, Box::leak(Box::new(dql)))
 }
 

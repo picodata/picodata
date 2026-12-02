@@ -11,8 +11,8 @@ use crate::ir::tree::traversal::{NodeIter, PostOrder};
 use crate::ir::Plan;
 use ahash::AHashSet;
 use smol_str::format_smolstr;
+use std::borrow::Cow;
 use std::collections::HashMap;
-use std::rc::Rc;
 
 // Helper struct to hold information
 // needed to apply SerializeAsEmpty opcode
@@ -162,18 +162,22 @@ pub fn prepare_rs_to_ir_map(
 /// # Errors
 /// - Failed to apply customization opcodes.
 /// - Failed to filter vtable.
-pub fn prepare_single_rs_ir_plan(
-    sub_plan: Rc<ExecutionPlan>,
+pub fn prepare_single_rs_ir_plan<'p>(
+    sub_plan: &'p ExecutionPlan,
     bucket_ids: &[u64],
     top_id: NodeId,
-) -> Result<Rc<ExecutionPlan>, SbroadError> {
+) -> Result<Cow<'p, ExecutionPlan>, SbroadError> {
     let sae_info = sub_plan.get_ir_plan().serialize_as_empty_info(top_id)?;
-    if sae_info.is_none() && vtables_hold_one_of(&sub_plan, bucket_ids) {
-        return Ok(sub_plan);
+    if sae_info.is_none() && vtables_hold_one_of(sub_plan, bucket_ids) {
+        return Ok(Cow::Borrowed(sub_plan));
     }
-    let sub_plan = Rc::try_unwrap(sub_plan).unwrap_or_else(|plan| plan.as_ref().clone());
-    prepare_single_rs_ir_plan_with_serialize_as_empty_info(sub_plan, bucket_ids, top_id, sae_info)
-        .map(Rc::new)
+    prepare_single_rs_ir_plan_with_serialize_as_empty_info(
+        sub_plan.clone(),
+        bucket_ids,
+        top_id,
+        sae_info,
+    )
+    .map(Cow::Owned)
 }
 
 /// Prepares a custom plan for the only node of the tier. It holds all the
@@ -183,17 +187,17 @@ pub fn prepare_single_rs_ir_plan(
 /// # Errors
 /// - Failed to apply customization opcodes.
 pub fn prepare_single_node_plan(
-    sub_plan: Rc<ExecutionPlan>,
+    sub_plan: &ExecutionPlan,
     top_id: NodeId,
-) -> Result<Rc<ExecutionPlan>, SbroadError> {
+) -> Result<Cow<'_, ExecutionPlan>, SbroadError> {
     let Some(sae_info) = sub_plan.get_ir_plan().serialize_as_empty_info(top_id)? else {
-        return Ok(sub_plan);
+        return Ok(Cow::Borrowed(sub_plan));
     };
-    let mut sub_plan = Rc::try_unwrap(sub_plan).unwrap_or_else(|plan| plan.as_ref().clone());
+    let mut sub_plan = sub_plan.clone();
     disable_serialize_as_empty_with_info(&mut sub_plan, &sae_info)?;
     // Due to changes to the temporary table, the `plan_id` needs to be updated.
     sub_plan.set_plan_id(top_id)?;
-    Ok(Rc::new(sub_plan))
+    Ok(Cow::Owned(sub_plan))
 }
 
 /// Whether [`filter_vtable`] keeps all the virtual tables unchanged.
