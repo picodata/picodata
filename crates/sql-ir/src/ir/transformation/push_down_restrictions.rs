@@ -181,6 +181,10 @@ impl Plan {
         top_id: NodeId,
         state: &mut PlanningState,
     ) -> Result<&mut Self, SbroadError> {
+        // Enrichment told nothing moves, see `Plan::restrictions_are_settled`.
+        if state.settled {
+            return Ok(self);
+        }
         let PushDown { plans, moves } = self.plan_push_down(top_id, state)?;
         if moves.is_empty() {
             return Ok(self);
@@ -229,6 +233,17 @@ impl Plan {
         #[cfg(debug_assertions)]
         self.debug_assert_restrictions_fresh(top_id, state);
         Ok(self)
+    }
+
+    /// Whether the push-down has nothing to move: a debug build checks so a
+    /// statement told settled.
+    #[cfg(debug_assertions)]
+    pub(super) fn plan_push_down_is_empty(
+        &self,
+        top_id: NodeId,
+        state: &PlanningState,
+    ) -> Result<bool, SbroadError> {
+        Ok(self.plan_push_down(top_id, state)?.moves.is_empty())
     }
 
     /// Plan the moves of every movable conjunct, owners and their conjuncts in
@@ -1142,5 +1157,126 @@ mod tests {
         );
         let error = plan.relocate_clause(clause, &AHashMap::new()).unwrap_err();
         assert!(error.to_string().contains("no new place for column"));
+    }
+
+    /// Pins first in the only filter, right over a scan, settle a statement:
+    /// enrichment and the push-down skip it. A pin after another conjunct,
+    /// or a column pinned through another one, does not.
+    #[test]
+    fn pins_first_over_a_scan_settle_the_statement() {
+        use crate::ir::relation::{Column, ColumnRole, SpaceEngine, Table};
+        use crate::ir::transformation::Stage;
+
+        fn settled(make: impl Fn(&mut Plan, NodeId) -> NodeId) -> bool {
+            let mut plan = Plan::default();
+            let integer = DerivedType::new(UnrestrictedType::Integer);
+            let column = |name| Column::new(name, integer, ColumnRole::User, false);
+            let columns = vec![column("a"), column("b")];
+            let table =
+                Table::new_sharded(0, "t", columns, &["a"], &["a"], SpaceEngine::Memtx).unwrap();
+            plan.add_rel(table);
+            let scan = plan.add_scan("t".into(), None, None).unwrap();
+            let filter = make(&mut plan, scan);
+            let selection = plan.add_select(scan, filter).unwrap();
+            let top = plan
+                .add_proj(selection, vec![], &["b"], false, false)
+                .unwrap();
+            plan.set_top(top).unwrap();
+            let state = plan.optimize_before(top, Stage::AddMotions).unwrap();
+            state.settled
+        }
+        fn column(plan: &mut Plan, scan: NodeId, position: usize) -> NodeId {
+            let ty = DerivedType::new(UnrestrictedType::Integer);
+            let target = ReferenceTarget::Single(scan);
+            plan.nodes.add_ref(target, position, ty, None, false)
+        }
+        fn compare(plan: &mut Plan, scan: NodeId, position: usize, op: Bool, value: i64) -> NodeId {
+            let column = column(plan, scan, position);
+            let value = plan.add_const(Value::Integer(value));
+            plan.nodes.add_bool(column, op, value).unwrap()
+        }
+        // a = 1
+        assert!(settled(|plan, scan| compare(plan, scan, 0, Bool::Eq, 1)));
+        // 1 = a
+        assert!(settled(|plan, scan| {
+            let (one, a) = (plan.add_const(Value::Integer(1)), column(plan, scan, 0));
+            plan.nodes.add_bool(one, Bool::Eq, a).unwrap()
+        }));
+        // a = $1
+        assert!(settled(|plan, scan| {
+            let a = column(plan, scan, 0);
+            let param = plan.add_param(0, DerivedType::new(UnrestrictedType::Integer));
+            plan.nodes.add_bool(a, Bool::Eq, param).unwrap()
+        }));
+        // a = 1 AND b = 2: two classes, each pinned by its own source.
+        assert!(settled(|plan, scan| {
+            let a = compare(plan, scan, 0, Bool::Eq, 1);
+            let b = compare(plan, scan, 1, Bool::Eq, 2);
+            plan.nodes.add_bool(a, Bool::And, b).unwrap()
+        }));
+        // a = 1 AND b > 2
+        assert!(settled(|plan, scan| {
+            let pin = compare(plan, scan, 0, Bool::Eq, 1);
+            let range = compare(plan, scan, 1, Bool::Gt, 2);
+            plan.nodes.add_bool(pin, Bool::And, range).unwrap()
+        }));
+        // b > 2 AND a = 1: the pin would come first.
+        assert!(!settled(|plan, scan| {
+            let range = compare(plan, scan, 1, Bool::Gt, 2);
+            let pin = compare(plan, scan, 0, Bool::Eq, 1);
+            plan.nodes.add_bool(range, Bool::And, pin).unwrap()
+        }));
+        // b = a AND a = 1: b = 1 is derived.
+        assert!(!settled(|plan, scan| {
+            let (b, a) = (column(plan, scan, 1), column(plan, scan, 0));
+            let pair = plan.nodes.add_bool(b, Bool::Eq, a).unwrap();
+            let pin = compare(plan, scan, 0, Bool::Eq, 1);
+            plan.nodes.add_bool(pair, Bool::And, pin).unwrap()
+        }));
+    }
+
+    /// A settled statement is checked against restrictions that no longer
+    /// match its filter, as the full path checks them.
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "stale restriction")]
+    fn a_settled_statement_checks_its_restrictions_are_fresh() {
+        use crate::ir::node::relational::MutRelational;
+        use crate::ir::relation::{Column, ColumnRole, SpaceEngine, Table};
+        use crate::ir::transformation::Stage;
+
+        let mut plan = Plan::default();
+        let integer = DerivedType::new(UnrestrictedType::Integer);
+        let columns = vec![
+            Column::new("a", integer, ColumnRole::User, false),
+            Column::new("b", integer, ColumnRole::User, false),
+        ];
+        let table =
+            Table::new_sharded(0, "t", columns, &["a"], &["a"], SpaceEngine::Memtx).unwrap();
+        plan.add_rel(table);
+        let scan = plan.add_scan("t".into(), None, None).unwrap();
+        let a = plan
+            .nodes
+            .add_ref(ReferenceTarget::Single(scan), 0, integer, None, false);
+        let one = plan.add_const(Value::Integer(1));
+        let pin = plan.nodes.add_bool(a, Bool::Eq, one).unwrap();
+        let selection = plan.add_select(scan, pin).unwrap();
+        let top = plan
+            .add_proj(selection, vec![], &["b"], false, false)
+            .unwrap();
+        plan.set_top(top).unwrap();
+        let mut state = plan
+            .optimize_before(top, Stage::EnrichRestrictions)
+            .unwrap();
+        // The filter changes behind the restrictions' back.
+        let truth = plan.add_const(Value::Boolean(true));
+        let MutRelational::Selection(Selection { filter, .. }) =
+            plan.get_mut_relation_node(selection).unwrap()
+        else {
+            unreachable!("built as a Selection");
+        };
+        *filter = truth;
+        plan.enrich_restrictions_from_facts(top, &mut state)
+            .unwrap();
     }
 }

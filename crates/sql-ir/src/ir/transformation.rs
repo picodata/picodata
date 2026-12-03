@@ -305,6 +305,10 @@ pub struct PlanningState {
     /// joins it.
     #[cfg(feature = "enrich_restrictions")]
     pub(in crate::ir::transformation) place_order: placement::PlaceOrder,
+    /// Enrichment found nothing to derive and nothing for the push-down to
+    /// move, see `Plan::restrictions_are_settled`.
+    #[cfg(feature = "enrich_restrictions")]
+    pub(in crate::ir::transformation) settled: bool,
 }
 
 impl PlanningState {

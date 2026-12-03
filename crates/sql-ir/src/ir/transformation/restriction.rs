@@ -483,13 +483,8 @@ impl Plan {
         top_id: NodeId,
         state: &mut PlanningState,
     ) -> Result<&mut Self, SbroadError> {
-        #[cfg_attr(not(feature = "enrich_restrictions"), allow(unused_mut))]
-        let mut restrictions = RestrictionBuilder::build(self, top_id)?;
-        #[cfg(feature = "enrich_restrictions")]
-        {
-            state.place_order = self.rank_restrictions(top_id, &mut restrictions);
-        }
-        state.restrictions = Some(restrictions);
+        // The ranks come with enrichment, if it has anything to do.
+        state.restrictions = Some(RestrictionBuilder::build(self, top_id)?);
         Ok(self)
     }
 
@@ -500,7 +495,7 @@ impl Plan {
     /// rank 0 is left for the clauses later passes add on their own. Return
     /// the order of the places, for the passes to come.
     #[cfg(feature = "enrich_restrictions")]
-    fn rank_restrictions(
+    pub(super) fn rank_restrictions(
         &self,
         top_id: NodeId,
         restrictions: &mut Restrictions,

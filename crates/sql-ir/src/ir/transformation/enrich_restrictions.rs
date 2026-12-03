@@ -63,7 +63,7 @@ use crate::ir::helpers::RepeatableState;
 use crate::ir::node::expression::Expression;
 use crate::ir::node::relational::Relational;
 use crate::ir::node::{
-    BoolExpr, Join, NodeId, Projection, Reference, ReferenceTarget, ScanSubQuery,
+    BoolExpr, Join, NodeId, Projection, Reference, ReferenceTarget, ScanSubQuery, Selection,
 };
 use crate::ir::operator::{Bool, JoinKind};
 #[cfg(debug_assertions)]
@@ -242,6 +242,43 @@ impl Plan {
         if state.restrictions.is_none() {
             return Ok(self);
         }
+        if self.restrictions_are_settled(state)? {
+            // In a debug build the full planning confirms the shortcut, over
+            // restrictions that match the tree, as the full path checks.
+            #[cfg(debug_assertions)]
+            {
+                self.debug_assert_restrictions_fresh(top_id, state);
+                let mut full = state.clone();
+                if let Some(restrictions) = full.restrictions.as_mut() {
+                    full.place_order = self.rank_restrictions(top_id, restrictions);
+                }
+                let planned = self.plan_enrichment(top_id, &full)?;
+                debug_assert!(
+                    planned.is_none_or(|planned| {
+                        planned
+                            .stars
+                            .iter()
+                            .all(|star| star.cols.is_empty() && star.params.is_none())
+                            && planned.pairs.is_empty()
+                            && planned.empty.is_empty()
+                            && planned.replaced.is_empty()
+                    }),
+                    "enrich_restrictions: a settled statement has clauses to derive"
+                );
+                debug_assert!(
+                    self.plan_push_down_is_empty(top_id, &full)?,
+                    "push_down_restrictions: a settled statement has conjuncts to move"
+                );
+            }
+            state.settled = true;
+            if let Some(facts) = state.facts.as_mut() {
+                facts.clear_source_equalities();
+            }
+            return Ok(self);
+        }
+        if let Some(restrictions) = state.restrictions.as_mut() {
+            state.place_order = self.rank_restrictions(top_id, restrictions);
+        }
         // Three phases, kept apart so the search never depends on the order of
         // already-inserted nodes: plan where each class emits (reads the tree),
         // build the predicate expressions, then apply the relational changes.
@@ -287,6 +324,95 @@ impl Plan {
             );
         }
         Ok(self)
+    }
+
+    /// Whether enrichment and the push-down leave the statement as it is,
+    /// told from the restrictions and the facts alone, with no walk of the
+    /// tree. True for a statement with no filter and no `ON`, such as an
+    /// `INSERT` of `VALUES`, when no class derives anything; and for one
+    /// whose only filter is a `WHERE` right over a table scan, with no
+    /// subquery, that starts with `column = value`
+    /// equalities, each the only source of its class and the only thing the
+    /// class derives: the pin of the column is the source itself, already
+    /// first in the filter, and nothing stands below the filter to move a
+    /// conjunct to.
+    ///
+    /// # Errors
+    /// - Reading a node or an output column fails.
+    fn restrictions_are_settled(&self, state: &PlanningState) -> Result<bool, SbroadError> {
+        let (Some(restrictions), Some(facts)) = (state.restrictions.as_ref(), state.facts.as_ref())
+        else {
+            return Ok(false);
+        };
+        if restrictions.by_rel.len() > 1 || !facts.dead_rels().is_empty() {
+            return Ok(false);
+        }
+        let Some((&owner, restriction)) = restrictions.by_rel.iter().next() else {
+            return Ok(facts
+                .classes
+                .iter()
+                .all(|class| classify(facts, class).is_none()));
+        };
+        let Relational::Selection(Selection { child, .. }) = self.get_relation_node(owner)? else {
+            return Ok(false);
+        };
+        if !matches!(self.get_relation_node(*child)?, Relational::ScanRelation(_)) {
+            return Ok(false);
+        }
+        let clauses = restriction.clauses();
+        let sources = facts.source_equalities();
+        if sources.len() > clauses.len() || clauses.iter().any(|info| !info.subqueries().is_empty())
+        {
+            return Ok(false);
+        }
+        // Classes of the sources seen so far; one source needs no set, so a
+        // point query allocates nothing.
+        let mut seen: AHashSet<ClassId> = AHashSet::new();
+        for (index, source) in sources.iter().enumerate() {
+            // The sources are the first conjuncts, in order: none comes
+            // before a conjunct it would overtake.
+            if source.owner_rel != owner
+                || clauses[index].clause() != source.expr_id
+                || (sources.len() > 1 && !seen.insert(source.class_id))
+                || !matches!(
+                    self.get_expression_node(source.expr_id)?,
+                    Expression::Bool(BoolExpr { op: Bool::Eq, .. })
+                )
+            {
+                return Ok(false);
+            }
+            let ([SourceTerm::Slot(slot), value] | [value, SourceTerm::Slot(slot)]) = &source.terms
+            else {
+                return Ok(false);
+            };
+            let class = &facts.classes[source.class_id.index()];
+            // The class derives the pin of its column and no check of a
+            // parameter, and the pin is the value the source states.
+            let stated = match (classify(facts, class), value) {
+                (Some(ClassAction::Pinned(ClassPin::Const(pin))), SourceTerm::Const(value)) => {
+                    pin == value && class.params.is_empty()
+                }
+                (Some(ClassAction::Pinned(ClassPin::Param(pin))), SourceTerm::Bind(value)) => {
+                    pin == *value && *class.params == [pin]
+                }
+                _ => false,
+            };
+            if !stated || slot.rel_id != *child || self.compares_containers(facts, class)? {
+                return Ok(false);
+            }
+            // The column of the source is the only one to pin.
+            for &member in class.members.iter() {
+                if member != *slot && self.is_lowest_member(member, &class.members)? {
+                    return Ok(false);
+                }
+            }
+        }
+        // No other class derives anything.
+        let mut candidates = 0;
+        for class in facts.classes.iter() {
+            candidates += usize::from(classify(facts, class).is_some());
+        }
+        Ok(candidates == sources.len())
     }
 
     /// Plan predicates in a stable order without modifying the tree.
