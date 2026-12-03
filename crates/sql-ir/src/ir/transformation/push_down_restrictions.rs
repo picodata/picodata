@@ -439,20 +439,28 @@ impl Plan {
         if conjuncts.iter().all(|conjunct| conjunct.plan.is_none()) {
             return Ok(planned);
         }
-        // The tables of the conjuncts, read only once a move is planned.
-        let mut tables_of: AHashMap<Slot, Option<NodeId>> =
-            AHashMap::with_capacity(4 * conjuncts.len());
-        let mut index = 0;
-        while index < conjuncts.len() {
-            let owner = conjuncts[index].owner;
-            for info in restrictions.by_rel[&owner].clauses() {
-                let conjunct = &mut conjuncts[index];
-                (conjunct.tables, conjunct.reads_unknown) =
-                    self.read_tables(info.slots(), &mut tables_of)?;
-                index += 1;
+        // Only a moving guard can be cancelled, and only guards' tables are
+        // read: those of every guard, a staying one may block a move.
+        if conjuncts
+            .iter()
+            .any(|conjunct| conjunct.guards && conjunct.plan.is_some())
+        {
+            let mut tables_of: AHashMap<Slot, Option<NodeId>> =
+                AHashMap::with_capacity(4 * conjuncts.len());
+            let mut index = 0;
+            while index < conjuncts.len() {
+                let owner = conjuncts[index].owner;
+                for info in restrictions.by_rel[&owner].clauses() {
+                    let conjunct = &mut conjuncts[index];
+                    if conjunct.guards {
+                        (conjunct.tables, conjunct.reads_unknown) =
+                            self.read_tables(info.slots(), &mut tables_of)?;
+                    }
+                    index += 1;
+                }
             }
+            Self::keep_order(&state.place_order, &planned.plans, &mut conjuncts);
         }
-        Self::keep_order(&state.place_order, &planned.plans, &mut conjuncts);
         // Each conjunct in its owner's order, so the new owner keeps it.
         planned.moves = conjuncts
             .into_iter()
@@ -783,14 +791,26 @@ impl Plan {
             }) => *left == source || *right == source,
             _ => false,
         };
-        Ok(is_input
-            && matches!(
-                self.get_relation_node(source)?,
+        if !is_input {
+            return Ok(false);
+        }
+        let descends = |node: &Relational| {
+            matches!(
+                node,
                 Relational::Selection(_)
                     | Relational::Projection(_)
                     | Relational::ScanSubQuery(_)
                     | Relational::Join(_)
-            ))
+            )
+        };
+        Ok(match self.get_relation_node(source)? {
+            // An outer join hosts nothing itself: the walk goes on into its
+            // left operand only, which must host a place or lead to one.
+            Relational::Join(Join { kind, left, .. }) if *kind != JoinKind::Inner => {
+                descends(&self.get_relation_node(*left)?)
+            }
+            node => descends(&node),
+        })
     }
 
     /// The deepest place below `owner` that sees every column of `slots`, and
