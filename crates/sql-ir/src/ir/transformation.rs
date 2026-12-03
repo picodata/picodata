@@ -319,6 +319,11 @@ pub struct PlanningState {
     /// `true`, see `Plan::drop_emptied_filters`.
     #[cfg(feature = "enrich_restrictions")]
     pub(in crate::ir::transformation) emptied: Vec<NodeId>,
+    /// Debug builds: what reaches each reference while the push-down moves
+    /// conjuncts, see `Plan::debug_assert_references_owned`.
+    #[cfg(all(feature = "enrich_restrictions", debug_assertions))]
+    pub(in crate::ir::transformation) reference_holders:
+        Option<push_down_restrictions::ReferenceHolders>,
 }
 
 impl PlanningState {
