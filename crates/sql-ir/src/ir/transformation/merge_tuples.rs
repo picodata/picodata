@@ -20,8 +20,9 @@ use crate::ir::tree::and::and_operands;
 use crate::ir::tree::traversal::BreadthFirst;
 use crate::ir::tree::traversal::EXPR_CAPACITY;
 use crate::ir::Plan;
+use ahash::AHashSet;
 use smol_str::{format_smolstr, ToSmolStr};
-use std::collections::{hash_map::Entry, HashMap, HashSet};
+use std::collections::{hash_map::Entry, HashMap};
 
 use super::{ExprId, TransformationOldNewPair};
 
@@ -418,7 +419,7 @@ impl Plan {
         &mut self,
         nodes: &[NodeId],
     ) -> Result<HashMap<NodeId, Chain, RepeatableState>, SbroadError> {
-        let mut visited: HashSet<NodeId> = HashSet::with_capacity(self.nodes.len());
+        let mut visited: AHashSet<NodeId> = AHashSet::with_capacity(nodes.len());
         let mut chains: HashMap<NodeId, Chain, RepeatableState> =
             HashMap::with_capacity_and_hasher(nodes.len(), RepeatableState);
         for id in nodes {
@@ -426,6 +427,15 @@ impl Plan {
                 continue;
             }
             visited.insert(*id);
+
+            // Only AND roots can contribute a chain; the outer traversal
+            // still visits the children of every other expression.
+            if !matches!(
+                self.get_expression_node(*id)?,
+                Expression::Bool(BoolExpr { op: Bool::And, .. })
+            ) {
+                continue;
+            }
 
             let tree_and = BreadthFirst::new(
                 |node| and_operands(self.nodes.get(node)),
