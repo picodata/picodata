@@ -21,7 +21,9 @@ use crate::vshard;
 use rmp::decode::{read_array_len, read_bool, read_int};
 use smol_str::{format_smolstr, SmolStr, ToSmolStr};
 use sql::errors::{Action, Entity, SbroadError};
-use sql::executor::engine::helpers::vshard::{prepare_rs_to_ir_map, prepare_single_rs_ir_plan};
+use sql::executor::engine::helpers::vshard::{
+    prepare_rs_to_ir_map, prepare_single_node_plan, prepare_single_rs_ir_plan,
+};
 use sql::executor::engine::helpers::{
     init_delete_tuple_builder, init_insert_tuple_builder, init_local_update_tuple_builder,
     init_sharded_update_tuple_builder, port_write_metadata_for_top, vtable_columns,
@@ -441,31 +443,36 @@ pub(crate) fn plan_dispatch<'p>(
         QueryType::DQL => effective_read_preference(&ex_plan)?,
         QueryType::DML => ReadPreference::Leader,
     };
-    // The grouping costs a Lua call per bucket, so a single plan on all buckets skips it.
+    // The grouping costs a Lua call per bucket, so all buckets are grouped
+    // only for a custom plan that goes to the replicasets.
     let groups = match buckets.exact_ids()? {
         Some(bucket_ids) => Some(group_by_replicaset(bucket_ids, tier, deadline)?),
-        None if custom => Some(group_by_replicaset(1..=bucket_count, tier, deadline)?),
         None => None,
     };
-    let local = runs_locally(groups.as_deref(), tier, read_preference)?;
-    let timeout = deadline.duration_since(Instant::now_fiber());
-    if local {
+    if runs_locally(groups.as_deref(), tier, read_preference)? {
         let local_plan = match groups.as_deref() {
             Some([(_, bucket_ids)]) if custom => {
                 prepare_single_rs_ir_plan(ex_plan, bucket_ids, top_id)?
             }
+            None if custom => prepare_single_node_plan(ex_plan, top_id)?,
             _ => ex_plan,
         };
+        let timeout = deadline.duration_since(Instant::now_fiber());
         return execute_locally(port, local_plan, top_id, buckets, timeout, &query_type);
     }
 
-    // An empty list sends a single plan to all the replicasets.
-    let mut groups = groups.unwrap_or_default();
+    let mut groups = match groups {
+        Some(groups) => groups,
+        None if custom => group_by_replicaset(1..=bucket_count, tier, deadline)?,
+        // An empty list sends a single plan to all the replicasets.
+        None => Vec::new(),
+    };
     if custom && groups.is_empty() {
         return Err(SbroadError::DispatchError(
             "No replicasets found for the given buckets".into(),
         ));
     }
+    let timeout = deadline.duration_since(Instant::now_fiber());
     if custom && groups.len() > 1 {
         // The last group gets the full `serialize_as_empty` plan: spread it.
         let shift = rand::random_range(0..groups.len());
@@ -732,9 +739,10 @@ fn should_all_buckets_dispatch_locally(
     // bucket distribution. During rebalancing (e.g. cluster just scaled from 1
     // to 2 RS), the cache can still report 1 replicaset while some buckets have
     // already moved. In that case this function incorrectly returns true and the
-    // query is executed locally with incomplete data. This is an accepted
-    // trade-off: the window is small and bounded by the catalog cache refresh
-    // interval, and the same inconsistency would be caught on the next request.
+    // query, with a single or a custom plan, is executed locally with incomplete
+    // data. This is an accepted trade-off: the window is small. The bucket
+    // routes of vshard are a cache too and lag the bucket moves, so grouping
+    // the buckets would not close it, while it costs a Lua call per bucket.
     let topology_ref = node.catalog_cache.get();
     let mut tier_replicasets = topology_ref.all_replicasets().filter(|rs| rs.tier == tier);
     let (Some(replicaset), None) = (tier_replicasets.next(), tier_replicasets.next()) else {

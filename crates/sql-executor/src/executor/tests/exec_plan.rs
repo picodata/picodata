@@ -3,7 +3,7 @@ use crate::backend::sql::ir::block_pattern_key;
 use crate::backend::sql::tree::{OrderedSyntaxNodes, SyntaxPlan};
 use crate::executor::engine::helpers::table_name;
 use crate::executor::engine::helpers::vshard::{
-    disable_serialize_as_empty_for_subtree, prepare_single_rs_ir_plan,
+    disable_serialize_as_empty_for_subtree, prepare_single_node_plan, prepare_single_rs_ir_plan,
 };
 use crate::executor::engine::mock::TEMPLATE;
 use crate::executor::engine::mock::{DispatchInfo, PortMocked, RouterRuntimeMock};
@@ -2129,6 +2129,54 @@ fn normalize_then_hash_matches_hash_then_normalize() {
     let new_plan_id = new_order.set_plan_id(top_id).unwrap();
 
     assert_eq!(old_plan_id, new_plan_id);
+}
+
+/// A virtual table with one row in bucket 1 and one in bucket 2.
+fn two_bucket_vtable() -> Rc<VirtualTable> {
+    let mut vtable = virtual_table_23(None);
+    vtable.get_mut_bucket_index().insert(1, vec![0]);
+    vtable.get_mut_bucket_index().insert(2, vec![1]);
+    Rc::new(vtable)
+}
+
+#[test]
+fn single_node_plan_is_shared() {
+    let plan = sql_to_optimized_ir(r#"select "a" from "t5""#, vec![]);
+    let top_id = plan.get_top().unwrap();
+    let mut exec_plan = ExecutionPlan::new(plan);
+    exec_plan.set_vtables(VirtualTableMap::from_iter([(top_id, two_bucket_vtable())]));
+    let exec_plan = Rc::new(exec_plan);
+
+    let all = prepare_single_node_plan(Rc::clone(&exec_plan), top_id).unwrap();
+    assert!(
+        Rc::ptr_eq(&exec_plan, &all),
+        "all the buckets need no filter"
+    );
+
+    let one = prepare_single_rs_ir_plan(Rc::clone(&exec_plan), &[1], top_id).unwrap();
+    assert_eq!(1, one.get_vtables()[&top_id].get_tuples().len());
+}
+
+#[test]
+fn single_node_plan_disables_sae() {
+    let vtable = two_bucket_vtable();
+    let (mut expected, top_id) = serialize_as_empty_exec_plan();
+    expected.set_vtables(VirtualTableMap::from_iter([(top_id, Rc::clone(&vtable))]));
+    disable_serialize_as_empty_for_subtree(&mut expected, top_id).unwrap();
+    expected.set_plan_id(top_id).unwrap();
+
+    let (mut exec_plan, _) = serialize_as_empty_exec_plan();
+    exec_plan.set_vtables(VirtualTableMap::from_iter([(top_id, Rc::clone(&vtable))]));
+    let plan = prepare_single_node_plan(Rc::new(exec_plan), top_id).unwrap();
+
+    assert!(
+        !plan
+            .subtree_dispatch_flags_at(top_id)
+            .unwrap()
+            .has_customization_opcodes
+    );
+    assert_eq!(expected.get_plan_id().unwrap(), plan.get_plan_id().unwrap());
+    assert!(Rc::ptr_eq(&vtable, &plan.get_vtables()[&top_id]));
 }
 
 /// Whether a replicaset of `bucket_ids` gets the shared plan, not a copy,

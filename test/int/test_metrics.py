@@ -1318,6 +1318,36 @@ def test_all_buckets_local_dql_bypasses_iproto(instance: Instance):
     check_metric(metrics, "pico_storage_2nd_requests", None, query_type="dql", result="ok")
 
 
+def test_all_buckets_local_custom_dql_skips_routing(instance: Instance):
+    # Count the bucket routes: SQL pins the Lua function on its first call.
+    instance.eval(
+        """
+        local route = pico.dispatch.bucket_into_rs
+        _G.bucket_routes = 0
+        pico.dispatch.bucket_into_rs = function(...)
+            _G.bucket_routes = _G.bucket_routes + 1
+            return route(...)
+        end
+        """
+    )
+    instance.sql("""CREATE TABLE t (a INT NOT NULL, b INT, PRIMARY KEY (a)) DISTRIBUTED BY (a)""")
+    instance.sql("""CREATE TABLE g (a INT PRIMARY KEY, b INT) DISTRIBUTED GLOBALLY""")
+    instance.sql("""INSERT INTO t VALUES (1, 2), (2, 3)""")
+    instance.sql("""INSERT INTO g VALUES (3, 4)""")
+    assert instance.eval("return _G.bucket_routes") > 0
+
+    instance.eval("_G.bucket_routes = 0")
+    # A custom plan: the global table must be read once.
+    data = instance.sql("""SELECT * FROM t UNION ALL SELECT * FROM g""")
+    assert sorted(data) == [[1, 2], [2, 3], [3, 4]]
+    # The only replicaset holds all the buckets: they need no grouping.
+    assert instance.eval("return _G.bucket_routes") == 0
+
+    metrics = instance.get_metrics()
+    check_metric(metrics, "pico_sql_local_query", 1, query_type="dql", result="ok")
+    check_metric(metrics, "pico_storage_1st_requests", None, query_type="dql", result="ok")
+
+
 def test_replica_local_dql_bypasses_iproto(instance: Instance):
     leader = instance
     assert leader.cluster is not None

@@ -175,6 +175,26 @@ pub fn prepare_single_rs_ir_plan(
         .map(Rc::new)
 }
 
+/// Prepares a custom plan for the only node of the tier. It holds all the
+/// buckets, so it reads the global tables itself and keeps every row of
+/// the virtual tables.
+///
+/// # Errors
+/// - Failed to apply customization opcodes.
+pub fn prepare_single_node_plan(
+    sub_plan: Rc<ExecutionPlan>,
+    top_id: NodeId,
+) -> Result<Rc<ExecutionPlan>, SbroadError> {
+    let Some(sae_info) = sub_plan.get_ir_plan().serialize_as_empty_info(top_id)? else {
+        return Ok(sub_plan);
+    };
+    let mut sub_plan = Rc::try_unwrap(sub_plan).unwrap_or_else(|plan| plan.as_ref().clone());
+    disable_serialize_as_empty_with_info(&mut sub_plan, &sae_info)?;
+    // Due to changes to the temporary table, the `plan_id` needs to be updated.
+    sub_plan.set_plan_id(top_id)?;
+    Ok(Rc::new(sub_plan))
+}
+
 /// Whether [`filter_vtable`] keeps all the virtual tables unchanged.
 fn vtables_hold_one_of(plan: &ExecutionPlan, bucket_ids: &[u64]) -> bool {
     plan.get_vtables().values().all(|vtable| {
