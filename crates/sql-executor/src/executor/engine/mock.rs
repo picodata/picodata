@@ -35,6 +35,7 @@ use sql_frontend::frontend::sql::{build_view_plan, check_view_query_lists_column
 use std::io::{Result as IoResult, Write};
 use std::rc::Rc;
 use tarantool::space::SpaceId;
+use tarantool::time::Instant;
 
 use super::helpers::table_name;
 use super::helpers::vshard::prepare_rs_to_ir_map;
@@ -1417,6 +1418,7 @@ impl Vshard for RouterRuntimeMock {
         _buckets: &Buckets,
         _request_id: &str,
         _is_global_txn: bool,
+        _deadline: Option<Instant>,
         _port: &mut impl Port<'p>,
     ) -> Result<(), SbroadError> {
         todo!()

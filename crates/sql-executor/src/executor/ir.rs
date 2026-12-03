@@ -5,6 +5,7 @@ use std::rc::Rc;
 use ahash::{AHashMap, AHashSet};
 use itertools::Itertools;
 use smol_str::{format_smolstr, SmolStr};
+use tarantool::time::Instant;
 use uuid::fmt::Hyphenated;
 use uuid::Uuid;
 
@@ -119,6 +120,9 @@ pub struct ExecutionPlan {
     /// rows of the result. iproto clients read it; pgproto has the describe
     /// and reads the rows only.
     must_write_result_metadata: bool,
+    /// A deadline set by the caller, which can only make the default query
+    /// timeout shorter.
+    deadline: Option<Instant>,
 }
 
 impl ExecutionPlan {
@@ -390,6 +394,7 @@ impl ExecutionPlan {
             serialize_as_empty_disabled_motions: Vec::new(),
             unlinked_motions: Vec::new(),
             must_write_result_metadata: true,
+            deadline: None,
         }
     }
 
@@ -405,6 +410,14 @@ impl ExecutionPlan {
     /// reads its own port with the metadata tuple first.
     pub fn skip_result_metadata(&mut self) {
         self.must_write_result_metadata = false;
+    }
+
+    pub fn deadline(&self) -> Option<Instant> {
+        self.deadline
+    }
+
+    pub fn set_deadline(&mut self, deadline: Instant) {
+        self.deadline = Some(deadline);
     }
 
     pub fn has_serialize_as_empty_motion(&self, top_id: NodeId) -> bool {

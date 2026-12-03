@@ -1256,6 +1256,43 @@ DROP DATABASE everything;
     assert rows == []
 
 
+def test_migration_global_block_timeout(cluster: Cluster):
+    """
+    A transactional block in a migration does not retry after the migration
+    deadline.
+    """
+    plugin_name = "plugin_for_test_migration_global_block_timeout"
+    plugin_dir = init_dummy_plugin(cluster, plugin_name, "0.1.0", migrations=["block.db"])
+    (plugin_dir / "block.db").write_text(
+        """
+-- pico.UP
+DO $$ BEGIN UPDATE gt SET up = up + 1 WHERE id = 1; END $$;
+
+-- pico.DOWN
+DO $$ BEGIN UPDATE gt SET down = down + 1 WHERE id = 1; END $$;
+""",
+    )
+
+    [i1] = cluster.deploy(instance_count=1)
+    i1.sql("CREATE TABLE gt (id INT PRIMARY KEY, up INT, down INT) DISTRIBUTED GLOBALLY")
+    i1.sql("INSERT INTO gt VALUES (1, 0, 0)")
+    i1.call("pico.install_plugin", plugin_name, "0.1.0", timeout=5)
+
+    blocked = log_crawler(i1, "ERROR INJECTION 'BLOCK_GLOBAL_TXN_BEFORE_CAS': BLOCKING")
+    i1.call("pico._inject_error", "BLOCK_GLOBAL_TXN_BEFORE_CAS", True)
+    migration = spawn_thread(i1.call, ("pico.migration_up", plugin_name, "0.1.0", {"timeout": 1}), {"timeout": 30})
+    blocked.wait_matched()
+    # The CAS of the block conflicts with this write, and the migration
+    # deadline passes before the block can retry.
+    i1.sql("INSERT INTO gt VALUES (2, 0, 0)")
+    time.sleep(2)
+    i1.call("pico._inject_error", "BLOCK_GLOBAL_TXN_BEFORE_CAS", False)
+
+    with pytest.raises(ReturnError, match="timed out after a retriable error"):
+        migration.join(timeout=30)
+    assert i1.sql("SELECT up FROM gt WHERE id = 1") == [[0]]
+
+
 def test_migration_next_version_apply_err(cluster: Cluster):
     plugin_name = "plugin_for_test_migration_next_version_apply_err"
 

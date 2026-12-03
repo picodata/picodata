@@ -15,6 +15,7 @@ use crate::{ir::helpers::RepeatableState, ir::node::BlockStatement};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::OnceLock;
+use tarantool::time::Instant;
 
 use crate::errors::SbroadError;
 use crate::executor::ir::ExecutionPlan;
@@ -518,7 +519,8 @@ pub trait Vshard: Sharding {
     ///
     /// `is_global_txn` marks a block containing DML on global tables; such
     /// blocks are committed through the router's CAS-based path instead of
-    /// being executed on a storage.
+    /// being executed on a storage. `deadline` can only make the default
+    /// query timeout shorter.
     #[allow(clippy::too_many_arguments)]
     fn exec_block_on_buckets<'p>(
         &self,
@@ -528,6 +530,7 @@ pub trait Vshard: Sharding {
         buckets: &Buckets,
         request_id: &str,
         is_global_txn: bool,
+        deadline: Option<Instant>,
         port: &mut impl Port<'p>,
     ) -> Result<(), SbroadError>;
 }

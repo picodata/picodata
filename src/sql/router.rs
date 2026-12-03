@@ -835,6 +835,7 @@ impl Vshard for Tier {
         buckets: &Buckets,
         request_id: &str,
         is_global_txn: bool,
+        deadline: Option<Instant>,
         port: &mut impl Port<'p>,
     ) -> Result<(), SbroadError> {
         block_dispatch(
@@ -845,6 +846,7 @@ impl Vshard for Tier {
             buckets,
             request_id,
             is_global_txn,
+            deadline,
             &self.name,
         )
     }

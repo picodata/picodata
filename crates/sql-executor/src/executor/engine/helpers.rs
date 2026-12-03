@@ -1359,6 +1359,7 @@ pub fn dispatch_block<'p>(
         buckets,
         &request_id,
         is_global_txn,
+        plan.deadline(),
         port,
     )
 }

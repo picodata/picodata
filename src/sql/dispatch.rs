@@ -737,9 +737,13 @@ pub(crate) fn block_dispatch<'p>(
     buckets: &Buckets,
     request_id: &str,
     is_global_txn: bool,
+    deadline_override: Option<Instant>,
     tier: &str,
 ) -> Result<(), SbroadError> {
-    let deadline = Instant::now_fiber().saturating_add(DEFAULT_QUERY_TIMEOUT);
+    let mut deadline = Instant::now_fiber().saturating_add(DEFAULT_QUERY_TIMEOUT);
+    if let Some(deadline_override) = deadline_override {
+        deadline = deadline.min(deadline_override);
+    }
     if is_global_txn {
         // The block writes to global tables: dry-run it locally and commit
         // the captured effects through CAS.

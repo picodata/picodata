@@ -675,6 +675,9 @@ fn dispatch_bound_statement_impl<'p>(
                 )
             }
             None => {
+                if let Some(override_deadline) = override_deadline {
+                    query.get_mut_exec_plan().set_deadline(override_deadline);
+                }
                 let request_id = plan_owner_key(query.get_exec_plan());
                 with_sql_runtime_limit(request_id, || query.dispatch(port).map_err(Error::Sbroad))
                     .map_err(Error::Sbroad)?
