@@ -86,6 +86,9 @@ impl PlaceKey {
 pub(super) struct PlaceOrder {
     owners: AHashMap<NodeId, PlaceKey>,
     scopes: AHashMap<NodeId, u32>,
+    /// [`Plan::rel_parents`] of the subtree, when the walk for the keys gave
+    /// them too: valid until the tree changes.
+    parents: Option<AHashMap<NodeId, NodeId>>,
 }
 
 impl PlaceOrder {
@@ -97,6 +100,17 @@ impl PlaceOrder {
             on: true,
             index: u32::MAX,
         })
+    }
+
+    /// The child -> parent map of the subtree the order was built for, if
+    /// the walk gave it. The caller must not read it once the tree changed.
+    pub(super) fn parents(&self) -> Option<&AHashMap<NodeId, NodeId>> {
+        self.parents.as_ref()
+    }
+
+    /// Drop the parent map: the tree is about to change.
+    pub(super) fn forget_parents(&mut self) {
+        self.parents = None;
     }
 
     /// Whether `owner` has a key of its own.
@@ -769,14 +783,39 @@ impl Plan {
         })
     }
 
-    /// The [`PlaceOrder`] of the subtree at `top_id`, in one walk.
+    /// The [`PlaceOrder`] of the subtree at `top_id`, in one walk. The walk
+    /// gives [`Plan::rel_parents`] as well when no node has two parents (no
+    /// shared CTE body): the map of the parents then tells the nodes seen,
+    /// at the price of the set the walk needs anyway. With a shared node the
+    /// two walks pick its first parent each in its own order, so the keys
+    /// are walked again on their own.
     pub(super) fn place_order(&self, top_id: NodeId) -> PlaceOrder {
+        let mut parents: AHashMap<NodeId, NodeId> = AHashMap::with_capacity(REL_CAPACITY);
+        if let Some(mut order) = self.walk_place_order(top_id, Some(&mut parents)) {
+            order.parents = Some(parents);
+            return order;
+        }
+        self.walk_place_order(top_id, None)
+            .expect("the walk with a set of the nodes seen never stops")
+    }
+
+    /// The walk of [`Plan::place_order`]. With `parents` it fills them and
+    /// returns `None` at a node with a second parent.
+    fn walk_place_order(
+        &self,
+        top_id: NodeId,
+        mut parents: Option<&mut AHashMap<NodeId, NodeId>>,
+    ) -> Option<PlaceOrder> {
         // The query of each owner, by its `Projection`, until every query
         // has its number.
         // A list: `seen` lets each node in once.
         let mut owners: Vec<(NodeId, Option<NodeId>, bool, u32)> = Vec::new();
         let mut scopes: AHashMap<NodeId, u32> = AHashMap::new();
-        let mut seen: AHashSet<NodeId> = AHashSet::with_capacity(REL_CAPACITY);
+        let mut seen: AHashSet<NodeId> = if parents.is_some() {
+            AHashSet::new()
+        } else {
+            AHashSet::with_capacity(REL_CAPACITY)
+        };
         let (mut selections, mut joins, mut queries) = (0_u32, 0_u32, 0_u32);
         // `(node, its query, children done)`.
         let mut stack: Vec<(NodeId, Option<NodeId>, bool)> = vec![(top_id, None, false)];
@@ -802,7 +841,7 @@ impl Plan {
                 continue;
             }
             // A shared CTE body is one query, numbered at its first use.
-            if !seen.insert(node) {
+            if parents.is_none() && !seen.insert(node) {
                 continue;
             }
             if let Relational::Selection(_) = rel {
@@ -816,6 +855,13 @@ impl Plan {
             };
             stack.push((node, scope, true));
             let children: SmallVec<[NodeId; 4]> = self.nodes.rel_iter(node).collect();
+            if let Some(parents) = parents.as_deref_mut() {
+                for &child in &children {
+                    if parents.insert(child, node).is_some() {
+                        return None;
+                    }
+                }
+            }
             stack.extend(
                 children
                     .into_iter()
@@ -830,7 +876,11 @@ impl Plan {
                 (owner, PlaceKey { scope, on, index })
             })
             .collect();
-        PlaceOrder { owners, scopes }
+        Some(PlaceOrder {
+            owners,
+            scopes,
+            parents: None,
+        })
     }
 
     /// Child -> parent map over the subtree at `top_id`. `rel_iter` visits
