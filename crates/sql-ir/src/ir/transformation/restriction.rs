@@ -11,7 +11,6 @@
 
 use std::cell::RefCell;
 use std::collections::hash_map::Entry;
-use std::collections::HashMap;
 
 use ahash::AHashMap;
 use smallvec::SmallVec;
@@ -164,7 +163,7 @@ impl Restriction {
 /// filter or condition.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct Restrictions {
-    pub by_rel: HashMap<NodeId, Restriction>,
+    pub by_rel: AHashMap<NodeId, Restriction>,
 }
 
 impl Restrictions {
@@ -234,7 +233,7 @@ impl<'p> RestrictionBuilder<'p> {
         let builder = RestrictionBuilder::new(plan);
         let ir_tree = PostOrder::new(&plan.nodes, |node| plan.nodes.rel_iter(node), top_id);
 
-        let mut by_rel = HashMap::new();
+        let mut by_rel = AHashMap::new();
         for (rel_id, rel) in ir_tree.relational() {
             let expr_id = match rel {
                 Relational::Selection(Selection { filter, .. }) => *filter,
@@ -303,8 +302,9 @@ impl<'p> RestrictionBuilder<'p> {
     /// such a cast. A Motion stops the walk, as it hashes its rows by their own
     /// values.
     pub(super) fn cast_changes_type_below(&self, column: RelColumn) -> Result<bool, SbroadError> {
-        if let Some(&found) = self.casts_below.borrow().get(&column) {
-            return Ok(found);
+        // A table column is computed by nothing: no memo entry, no hashing.
+        if self.is_table_scan(column.rel_id) {
+            return Ok(false);
         }
         // The memo is the visited set too: each column walked is entered as
         // `false` until the walk ends. A walk that finds no cast has seen all
@@ -321,8 +321,18 @@ impl<'p> RestrictionBuilder<'p> {
             }
         }
         let found = found?;
-        memo.insert(column, found);
+        // A `false` is entered by the walk already.
+        if found {
+            memo.insert(column, true);
+        }
         Ok(found)
+    }
+
+    fn is_table_scan(&self, rel_id: NodeId) -> bool {
+        matches!(
+            self.plan.get_relation_node(rel_id),
+            Ok(Relational::ScanRelation(_))
+        )
     }
 
     fn walk_casts_below(
@@ -332,6 +342,9 @@ impl<'p> RestrictionBuilder<'p> {
     ) -> Result<bool, SbroadError> {
         let mut stack: SmallVec<[RelColumn; 4]> = smallvec::smallvec![column];
         while let Some(column) = stack.pop() {
+            if self.is_table_scan(column.rel_id) {
+                continue;
+            }
             match self.casts_below.borrow_mut().entry(column) {
                 Entry::Occupied(known) if *known.get() => return Ok(true),
                 Entry::Occupied(_) => continue,

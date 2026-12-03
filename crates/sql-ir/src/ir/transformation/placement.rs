@@ -134,8 +134,8 @@ impl Plan {
     /// conjuncts is rebuilt too. Restrictions follow every step and the
     /// inserted nodes are registered in the equality facts at the end.
     ///
-    /// Return `(owner, clause)` of every attached clause and the node each
-    /// placement materialized as.
+    /// Return `(owner, clause)` of every attached clause, in a debug build
+    /// only, and the node each placement materialized as.
     ///
     /// # Errors
     /// - Building the `AND` filter or splicing a node fails.
@@ -169,7 +169,12 @@ impl Plan {
         // child.
         for (placement, clauses) in folds.into_iter().chain(splices) {
             let lost = dropped.remove(&placement);
-            let ids: SmallVec<[NodeId; 4]> = clauses.iter().map(RestrictInfo::clause).collect();
+            // Only the debug checks of the callers read what was attached.
+            let ids: SmallVec<[NodeId; 4]> = if cfg!(debug_assertions) {
+                clauses.iter().map(RestrictInfo::clause).collect()
+            } else {
+                SmallVec::new()
+            };
             let rel = self.materialize_restrictions(
                 placement,
                 clauses,
@@ -179,6 +184,9 @@ impl Plan {
             )?;
             hosts.insert(placement, rel);
             state.place_order.add(placement, rel);
+            if !cfg!(debug_assertions) {
+                continue;
+            }
             // A clause equal to an earlier one of the condition is not added.
             let present: AHashSet<NodeId> = state
                 .owner_restriction(rel)?
@@ -765,7 +773,8 @@ impl Plan {
     pub(super) fn place_order(&self, top_id: NodeId) -> PlaceOrder {
         // The query of each owner, by its `Projection`, until every query
         // has its number.
-        let mut owners: AHashMap<NodeId, (Option<NodeId>, bool, u32)> = AHashMap::new();
+        // A list: `seen` lets each node in once.
+        let mut owners: Vec<(NodeId, Option<NodeId>, bool, u32)> = Vec::new();
         let mut scopes: AHashMap<NodeId, u32> = AHashMap::new();
         let mut seen: AHashSet<NodeId> = AHashSet::with_capacity(REL_CAPACITY);
         let (mut selections, mut joins, mut queries) = (0_u32, 0_u32, 0_u32);
@@ -781,7 +790,7 @@ impl Plan {
                         kind: JoinKind::Inner,
                         ..
                     }) => {
-                        owners.insert(node, (scope, true, joins));
+                        owners.push((node, scope, true, joins));
                         joins += 1;
                     }
                     Relational::Projection(_) => {
@@ -797,7 +806,7 @@ impl Plan {
                 continue;
             }
             if let Relational::Selection(_) = rel {
-                owners.insert(node, (scope, false, selections));
+                owners.push((node, scope, false, selections));
                 selections += 1;
             }
             let inner = if let Relational::Projection(_) = rel {
@@ -816,7 +825,7 @@ impl Plan {
         }
         let owners = owners
             .into_iter()
-            .map(|(owner, (scope, on, index))| {
+            .map(|(owner, scope, on, index)| {
                 let scope = scope.map_or(PlaceKey::OUTER, |query| scopes[&query]);
                 (owner, PlaceKey { scope, on, index })
             })
