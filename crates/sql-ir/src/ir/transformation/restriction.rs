@@ -119,6 +119,29 @@ impl RestrictInfo {
         self
     }
 
+    /// The info of `clause`, a copy of this one's clause reading each column
+    /// `columns` maps it to: a walk of the copy finds the same columns in the
+    /// same order, and one an unstable value stops from moving never moves.
+    #[cfg_attr(not(feature = "enrich_restrictions"), allow(dead_code))]
+    #[must_use]
+    pub(super) fn relocated(&self, clause: NodeId, columns: &AHashMap<Slot, Slot>) -> Self {
+        let mut slots: SmallVec<[Slot; 2]> = SmallVec::with_capacity(self.slots.len());
+        for slot in &self.slots {
+            let slot = columns[slot];
+            // Two columns of the owner may be copies of one below.
+            if !slots.contains(&slot) {
+                slots.push(slot);
+            }
+        }
+        Self {
+            clause,
+            slots,
+            subqueries: self.subqueries.clone(),
+            reads_unstable_value: self.reads_unstable_value,
+            rank: 0,
+        }
+    }
+
     /// The clause's source expression node.
     #[must_use]
     pub fn clause(&self) -> NodeId {
@@ -198,6 +221,16 @@ impl Restrictions {
     #[cfg_attr(not(feature = "enrich_restrictions"), allow(dead_code))]
     pub(super) fn extend(&mut self, rel_id: NodeId, infos: Vec<RestrictInfo>) {
         self.by_rel.entry(rel_id).or_default().clauses.extend(infos);
+    }
+
+    /// The clauses of `rel_id`, taken out to change them in place and
+    /// [`Self::set`] them back.
+    #[cfg_attr(not(feature = "enrich_restrictions"), allow(dead_code))]
+    pub(super) fn take(&mut self, rel_id: NodeId) -> Vec<RestrictInfo> {
+        self.by_rel
+            .get_mut(&rel_id)
+            .map(|restriction| std::mem::take(&mut restriction.clauses))
+            .unwrap_or_default()
     }
 
     /// Make `infos` the whole restriction of `rel_id`.

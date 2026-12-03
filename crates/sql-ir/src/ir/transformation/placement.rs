@@ -89,6 +89,9 @@ pub(super) struct PlaceOrder {
     /// [`Plan::rel_parents`] of the subtree, when the walk for the keys gave
     /// them too: valid until the tree changes.
     parents: Option<AHashMap<NodeId, NodeId>>,
+    /// The walk saw no node with two parents. Splicing a node on an edge
+    /// keeps it so: unlike `parents`, valid after the tree changes so.
+    unshared: bool,
 }
 
 impl PlaceOrder {
@@ -106,6 +109,11 @@ impl PlaceOrder {
     /// the walk gave it. The caller must not read it once the tree changed.
     pub(super) fn parents(&self) -> Option<&AHashMap<NodeId, NodeId>> {
         self.parents.as_ref()
+    }
+
+    /// No node of the subtree has two parents, see [`Self::unshared`].
+    pub(super) fn unshared(&self) -> bool {
+        self.unshared
     }
 
     /// Drop the parent map: the tree is about to change.
@@ -169,7 +177,8 @@ impl Plan {
         // references already in that join's `ON`, so a clause folded into the
         // `ON` afterwards would keep pointing at the old operand.
         // Partition preserves the map's iteration order within each kind.
-        let (folds, splices): (Vec<_>, Vec<_>) = grouped.into_iter().partition(|(placement, _)| {
+        type Groups = SmallVec<[(Placement, Vec<RestrictInfo>); 4]>;
+        let (folds, splices): (Groups, Groups) = grouped.into_iter().partition(|(placement, _)| {
             matches!(
                 placement,
                 Placement::ExistingSelection(_) | Placement::InnerJoinOn(_)
@@ -321,7 +330,8 @@ impl Plan {
         derived: Vec<RestrictInfo>,
         state: &mut PlanningState,
     ) -> Result<NodeId, SbroadError> {
-        let derived = self.merge_clauses(derived);
+        let mut derived = derived;
+        self.merge_clauses(&mut derived);
         let filter = self.and_of(derived.iter().map(RestrictInfo::clause).collect())?;
         self.remember_in_lists(filter, derived.iter().map(RestrictInfo::clause))?;
         let new_sel = self.add_select(child, filter)?;
@@ -414,25 +424,32 @@ impl Plan {
         derived: Vec<RestrictInfo>,
         state: &mut PlanningState,
     ) -> Result<NodeId, SbroadError> {
-        let current = state.owner_restriction(owner)?.clauses();
+        // The conjuncts the condition shows, before the change.
+        let shown: SmallVec<[NodeId; 8]> = state
+            .owner_restriction(owner)?
+            .clauses()
+            .iter()
+            .map(RestrictInfo::clause)
+            .collect();
         // Sources are conjuncts of this very condition, read at analysis. A
         // conjunct may repeat through one shared node, as a fold may leave it,
         // so count nodes, not occurrences.
         debug_assert!(
-            dropped.is_none_or(|dropped| dropped
-                .iter()
-                .all(|id| current.iter().any(|clause| clause.clause() == *id))),
+            dropped.is_none_or(|dropped| dropped.iter().all(|id| shown.contains(id))),
             "placement: a dropped conjunct is no conjunct of {base:?}"
         );
-        let mut clauses: Vec<RestrictInfo> = current
-            .iter()
-            .filter(|info| dropped.is_none_or(|dropped| !dropped.contains(&info.clause())))
-            // A bare `true` (a join on `true`) gives way to a new conjunct.
-            .filter(|info| derived.is_empty() || !self.is_true(info.clause()))
-            .cloned()
-            .collect();
+        let Some(restrictions) = state.restrictions.as_mut() else {
+            unreachable!("the owner has a restriction");
+        };
+        // Changed in place: the kept infos are not copied.
+        let mut clauses = restrictions.take(owner);
+        clauses.retain(|info| {
+            dropped.is_none_or(|dropped| !dropped.contains(&info.clause()))
+                // A bare `true` (a join on `true`) gives way to a new conjunct.
+                && (derived.is_empty() || !self.is_true(info.clause()))
+        });
         clauses.extend(derived);
-        let mut clauses = self.merge_clauses(clauses);
+        self.merge_clauses(&mut clauses);
         let condition = if clauses.is_empty() {
             let true_id = self.add_const(Value::Boolean(true));
             // TODO: drop the bare `true` from restrictions? It restricts
@@ -443,7 +460,7 @@ impl Plan {
         } else if clauses
             .iter()
             .map(RestrictInfo::clause)
-            .eq(current.iter().map(RestrictInfo::clause))
+            .eq(shown.iter().copied())
         {
             base
         } else {
@@ -467,14 +484,15 @@ impl Plan {
     /// the later one filters nothing more; it keeps the lower rank, but the
     /// rank of a conjunct of the query over 0, which a clause added on its
     /// own guards nothing for.
-    fn merge_clauses(&self, clauses: Vec<RestrictInfo>) -> Vec<RestrictInfo> {
+    fn merge_clauses(&self, clauses: &mut Vec<RestrictInfo>) {
         // A few equalities a condition: a scan, no hashing; a map past those.
         const SCAN: usize = 16;
-        let mut merged: Vec<RestrictInfo> = Vec::with_capacity(clauses.len());
-        let mut scanned: Vec<([SourceTerm; 2], usize)> = Vec::new();
+        let mut scanned: SmallVec<[([SourceTerm; 2], usize); 8]> = SmallVec::new();
         let mut equalities: AHashMap<[SourceTerm; 2], usize> = AHashMap::new();
-        for info in clauses {
-            if let Some(terms) = self.eq_terms(info.clause()) {
+        // The clauses kept so far are `clauses[..kept]`, in place.
+        let mut kept = 0;
+        for index in 0..clauses.len() {
+            if let Some(terms) = self.eq_terms(clauses[index].clause()) {
                 let same = |[a, b]: &[SourceTerm; 2]| {
                     (*a == terms[0] && *b == terms[1]) || (*a == terms[1] && *b == terms[0])
                 };
@@ -490,32 +508,33 @@ impl Plan {
                         .or_else(|| equalities.get(&reversed))
                         .copied()
                 };
-                if let Some(index) = found {
-                    let other = &merged[index];
-                    let (low, high) = if other.rank() <= info.rank() {
-                        (other.rank(), info.rank())
+                if let Some(other) = found {
+                    let (rank, other_rank) = (clauses[index].rank(), clauses[other].rank());
+                    let (low, high) = if other_rank <= rank {
+                        (other_rank, rank)
                     } else {
-                        (info.rank(), other.rank())
+                        (rank, other_rank)
                     };
-                    let rank = if low == 0 { high } else { low };
-                    if other.rank() != rank && info.rank() == rank {
-                        merged[index] = info;
+                    let merged = if low == 0 { high } else { low };
+                    if other_rank != merged && rank == merged {
+                        clauses.swap(other, index);
                     } else {
-                        merged[index] = other.clone().with_rank(rank);
+                        clauses[other] = clauses[other].clone().with_rank(merged);
                     }
                     continue;
                 }
                 if equalities.is_empty() && scanned.len() < SCAN {
-                    scanned.push((terms, merged.len()));
+                    scanned.push((terms, kept));
                 } else {
                     equalities.extend(scanned.drain(..));
-                    equalities.insert(terms, merged.len());
+                    equalities.insert(terms, kept);
                 }
             }
-            merged.push(info);
+            clauses.swap(kept, index);
+            kept += 1;
         }
-        merged.sort_by_key(RestrictInfo::rank);
-        merged
+        clauses.truncate(kept);
+        clauses.sort_by_key(RestrictInfo::rank);
     }
 
     /// The two terms of a `term = term` equality of columns, constants and
@@ -793,6 +812,7 @@ impl Plan {
         let mut parents: AHashMap<NodeId, NodeId> = AHashMap::with_capacity(REL_CAPACITY);
         if let Some(mut order) = self.walk_place_order(top_id, Some(&mut parents)) {
             order.parents = Some(parents);
+            order.unshared = true;
             return order;
         }
         self.walk_place_order(top_id, None)
@@ -880,6 +900,7 @@ impl Plan {
             owners,
             scopes,
             parents: None,
+            unshared: false,
         })
     }
 
