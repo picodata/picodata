@@ -7,6 +7,7 @@ import pytest
 from conftest import Cluster, Retriable
 from framework.registry import Registry, get_or_make_registry
 from framework.util import ExpectedError
+from framework.util.build import Executable, cargo_features, picodata_executable_path
 from framework.util.version import ExecutableVersion, VersionAlias, base_version, parse_version_exc
 from packaging.version import Version
 
@@ -797,7 +798,15 @@ def test_upgrade_from_26_1_6_raft_wal_mode(cluster: Cluster, registry: Registry)
     works: SET propagates through raft to every instance, RESET restores
     the default."""
 
-    prev = registry.get_or_skip(Version("26.1.6"))
+    # The registry is of no use here: on this branch `git describe` also
+    # yields 26.1.6, so the registry has replaced the tag entry with
+    # `Executable.current()` and the version lookup returns the local
+    # build. The binary is looked up by name instead. `resolve` must not
+    # silently fall back to an earlier patch either: this test is
+    # patch-specific, an older binary does not have the parameter.
+    prev = Executable(Version("26.1.6"))
+    prev.resolve()
+    assert prev.version == Version("26.1.6"), "resolved an earlier patch: this test needs the exact picodata-26.1.6"
     cluster.deploy(
         executable=prev,
         instance_count=2,
@@ -809,6 +818,19 @@ def test_upgrade_from_26_1_6_raft_wal_mode(cluster: Cluster, registry: Registry)
     # The old binary has no row for the parameter: it doesn't know it.
     assert read_parameter(leader, "raft_wal_mode") is None
     assert read_parameter(replica, "raft_wal_mode") is None
+
+    # The ported workspace still carries the released version number
+    # (26.1.6), and the governor ignores a binary whose version equals
+    # the cluster one up to the patch: the cluster version update, which
+    # is what kicks off the catalog upgrade, never happens. Pretend the
+    # binary is the future 26.1.7 release - exactly what the users will
+    # upgrade to - via the version override injections.
+    if "error_injection" not in cargo_features(picodata_executable_path()):
+        pytest.skip("the version override needs the error_injection feature")
+    for instance in cluster.instances:
+        instance.env["PICODATA_ERROR_INJECTION_BOOT_PICODATA_VERSION"] = "26.1.7"
+        instance.env["PICODATA_ERROR_INJECTION_UPDATE_PICODATA_VERSION"] = "1"
+        instance.env["PICODATA_INTERNAL_VERSION_OVERRIDE"] = "26.1.7"
 
     current = registry.get(VersionAlias.CURRENT)
     assert current is not None
