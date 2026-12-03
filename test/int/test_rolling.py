@@ -770,3 +770,67 @@ cluster:
     # The migration should have fixed the missing default tier bug.
     [[tier_is_default]] = instance.sql("SELECT is_default FROM _pico_tier")
     assert tier_is_default is True
+
+
+def read_parameter(instance, key):
+    """
+    Read a global-scope parameter from `_pico_db_config`, or `None` if the
+    cluster has no row for it.
+    """
+    res = instance.sql("SELECT value FROM _pico_db_config WHERE key = ?", key)
+    if not res:
+        return None
+    assert len(res) == 1, res
+    return res[0][0]
+
+
+@pytest.mark.xdist_group(name="rolling")
+@pytest.mark.required_rolling_versions(
+    versions=[
+        Version("26.1.6"),
+        VersionAlias.CURRENT,
+    ]
+)
+def test_upgrade_from_26_1_6_raft_wal_mode(cluster: Cluster, registry: Registry):
+    """Upgrading to the release which introduces `raft_wal_mode` seeds the
+    parameter through the catalog upgrade operation, and the new setting
+    works: SET propagates through raft to every instance, RESET restores
+    the default."""
+
+    prev = registry.get_or_skip(Version("26.1.6"))
+    cluster.deploy(
+        executable=prev,
+        instance_count=2,
+        init_replication_factor=2,
+    )
+    leader = cluster.leader()
+    replica = next(i for i in cluster.instances if i is not leader)
+
+    # The old binary has no row for the parameter: it doesn't know it.
+    assert read_parameter(leader, "raft_wal_mode") is None
+    assert read_parameter(replica, "raft_wal_mode") is None
+
+    current = registry.get(VersionAlias.CURRENT)
+    assert current is not None
+    cluster.change_executable(current)
+
+    # The catalog upgrade operation seeds the default on every instance.
+    def default_applied():
+        assert read_parameter(leader, "raft_wal_mode") == "write"
+        assert read_parameter(replica, "raft_wal_mode") == "write"
+
+    Retriable().call(default_applied)
+
+    leader.sql("ALTER SYSTEM SET raft_wal_mode = 'sync'")
+
+    def set_propagated():
+        assert read_parameter(replica, "raft_wal_mode") == "sync"
+
+    Retriable().call(set_propagated)
+
+    leader.sql("ALTER SYSTEM RESET raft_wal_mode")
+
+    def reset_propagated():
+        assert read_parameter(replica, "raft_wal_mode") == "write"
+
+    Retriable().call(reset_propagated)
