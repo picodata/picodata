@@ -48,7 +48,7 @@ use crate::errors::{Entity, SbroadError};
 use crate::ir::columns::RelColumn;
 use crate::ir::expression::VolatilityType;
 use crate::ir::helpers::RepeatableState;
-use crate::ir::node::expression::Expression;
+use crate::ir::node::expression::{Expression, MutExpression};
 use crate::ir::node::relational::Relational;
 use crate::ir::node::{
     Between, Join, NodeId, Projection, Reference, ReferenceTarget, ScanSubQuery, Selection,
@@ -59,7 +59,7 @@ use crate::ir::transformation::equality_facts::{EqualityFacts, Slot, SourceTerm}
 use crate::ir::transformation::placement::{Dropped, Grouped, PlaceKey, PlaceOrder, Placement};
 use crate::ir::transformation::restriction::RestrictInfo;
 use crate::ir::transformation::{PlanningState, TransformationOldNewPair};
-use crate::ir::tree::traversal::REL_CAPACITY;
+use crate::ir::tree::traversal::{PostOrder, REL_CAPACITY};
 use crate::ir::Plan;
 use ahash::{AHashMap, AHashSet};
 use smallvec::SmallVec;
@@ -122,6 +122,20 @@ type Tables = SmallVec<[NodeId; 4]>;
 
 /// The places of the conjuncts [`Plan::keep_order`] has passed.
 type Places = SmallVec<[PlaceKey; 4]>;
+
+/// What reaches a reference node, see [`Plan::reference_holders`]: a conjunct
+/// (its tree, the `IN` lists it was expanded from, its older form), or the
+/// older form of an owner's whole condition.
+#[cfg(debug_assertions)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Holder {
+    Conjunct(NodeId),
+    Condition(NodeId),
+}
+
+/// The holders of each reference node of the restrictions.
+#[cfg(debug_assertions)]
+pub(super) type ReferenceHolders = AHashMap<NodeId, SmallVec<[Holder; 2]>>;
 
 /// A conjunct reading more tables is checked against every one before or
 /// after it, rather than by each subset of its tables.
@@ -198,6 +212,26 @@ impl Plan {
         // Conjunct order, not component order: the conjuncts of components
         // landing in one place keep their order there.
         let mut ranks: SmallVec<[u32; 4]> = SmallVec::with_capacity(moves.len());
+        // The clauses two conjuncts name, of one place or two: a fold may
+        // leave one node in two places, which a move in place would break.
+        let key = |id: NodeId| (id.arena_type(), id.offset());
+        let mut repeated: SmallVec<[NodeId; 8]> = SmallVec::new();
+        // Once for every move: the tree is unchanged until the placements
+        // apply, and a move in place keeps the ids of the nodes it changes.
+        #[cfg(debug_assertions)]
+        {
+            state.reference_holders = Some(self.reference_holders(state));
+        }
+        if let Some(restrictions) = state.restrictions.as_ref() {
+            let mut all: SmallVec<[NodeId; 16]> = restrictions
+                .by_rel
+                .values()
+                .flat_map(|restriction| restriction.clauses().iter().map(RestrictInfo::clause))
+                .collect();
+            all.sort_unstable_by_key(|&id| key(id));
+            repeated.extend(all.windows(2).filter(|w| w[0] == w[1]).map(|w| w[0]));
+            repeated.dedup();
+        }
         for Move {
             owner,
             clause,
@@ -219,8 +253,15 @@ impl Plan {
                 moved.push((*placement, stated.clone()));
                 continue;
             }
-            // A copy: the original may be shared, e.g. by the undo journal.
-            let copy = self.relocate_clause(clause, columns)?;
+            // The clause itself moves, unless another place states it too.
+            let copy = if repeated
+                .binary_search_by_key(&key(clause), |&id| key(id))
+                .is_ok()
+            {
+                self.relocate_clause(clause, columns)?
+            } else {
+                self.move_clause(owner, clause, columns, state)?
+            };
             // The restrictions are unchanged until the placements apply.
             let info = &state.owner_restriction(owner)?.clauses()[index];
             debug_assert_eq!(info.clause(), clause, "push-down: a stale conjunct index");
@@ -234,6 +275,10 @@ impl Plan {
                 .entry(placement)
                 .or_default()
                 .push(info.with_rank(rank));
+        }
+        #[cfg(debug_assertions)]
+        {
+            state.reference_holders = None;
         }
         let _ = self.apply_placements(grouped, dropped, state)?;
         self.drop_emptied_filters(top_id, state)?;
@@ -981,6 +1026,161 @@ impl Plan {
             }))
     }
 
+    /// `clause` itself, its column references moved to the columns `columns`
+    /// maps them to. An `IN` it was expanded from shares its nodes and keeps
+    /// its link in the undo log, so the local SQL renders it moved as well;
+    /// one reading a column the clause no longer does (constant folding cut
+    /// it from the expansion) has nowhere to move it, and another older form
+    /// would render unmoved: then a copy, see [`Self::relocate_clause`].
+    ///
+    /// # Errors
+    /// - Reading or copying the clause fails.
+    #[cfg_attr(not(debug_assertions), allow(unused_variables))]
+    fn move_clause(
+        &mut self,
+        owner: NodeId,
+        clause: NodeId,
+        columns: &AHashMap<Slot, Slot>,
+        state: &PlanningState,
+    ) -> Result<NodeId, SbroadError> {
+        // An older form of the clause, but an `IN` list it was expanded from,
+        // renders in its place when it is a whole condition, as it was.
+        if *self.undo.get_oldest(&clause) != clause && !self.is_in_expansion(clause)? {
+            return self.relocate_clause(clause, columns);
+        }
+        let roots = self.clause_roots(clause)?;
+        let mut references: SmallVec<[(NodeId, Slot); 4]> = SmallVec::new();
+        let mut unmapped = false;
+        for root in roots {
+            if unmapped {
+                break;
+            }
+            for (id, _) in PostOrder::new(&self.nodes, |id| self.nodes.expr_iter(id, false), root) {
+                let Expression::Reference(Reference {
+                    target: ReferenceTarget::Single(target),
+                    position,
+                    ..
+                }) = self.get_expression_node(id)?
+                else {
+                    continue;
+                };
+                let Some(&to) = columns.get(&Slot::new(*target, *position)) else {
+                    unmapped = true;
+                    break;
+                };
+                // One node may be reached twice (an `IN` list shares its left
+                // side): both times with the same `to`, written after the walk.
+                references.push((id, to));
+            }
+        }
+        if unmapped {
+            return self.relocate_clause(clause, columns);
+        }
+        #[cfg(debug_assertions)]
+        self.debug_assert_references_owned(owner, clause, &references, state);
+        for (id, to) in references {
+            let MutExpression::Reference(Reference {
+                target, position, ..
+            }) = self.get_mut_expression_node(id)?
+            else {
+                unreachable!("collected references only");
+            };
+            *target = ReferenceTarget::Single(to.rel_id);
+            *position = to.pos;
+        }
+        Ok(clause)
+    }
+
+    /// Debug check, before a clause moves in place, that no other conjunct
+    /// reaches a reference it moves: not in the tree, nor in an older form
+    /// the local SQL renders (an `IN` list, an older version of a conjunct or
+    /// of a condition). The frontend shares no reference between two
+    /// conjuncts; the move in place relies on it, see [`Self::move_clause`].
+    /// The clause itself may reach one twice (an `IN` list shares its left
+    /// side), and so may the older form of its owner's condition, which the
+    /// move rebuilds.
+    #[cfg(debug_assertions)]
+    fn debug_assert_references_owned(
+        &self,
+        owner: NodeId,
+        clause: NodeId,
+        references: &[(NodeId, Slot)],
+        state: &PlanningState,
+    ) {
+        let Some(holders) = state.reference_holders.as_ref() else {
+            return;
+        };
+        for &(id, _) in references {
+            for &holder in holders.get(&id).into_iter().flatten() {
+                debug_assert!(
+                    holder == Holder::Conjunct(clause) || holder == Holder::Condition(owner),
+                    "push-down: reference {id:?} of {clause:?} moved in place is shared by \
+                     another conjunct {holder:?}"
+                );
+            }
+        }
+    }
+
+    /// The holders of each reference node the restrictions reach, for
+    /// [`Self::debug_assert_references_owned`]: one walk of every conjunct
+    /// and older form, rather than one for each clause that moves.
+    #[cfg(debug_assertions)]
+    fn reference_holders(&self, state: &PlanningState) -> ReferenceHolders {
+        let mut holders = ReferenceHolders::default();
+        let Some(restrictions) = state.restrictions.as_ref() else {
+            return holders;
+        };
+        let mut add = |root: NodeId, holder: Holder| {
+            for (id, _) in PostOrder::new(&self.nodes, |id| self.nodes.expr_iter(id, false), root) {
+                if let Ok(Expression::Reference(_)) = self.get_expression_node(id) {
+                    let list = holders.entry(id).or_default();
+                    if !list.contains(&holder) {
+                        list.push(holder);
+                    }
+                }
+            }
+        };
+        for (&owner, restriction) in &restrictions.by_rel {
+            for info in restriction.clauses() {
+                let conjunct = info.clause();
+                for root in self.clause_roots(conjunct).expect("a conjunct") {
+                    add(root, Holder::Conjunct(conjunct));
+                }
+                let oldest = *self.undo.get_oldest(&conjunct);
+                if oldest != conjunct {
+                    add(oldest, Holder::Conjunct(conjunct));
+                }
+            }
+            let condition = match self.get_relation_node(owner) {
+                Ok(Relational::Selection(Selection { filter, .. })) => *filter,
+                Ok(Relational::Join(Join { condition, .. })) => *condition,
+                _ => continue,
+            };
+            let oldest = *self.undo.get_oldest(&condition);
+            if oldest != condition {
+                add(oldest, Holder::Condition(owner));
+            }
+        }
+        holders
+    }
+
+    /// `clause` and the `IN` lists its skeleton was expanded from.
+    ///
+    /// # Errors
+    /// - Reading the clause fails.
+    fn clause_roots(&self, clause: NodeId) -> Result<SmallVec<[NodeId; 2]>, SbroadError> {
+        let mut roots: SmallVec<[NodeId; 2]> = smallvec::smallvec![clause];
+        let mut stack: SmallVec<[NodeId; 4]> = smallvec::smallvec![clause];
+        while let Some(id) = stack.pop() {
+            if self.is_in_expansion(id)? {
+                roots.push(*self.undo.get_oldest(&id));
+                continue;
+            }
+            stack.extend(self.in_skeleton_children(id)?);
+        }
+        Ok(roots)
+    }
+
     /// A copy of `clause` whose column references read the columns `columns`
     /// assigns them. Nothing in the original changes.
     ///
@@ -1515,5 +1715,54 @@ mod tests {
         let restrictions = state.restrictions.as_ref().unwrap();
         assert!(!restrictions.by_rel.contains_key(&upper));
         assert!(!restrictions.by_rel.contains_key(&lower));
+    }
+
+    /// A conjunct that moves in place and one that stays share a reference:
+    /// the frontend builds no such IR, and the debug check catches it before
+    /// the move would retarget the reference under the staying conjunct.
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "is shared by another conjunct")]
+    fn a_reference_shared_with_a_staying_conjunct_is_caught() {
+        use crate::ir::relation::{Column, ColumnRole, SpaceEngine, Table};
+        use crate::ir::transformation::Stage;
+
+        let mut plan = Plan::default();
+        let integer = DerivedType::new(UnrestrictedType::Integer);
+        let columns = vec![
+            Column::new("a", integer, ColumnRole::User, false),
+            Column::new("b", integer, ColumnRole::User, false),
+        ];
+        let table =
+            Table::new_sharded(0, "t", columns, &["a"], &["a"], SpaceEngine::Memtx).unwrap();
+        plan.add_rel(table);
+        // SELECT b FROM (SELECT a, b FROM t) WHERE a > 1 AND volatile(a) > 0,
+        // both conjuncts reading one reference node `a`.
+        let scan = plan.add_scan("t".into(), None, None).unwrap();
+        let inner = plan
+            .add_proj(scan, vec![], &["a", "b"], false, false)
+            .unwrap();
+        let subquery = plan.add_sub_query(inner, Some("s".into())).unwrap();
+        let a = plan
+            .nodes
+            .add_ref(ReferenceTarget::Single(subquery), 0, integer, None, false);
+        let one = plan.add_const(Value::Integer(1));
+        let moving = plan.nodes.add_bool(a, Bool::Gt, one).unwrap();
+        let volatile = plan
+            .add_volatile_function(
+                &Function::new_volatile("volatile".into(), integer, false),
+                vec![a],
+                None,
+            )
+            .unwrap();
+        let zero = plan.add_const(Value::Integer(0));
+        let staying = plan.nodes.add_bool(volatile, Bool::Gt, zero).unwrap();
+        let filter = plan.nodes.add_bool(moving, Bool::And, staying).unwrap();
+        let selection = plan.add_select(subquery, filter).unwrap();
+        let top = plan
+            .add_proj(selection, vec![], &["b"], false, false)
+            .unwrap();
+        plan.set_top(top).unwrap();
+        plan.optimize_before(top, Stage::AddMotions).unwrap();
     }
 }

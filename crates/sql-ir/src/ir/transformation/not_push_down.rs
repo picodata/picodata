@@ -209,6 +209,10 @@ impl Plan {
                 // An `IN` list stays one conjunct, `NOT (x = 1 OR x = 2)`: its
                 // chain of `<>` would route nothing and split into a conjunct
                 // per value, which the local SQL could not show as `NOT IN`.
+                // Those conjuncts would also share the node `x`, and the
+                // push-down moves a conjunct in place only because no two
+                // conjuncts share a reference (`Plan::move_clause`): it would
+                // retarget `x` under the ones that stay.
                 if matches!(not_state, NotState::On { .. }) && self.is_in_expansion(expr_id)? {
                     return self.cover_with_not(expr_id, &not_state);
                 }

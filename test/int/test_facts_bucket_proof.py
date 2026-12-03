@@ -104,7 +104,7 @@ def multiset(rows):
     return sorted((tuple(normalize(v) for v in row) for row in rows), key=repr)
 
 
-def to_sqlite(sql: str, user: str) -> str | None:
+def to_sqlite(sql: str, user: str) -> str:
     s = sql.replace("::decimal", "").replace("::uuid", "").replace("int '1'", "1")
     s = re.sub(r"\$(\d)", r"?\1", s)
     s = re.sub(r"\bcurrent_user\b", f"'{user}'", s)
