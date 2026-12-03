@@ -78,6 +78,16 @@ struct ComponentPlan {
 /// Where one component lands, `None` when it stays.
 type Landing = Option<(Placement, Remap)>;
 
+/// Where the walk of [`Plan::place_columns`] lands the columns of a
+/// component from an edge down: by the parent and the columns of its child
+/// the walk enters, in the order of the component's slots, the deepest place
+/// below with the columns there, or `None`. Valid while the tree does not
+/// change, for one planning of the moves.
+type Landings = AHashMap<(NodeId, Columns), Option<(Placement, Columns)>>;
+
+/// The columns a walk carries, in the order of the component's slots.
+type Columns = SmallVec<[Slot; 2]>;
+
 /// One planned move of a conjunct from its owner's condition.
 struct Move {
     owner: NodeId,
@@ -240,6 +250,7 @@ impl Plan {
         let mut owners: Vec<NodeId> = restrictions.by_rel.keys().copied().collect();
         owners.sort_unstable_by_key(|owner| (owner.arena_type(), owner.offset()));
         let mut fan_in: Option<AHashMap<NodeId, usize>> = None;
+        let mut landings = Landings::new();
         // Every conjunct: one that stays may yet guard one that moves.
         let mut conjuncts: Vec<Conjunct> = Vec::with_capacity(
             restrictions
@@ -270,7 +281,7 @@ impl Plan {
                     let members: SmallVec<[&RestrictInfo; 2]> =
                         members.iter().map(|&index| &clauses[index]).collect();
                     if let Some((placement, remap)) =
-                        self.place_component(facts, fan_in, owner, &members)?
+                        self.place_component(facts, fan_in, owner, &members, &mut landings)?
                     {
                         plan_of[root] = Some(planned.plans.len());
                         planned.plans.push(ComponentPlan {
@@ -533,6 +544,7 @@ impl Plan {
         fan_in: &AHashMap<NodeId, usize>,
         owner: NodeId,
         members: &[&RestrictInfo],
+        landings: &mut Landings,
     ) -> Result<Landing, SbroadError> {
         // A conjunct's own slots are distinct already; a component's are
         // gathered once each, in a stable order for the walk.
@@ -560,7 +572,7 @@ impl Plan {
                 return Ok(None);
             }
         }
-        self.place_columns(facts, fan_in, owner, &slots)
+        self.place_columns(facts, fan_in, owner, &slots, landings)
     }
 
     /// The deepest place below `owner` that sees every column of `slots`, and
@@ -576,6 +588,7 @@ impl Plan {
         fan_in: &AHashMap<NodeId, usize>,
         owner: NodeId,
         slots: &[Slot],
+        landings: &mut Landings,
     ) -> Result<Landing, SbroadError> {
         // Every column must come from one input of the owner; a clause that
         // needs both operands of its join is where it belongs already.
@@ -601,10 +614,30 @@ impl Plan {
         let mut parent = owner;
         let mut node = source;
         let mut best: Landing = None;
+        let mut path: SmallVec<[(NodeId, Columns); 8]> = SmallVec::new();
+        let mut best_depth = 0;
         loop {
             if !facts.same_domain(owner, node) {
                 break;
             }
+            // A walk entering an edge another one has walked goes on as that
+            // one did: the node is in the owner's domain, and nothing below
+            // depends on the owner. The queries nested in one another share
+            // their chains, so each chain is walked once, not once a level.
+            let key: (NodeId, Columns) = (parent, current.iter().map(|&(_, at)| at).collect());
+            if let Some(cached) = landings.get(&key) {
+                if let Some((placement, at)) = cached {
+                    let remap = current
+                        .iter()
+                        .map(|&(original, _)| original)
+                        .zip(at.iter().copied());
+                    best = Some((*placement, remap.collect()));
+                    best_depth = path.len() + 1;
+                }
+                path.push(key);
+                break;
+            }
+            path.push(key);
             let shared = fan_in.get(&node).is_some_and(|&parents| parents > 1);
             let rel = self.get_relation_node(node)?;
             if let Relational::Selection(Selection { child, .. }) = rel {
@@ -613,6 +646,7 @@ impl Plan {
                         break;
                     };
                     best = Some((Placement::ExistingSelection(node), lowered.clone()));
+                    best_depth = path.len();
                     (parent, node, current) = (node, *child, lowered);
                     continue;
                 }
@@ -627,8 +661,10 @@ impl Plan {
                 })
             ) {
                 best = Some((Placement::InnerJoinOn(parent), current.clone()));
+                best_depth = path.len();
             } else if let Some(placement) = self.new_filter_placement(parent, node)? {
                 best = Some((placement, current.clone()));
+                best_depth = path.len();
             }
             if shared {
                 break;
@@ -666,6 +702,7 @@ impl Plan {
                         // never filters the preserved side.
                         if inner {
                             best = Some((Placement::InnerJoinOn(node), lowered));
+                            best_depth = path.len();
                         }
                         break;
                     };
@@ -673,6 +710,24 @@ impl Plan {
                 }
                 _ => break,
             }
+        }
+        // The edges walked before the deepest place lead to it, the ones
+        // after it to none.
+        let destination = best.as_ref().map(|(placement, remap)| {
+            (
+                *placement,
+                remap.iter().map(|&(_, at)| at).collect::<Columns>(),
+            )
+        });
+        for (index, key) in path.into_iter().enumerate() {
+            landings.insert(
+                key,
+                if index < best_depth {
+                    destination.clone()
+                } else {
+                    None
+                },
+            );
         }
         // The owner's own `ON` filters no earlier than the owner: nothing
         // moves. A clause does move from the `WHERE` into the INNER `ON`

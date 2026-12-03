@@ -517,6 +517,61 @@ fn an_or_descends_through_a_passthrough_subquery_stack() {
 }
 
 #[test]
+fn each_filter_of_a_nested_chain_lands_as_if_walked_alone() {
+    // The walks of the filters below have passed the edges the ones above
+    // go through: they take their landings. `a > 2` goes down to the scan,
+    // `a > 3` reads `a + 1` and stays, `a > 4` stops there too, and `b > 5`
+    // stays behind it, as `a > 4` may guard it.
+    let plan = run_push_down(
+        r#"SELECT "a" FROM (
+             SELECT "a", "b" FROM (
+               SELECT "a" + 1 AS "a", "b" FROM (
+                 SELECT "a", "b" FROM (SELECT "a", "b" FROM "t") AS "u0" WHERE "a" > 1
+               ) AS "u1" WHERE "a" > 2
+             ) AS "u2" WHERE "a" > 3
+           ) AS "u3" WHERE "a" > 4 AND "b" > 5"#,
+    );
+    assert_snapshot!(logical(&plan), @r"
+    projection (u3.a::int -> a)
+      selection (true::bool)
+        scan u3
+          projection (u2.a::int -> a, u2.b::int -> b)
+            selection ((u2.a::int > 3::int and u2.a::int > 4::int and u2.b::int > 5::int))
+              scan u2
+                projection (u1.a::int + 1::int -> a, u1.b::int -> b)
+                  selection (true::bool)
+                    scan u1
+                      projection (u0.a::int -> a, u0.b::int -> b)
+                        selection (true::bool)
+                          scan u0
+                            projection (t.a::int -> a, t.b::int -> b)
+                              selection ((t.a::int > 1::int and t.a::int > 2::int))
+                                scan t
+    ");
+}
+
+#[test]
+fn each_two_column_filter_of_a_nested_chain_lands_as_if_walked_alone() {
+    // A filter of two columns takes the landing of the one below it too.
+    let plan = run_push_down(
+        r#"SELECT "a" FROM (
+             SELECT "a", "b" FROM (SELECT "a", "b" FROM "t") AS "u0" WHERE "a" < "b"
+           ) AS "u1" WHERE "a" <> "b""#,
+    );
+    assert_snapshot!(logical(&plan), @r"
+    projection (u1.a::int -> a)
+      selection (true::bool)
+        scan u1
+          projection (u0.a::int -> a, u0.b::int -> b)
+            selection (true::bool)
+              scan u0
+                projection (t.a::int -> a, t.b::int -> b)
+                  selection ((t.a::int < t.b::int and t.a::int <> t.b::int))
+                    scan t
+    ");
+}
+
+#[test]
 fn a_scalar_subquery_with_an_aggregate_moves_with_its_clause() {
     // The aggregate is inside the body, not in the moved clause.
     let plan = run_push_down(
