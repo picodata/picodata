@@ -266,7 +266,6 @@ impl Plan {
             // Per root, the index of its component's plan, if it moves.
             let mut plan_of: Vec<Option<usize>> = vec![None; clauses.len()];
             if movable {
-                let fan_in = fan_in.get_or_insert_with(|| self.rel_fan_in(top_id));
                 // The members of each component in conjunct order, indexed by
                 // its root (its first conjunct), gathered in one pass.
                 let mut members_by_root: Vec<SmallVec<[usize; 2]>> =
@@ -280,9 +279,14 @@ impl Plan {
                     }
                     let members: SmallVec<[&RestrictInfo; 2]> =
                         members.iter().map(|&index| &clauses[index]).collect();
-                    if let Some((placement, remap)) =
-                        self.place_component(facts, fan_in, owner, &members, &mut landings)?
-                    {
+                    if let Some((placement, remap)) = self.place_component(
+                        facts,
+                        &mut fan_in,
+                        top_id,
+                        owner,
+                        &members,
+                        &mut landings,
+                    )? {
                         plan_of[root] = Some(planned.plans.len());
                         planned.plans.push(ComponentPlan {
                             placement,
@@ -541,7 +545,8 @@ impl Plan {
     fn place_component(
         &self,
         facts: &EqualityFacts,
-        fan_in: &AHashMap<NodeId, usize>,
+        fan_in: &mut Option<AHashMap<NodeId, usize>>,
+        top_id: NodeId,
         owner: NodeId,
         members: &[&RestrictInfo],
         landings: &mut Landings,
@@ -565,6 +570,10 @@ impl Plan {
         if slots.is_empty() {
             return Ok(None);
         }
+        // The cheap answer first: most components have no place below.
+        if !self.has_place_below(owner, &slots)? {
+            return Ok(None);
+        }
         for info in members {
             // A column it reads may yet become a key of a Segment Motion's
             // output, see `RestrictInfo::reads_unstable_value`.
@@ -572,29 +581,23 @@ impl Plan {
                 return Ok(None);
             }
         }
+        // Only the walk reads the fan-in: it is built for the first one.
+        let fan_in = fan_in.get_or_insert_with(|| self.rel_fan_in(top_id));
         self.place_columns(facts, fan_in, owner, &slots, landings)
     }
 
-    /// The deepest place below `owner` that sees every column of `slots`, and
-    /// those columns there. `None` when no place below `owner` does.
-    /// A join's `ON` hosts a component in place of a new filter on its
-    /// operand.
+    /// Whether the walk of [`Self::place_columns`] may find a place for
+    /// `slots` below `owner`: they are columns of one input of it, and the
+    /// walk goes down through that input. A clause that needs both operands
+    /// of its join is where it belongs already, and below any other input
+    /// the walk ends at its first step with the owner itself or nothing.
     ///
     /// # Errors
-    /// - Reading a node or an output column fails.
-    fn place_columns(
-        &self,
-        facts: &EqualityFacts,
-        fan_in: &AHashMap<NodeId, usize>,
-        owner: NodeId,
-        slots: &[Slot],
-        landings: &mut Landings,
-    ) -> Result<Landing, SbroadError> {
-        // Every column must come from one input of the owner; a clause that
-        // needs both operands of its join is where it belongs already.
+    /// - Reading a relational node fails.
+    fn has_place_below(&self, owner: NodeId, slots: &[Slot]) -> Result<bool, SbroadError> {
         let source = slots[0].rel_id;
         if slots.iter().any(|slot| slot.rel_id != source) {
-            return Ok(None);
+            return Ok(false);
         }
         let is_input = match self.get_relation_node(owner)? {
             Relational::Selection(Selection { child, .. }) => *child == source,
@@ -606,10 +609,33 @@ impl Plan {
             }) => *left == source || *right == source,
             _ => false,
         };
-        if !is_input {
-            return Ok(None);
-        }
+        Ok(is_input
+            && matches!(
+                self.get_relation_node(source)?,
+                Relational::Selection(_)
+                    | Relational::Projection(_)
+                    | Relational::ScanSubQuery(_)
+                    | Relational::Join(_)
+            ))
+    }
 
+    /// The deepest place below `owner` that sees every column of `slots`, and
+    /// those columns there. `None` when no place below `owner` does.
+    /// A join's `ON` hosts a component in place of a new filter on its
+    /// operand. The `slots` are columns of one input of `owner`, see
+    /// [`Self::has_place_below`].
+    ///
+    /// # Errors
+    /// - Reading a node or an output column fails.
+    fn place_columns(
+        &self,
+        facts: &EqualityFacts,
+        fan_in: &AHashMap<NodeId, usize>,
+        owner: NodeId,
+        slots: &[Slot],
+        landings: &mut Landings,
+    ) -> Result<Landing, SbroadError> {
+        let source = slots[0].rel_id;
         let mut current: Remap = slots.iter().map(|&slot| (slot, slot)).collect();
         let mut parent = owner;
         let mut node = source;
