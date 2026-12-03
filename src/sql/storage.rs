@@ -3,8 +3,8 @@
 //! for execution of the dispatched query plan subtrees.
 
 use crate::sql::router::{
-    calculate_bucket_id, catalog_cache, get_index_version_by_pk, get_table_name_and_version,
-    get_table_version, get_table_version_by_id, replicasets_by_buckets, VersionMap,
+    calculate_bucket_id, catalog_cache, get_index_version_by_pk, get_table_version_by_id,
+    replicasets_by_buckets, VersionMap,
 };
 use crate::traft::node;
 use serde::{Deserialize, Serialize};
@@ -15,7 +15,7 @@ use sql::executor::engine::helpers::vshard::disable_serialize_as_empty_for_subtr
 use sql::executor::engine::helpers::{
     set_block_pattern_cache_hooks, table_name, vshard::get_random_bucket, BlockPatternCacheHooks,
 };
-use sql::executor::engine::{CachedStmt, CachedStmtRef, KeyBuf, QueryCache, StorageCache, Vshard};
+use sql::executor::engine::{CachedStmt, KeyBuf, Vshard};
 use sql::executor::ir::ExecutionPlan;
 use sql::executor::lru::{Cache, EvictFn, LRUCache};
 use sql::executor::protocol::SchemaInfo;
@@ -63,7 +63,6 @@ use sql::executor::engine::{block_vdbe_key, BlockExecData};
 use sql::executor::result::MetadataColumn;
 use tarantool::fiber::Mutex;
 use tarantool::msgpack;
-use tarantool::space::SpaceId;
 
 thread_local!(
     // OnceCell is used for interior mutability
@@ -207,6 +206,13 @@ pub struct StorageRuntime {
     cache: Rc<Mutex<PicoStorageCache>>,
 }
 
+/// A cached statement with its temporary-table lock. The lock is `None`
+/// when the plan has no temporary tables: executions take no lock.
+pub(crate) struct CachedStmtRef {
+    pub stmt: CachedStmt,
+    pub table_lock: Option<TempTableLockRef>,
+}
+
 pub(crate) struct StorageCacheEntry {
     stmt: CachedStmt,
     table_lock: TempTableLockRef,
@@ -316,12 +322,10 @@ impl PicoStorageCache {
             .insert(plan_id, Rc::downgrade(&lock));
         lock
     }
-}
 
-impl StorageCache for PicoStorageCache {
-    type LockRef = TempTableLockRef;
-
-    fn put(
+    /// Put the prepared statement with given key in cache,
+    /// remembering its version.
+    pub(crate) fn put(
         &mut self,
         plan_id: u64,
         stmt: SqlStmt,
@@ -384,7 +388,11 @@ impl StorageCache for PicoStorageCache {
         record_storage_cache_statement_added();
         Ok(())
     }
-    fn get(&mut self, plan_id: &u64) -> Result<Option<CachedStmtRef<Self::LockRef>>, SbroadError> {
+
+    /// Get the prepared statement from cache, with its temporary-table lock when
+    /// the plan has temporary tables. Return `None` if the schema version of
+    /// some table of the plan has changed.
+    pub(crate) fn get(&mut self, plan_id: &u64) -> Result<Option<CachedStmtRef>, SbroadError> {
         let Some(entry) = self.cache.get_mut(plan_id) else {
             return Ok(None);
         };
@@ -408,40 +416,10 @@ impl StorageCache for PicoStorageCache {
         }
 
         let table_lock = (!entry.motion_ids.is_empty()).then(|| Rc::clone(&entry.table_lock));
-        Ok(Some(CachedStmtRef::new(Rc::clone(&entry.stmt), table_lock)))
-    }
-
-    fn get_or_create_lock(&mut self, plan_id: u64) -> Self::LockRef {
-        self.get_or_create_table_lock(plan_id)
-    }
-}
-
-impl QueryCache for StorageRuntime {
-    type Cache = PicoStorageCache;
-    type Mutex = Mutex<Self::Cache>;
-
-    fn cache(&self) -> &Self::Mutex {
-        &self.cache
-    }
-
-    fn provides_versions(&self) -> bool {
-        true
-    }
-
-    fn get_table_version(&self, table_name: &str) -> Result<u64, SbroadError> {
-        get_table_version(table_name)
-    }
-
-    fn get_table_version_by_id(&self, table_id: SpaceId) -> Result<u64, SbroadError> {
-        get_table_version_by_id(table_id)
-    }
-
-    fn get_table_name_and_version(&self, table_id: SpaceId) -> Result<(SmolStr, u64), SbroadError> {
-        get_table_name_and_version(table_id)
-    }
-
-    fn get_index_version_by_pk(&self, space_id: u32, index_id: u32) -> Result<u64, SbroadError> {
-        get_index_version_by_pk(space_id, index_id)
+        Ok(Some(CachedStmtRef {
+            stmt: Rc::clone(&entry.stmt),
+            table_lock,
+        }))
     }
 }
 
@@ -707,7 +685,7 @@ impl Vshard for StorageRuntime {
                 sql: local_sql,
             };
 
-            match sql_execute::<Self>(self, &info, &miss_info, port)? {
+            match sql_execute(self, &info, &miss_info, port)? {
                 Nothing => report_storage_cache_miss("dql", "local", "true"),
                 BusyStmt => report_storage_cache_miss("dql", "local", "busy"),
                 StaleStmt => report_storage_cache_miss("dql", "local", "stale"),
@@ -746,6 +724,10 @@ impl Vshard for StorageRuntime {
 }
 
 impl StorageRuntime {
+    pub(crate) fn cache(&self) -> &Mutex<PicoStorageCache> {
+        &self.cache
+    }
+
     /// Writes the local SQL of a subtree for `EXPLAIN (RAW)` to `port`.
     fn explain_raw<'p>(
         &self,
@@ -919,14 +901,14 @@ impl StorageRuntime {
 
     pub(crate) fn validate_block_schema(&self, block: &BlockExecData) -> Result<(), SbroadError> {
         for (table_id, version) in &block.table_versions {
-            if self.get_table_version_by_id(*table_id)? != *version {
+            if get_table_version_by_id(*table_id)? != *version {
                 return Err(SbroadError::OutdatedStorageSchema());
             }
         }
 
         for (ids, version) in &block.index_versions {
             let (table_id, index_id) = (ids[0], ids[1]);
-            if self.get_index_version_by_pk(table_id, index_id)? != *version {
+            if get_index_version_by_pk(table_id, index_id)? != *version {
                 return Err(SbroadError::OutdatedStorageSchema());
             }
         }

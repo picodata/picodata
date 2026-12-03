@@ -3,11 +3,13 @@ use crate::metrics::{
 };
 use crate::preemption::scheduler_options;
 use crate::sql::explain::ExplainQuery;
-use crate::sql::lock::{lock_temp_table, try_lock_temp_table, TempTableLease, TempTableLockRef};
-use crate::sql::router::{get_index_version_by_pk, get_table_version_by_id, VersionMap};
+use crate::sql::lock::{lock_temp_table, try_lock_temp_table, TempTableLease};
+use crate::sql::router::{
+    get_index_version_by_pk, get_table_name_and_version, get_table_version_by_id, VersionMap,
+};
 use crate::sql::storage::{
-    ExpandedLocalExecutionInfo, ExpandedPlanInfo, FullDeleteInfo, LocalExecutionInfo, PlanInfo,
-    StorageRuntime,
+    CachedStmtRef, ExpandedLocalExecutionInfo, ExpandedPlanInfo, FullDeleteInfo,
+    LocalExecutionInfo, PlanInfo, StorageRuntime,
 };
 use crate::sql::{proc_query_metadata, PicoPortC};
 use crate::tlog;
@@ -22,7 +24,7 @@ use sql::executor::engine::helpers::{
     TupleBuilderCommand, TupleBuilderPattern,
 };
 use sql::executor::engine::protocol::{DqlProtocol, ExecutionCacheMissData};
-use sql::executor::engine::{CachedStmt, CachedStmtRef, KeyBuf, QueryCache, StorageCache, Vshard};
+use sql::executor::engine::{CachedStmt, KeyBuf, Vshard};
 use sql::executor::preemption::Scheduler;
 use sql::executor::protocol::SchemaInfo;
 use sql::executor::result::ConsumerResult;
@@ -41,7 +43,6 @@ use sql::ir::relation::SpaceEngine;
 use sql::ir::relation::{Column, ColumnRole};
 use sql::ir::transformation::redistribution::{MotionKey, Target};
 use sql::ir::value::Value;
-use sql::utils::MutexLike;
 use sql_protocol::decode::{ProtocolMessage, ProtocolMessageType};
 use sql_protocol::dml::delete::{DecodedDeleteFilteredPacket, DeleteFullPacket};
 use sql_protocol::dml::dml_type::DMLType;
@@ -155,15 +156,12 @@ fn populate_table(
 }
 
 /// Execute a DML query on the storage.
-pub(crate) fn dml_execute<'p, R: Vshard + QueryCache>(
-    runtime: &R,
+pub(crate) fn dml_execute<'p>(
+    runtime: &StorageRuntime,
     msg: &ProtocolMessage,
     port: &mut impl Port<'p>,
     timeout: Duration,
-) -> Result<(), SbroadError>
-where
-    R::Cache: StorageCache<LockRef = TempTableLockRef>,
-{
+) -> Result<(), SbroadError> {
     let (local, dml_type) = match msg.msg_type {
         ProtocolMessageType::Dml(dml_type) => (false, dml_type),
         ProtocolMessageType::LocalDml(dml_type) => (true, dml_type),
@@ -175,7 +173,7 @@ where
         }
     };
     let raw = RawDmlPacket::decode(msg.payload)?;
-    let space = ensure_target_space(runtime, raw.table_id, raw.table_version)?;
+    let space = ensure_target_space(raw.table_id, raw.table_version)?;
     match (local, dml_type) {
         (false, DMLType::Insert) => tuple_insert_from_proto(&space, raw, port)?,
         (false, DMLType::Update) => shared_update_from_proto(&space, raw, port)?,
@@ -324,7 +322,7 @@ impl PlanGuard {
 
     /// Keep the guard only for a plan with temporary tables: other executions
     /// of a plan without them must not queue behind this one.
-    fn for_temp_tables<L>(self, cached: &CachedStmtRef<L>) -> Option<Self> {
+    fn for_temp_tables(self, cached: &CachedStmtRef) -> Option<Self> {
         cached.table_lock.is_some().then_some(self)
     }
 }
@@ -336,25 +334,19 @@ impl Drop for PlanGuard {
     }
 }
 
-fn acquire_plan_guard<R: QueryCache>(runtime: &R, plan_id: u64) -> Result<PlanGuard, SbroadError>
-where
-    R::Cache: StorageCache<LockRef = TempTableLockRef>,
-{
+fn acquire_plan_guard(runtime: &StorageRuntime, plan_id: u64) -> Result<PlanGuard, SbroadError> {
     let plan_lock = {
         let mut cache_guarded = runtime.cache().lock();
-        cache_guarded.get_or_create_lock(plan_id)
+        cache_guarded.get_or_create_table_lock(plan_id)
     };
     let table_lease = lock_temp_table(&plan_lock)?;
     Ok(PlanGuard::new(plan_id, table_lease))
 }
 
-pub(crate) fn acquire_cached_stmt_or_retry<R: QueryCache>(
-    runtime: &R,
+pub(crate) fn acquire_cached_stmt_or_retry(
+    runtime: &StorageRuntime,
     plan_id: u64,
-) -> Result<Option<(CachedStmt, Option<PlanGuard>)>, SbroadError>
-where
-    R::Cache: StorageCache<LockRef = TempTableLockRef>,
-{
+) -> Result<Option<(CachedStmt, Option<PlanGuard>)>, SbroadError> {
     let cached = {
         let mut cache_guarded = runtime.cache().lock();
         cache_guarded.get(&plan_id)?
@@ -385,18 +377,15 @@ where
 /// Requests additional data from the router to prepare the query execution plan.
 /// After successful preparation, the plan is added to cache and execution resumes
 /// with cache hit processing.
-fn dql_cache_miss_execute<'p, 'b, R: Vshard + QueryCache>(
-    runtime: &R,
+fn dql_cache_miss_execute<'p, 'b>(
+    runtime: &StorageRuntime,
     request_id: &str,
     plan_id: u64,
     raft_id: u64,
     info: &impl PlanInfo,
     port: &mut impl Port<'p>,
     timeout: Duration,
-) -> Result<(), SbroadError>
-where
-    R::Cache: StorageCache<LockRef = TempTableLockRef>,
-{
+) -> Result<(), SbroadError> {
     let node = node::global().expect("should be init");
 
     let args = (timeout.as_secs_f64(), request_id, plan_id);
@@ -452,7 +441,7 @@ where
             sql: cache_miss_info.sql,
         };
 
-        match sql_execute::<R>(runtime, info, &miss_info, port)? {
+        match sql_execute(runtime, info, &miss_info, port)? {
             Nothing => report_storage_cache_miss("dql", "2nd", "true"),
             BusyStmt => report_storage_cache_miss("dql", "2nd", "busy"),
             StaleStmt => report_storage_cache_miss("dql", "2nd", "stale"),
@@ -462,15 +451,12 @@ where
     }
 }
 
-pub fn sql_execute<'a, 'p, R: QueryCache>(
-    runtime: &R,
+pub fn sql_execute<'a, 'p>(
+    runtime: &StorageRuntime,
     info: &impl PlanInfo,
     miss_info: &impl ExpandedPlanInfo,
     port: &mut impl Port<'p>,
-) -> Result<ExecutionInsight, SbroadError>
-where
-    R::Cache: StorageCache<LockRef = TempTableLockRef>,
-{
+) -> Result<ExecutionInsight, SbroadError> {
     let plan_guard = acquire_plan_guard(runtime, miss_info.plan_id())?;
 
     // Re-check cache after acquiring the plan lock to avoid duplicate
@@ -524,8 +510,8 @@ where
 ///
 /// The query is checked for presence in the cache. If not found, a cache miss
 /// request is performed and the query is added to the cache for future use.
-fn execute_dql_with_cache<'p, R, I, P, FMiss>(
-    runtime: &R,
+fn execute_dql_with_cache<'p, I, P, FMiss>(
+    runtime: &StorageRuntime,
     plan_id: u64,
     info: &I,
     port: &mut P,
@@ -533,11 +519,9 @@ fn execute_dql_with_cache<'p, R, I, P, FMiss>(
     on_miss: FMiss,
 ) -> Result<(), SbroadError>
 where
-    R: QueryCache,
-    R::Cache: StorageCache<LockRef = TempTableLockRef>,
     I: PlanInfo,
     P: Port<'p>,
-    FMiss: FnOnce(&R, &I, &mut P) -> Result<(), SbroadError>,
+    FMiss: FnOnce(&StorageRuntime, &I, &mut P) -> Result<(), SbroadError>,
 {
     if let Some((stmt, _table_lease)) = acquire_cached_stmt_or_retry(runtime, plan_id)? {
         match stmt_execute(&stmt, info, port)? {
@@ -551,16 +535,13 @@ where
     }
 }
 
-pub(crate) fn dql_execute<'p, 'b, R: Vshard + QueryCache>(
-    runtime: &R,
+pub(crate) fn dql_execute<'p, 'b>(
+    runtime: &StorageRuntime,
     request_id: &str,
     packet: DecodedDqlPacket<'b>,
     port: &mut impl Port<'p>,
     timeout: Duration,
-) -> Result<(), SbroadError>
-where
-    R::Cache: StorageCache<LockRef = TempTableLockRef>,
-{
+) -> Result<(), SbroadError> {
     for schema in packet.table_schema_info {
         let (table, version) = schema?;
         if version != get_table_version_by_id(table)? {
@@ -604,14 +585,11 @@ where
     res
 }
 
-pub(crate) fn dql_execute_locally_from_plan<'p, R: QueryCache>(
-    runtime: &R,
+pub(crate) fn dql_execute_locally_from_plan<'p>(
+    runtime: &StorageRuntime,
     dql: &DqlProtocol,
     port: &mut impl Port<'p>,
-) -> Result<(), SbroadError>
-where
-    R::Cache: StorageCache<LockRef = TempTableLockRef>,
-{
+) -> Result<(), SbroadError> {
     validate_dql_source_schema(dql)?;
 
     let options = dql.options();
@@ -641,7 +619,7 @@ where
                 miss.sql,
             );
 
-            match sql_execute::<R>(runtime, info, &miss_info, port)? {
+            match sql_execute(runtime, info, &miss_info, port)? {
                 Nothing => report_storage_cache_miss("dql", "local", "true"),
                 BusyStmt => report_storage_cache_miss("dql", "local", "busy"),
                 StaleStmt => report_storage_cache_miss("dql", "local", "stale"),
@@ -843,8 +821,8 @@ fn table_create(
 }
 
 /// Helper function to materialize a virtual table on storage.
-fn build_virtual_table_from_port<'a, R: Vshard>(
-    runtime: &R,
+fn build_virtual_table_from_port<'a>(
+    runtime: &StorageRuntime,
     column_types: &[ColumnType],
     builder: &TupleBuilderPattern,
     tuples: impl Iterator<Item = &'a [u8]>,
@@ -890,14 +868,13 @@ fn build_virtual_table_from_port<'a, R: Vshard>(
     Ok(vtable)
 }
 
-pub(crate) fn materialize_with_dql<R, F>(
-    runtime: &R,
+pub(crate) fn materialize_with_dql<F>(
+    runtime: &StorageRuntime,
     column_types: &[ColumnType],
     builder: &TupleBuilderPattern,
     fill: F,
 ) -> Result<VirtualTable, SbroadError>
 where
-    R: Vshard,
     F: for<'p> FnOnce(&mut PicoPortC<'p>) -> Result<(), SbroadError>,
 {
     let mut port = TarantoolPort::new_port_c();
@@ -906,12 +883,8 @@ where
     build_virtual_table_from_port(runtime, column_types, builder, pico_port.iter())
 }
 
-fn ensure_target_space<R: QueryCache>(
-    runtime: &R,
-    table_id: u32,
-    version: u64,
-) -> Result<Space, SbroadError> {
-    if runtime.get_table_version_by_id(table_id)? != version {
+fn ensure_target_space(table_id: u32, version: u64) -> Result<Space, SbroadError> {
+    if get_table_version_by_id(table_id)? != version {
         return Err(SbroadError::OutdatedStorageSchema());
     }
 
@@ -919,8 +892,8 @@ fn ensure_target_space<R: QueryCache>(
     Ok(unsafe { Space::from_id_unchecked(table_id) })
 }
 
-fn maybe_reshard_vtable<R: Vshard>(
-    runtime: &R,
+fn maybe_reshard_vtable(
+    runtime: &StorageRuntime,
     vtable: &mut VirtualTable,
     builder: &TupleBuilderPattern,
 ) -> Result<(), SbroadError> {
@@ -995,8 +968,8 @@ fn find_insert_motion_key(builder: &TupleBuilderPattern) -> Option<&MotionKey> {
     })
 }
 
-fn determine_insert_bucket_id<R: Vshard>(
-    runtime: &R,
+fn determine_insert_bucket_id(
+    runtime: &StorageRuntime,
     vt_tuple: &VTableTuple,
     motion_key: &MotionKey,
     buf: &mut KeyBuf,
@@ -1022,8 +995,8 @@ fn determine_insert_bucket_id<R: Vshard>(
     runtime.determine_bucket_id_with_buf(&shard_key_tuple, buf)
 }
 
-fn build_insert_bucket_index<R: Vshard>(
-    runtime: &R,
+fn build_insert_bucket_index(
+    runtime: &StorageRuntime,
     builder: &TupleBuilderPattern,
     vtable: &VirtualTable,
 ) -> Result<Option<HashMap<u64, Vec<usize>, RepeatableState>>, SbroadError> {
@@ -1045,8 +1018,8 @@ fn build_insert_bucket_index<R: Vshard>(
     Ok(Some(bucket_index))
 }
 
-fn tuple_insert_impl<R: Vshard>(
-    runtime: &R,
+fn tuple_insert_impl(
+    runtime: &StorageRuntime,
     space: &Space,
     conflict_strategy: ConflictPolicy,
     builder: &TupleBuilderPattern,
@@ -1120,18 +1093,15 @@ fn tuple_insert_impl<R: Vshard>(
     Ok(result.row_count)
 }
 
-pub(crate) fn tuple_insert_from_plan<R: Vshard + QueryCache>(
-    runtime: &R,
+pub(crate) fn tuple_insert_from_plan(
+    runtime: &StorageRuntime,
     table_id: u32,
     version: u64,
     conflict_strategy: ConflictPolicy,
     builder: &TupleBuilderPattern,
     vtable: &VirtualTable,
-) -> Result<u64, SbroadError>
-where
-    R::Cache: StorageCache<LockRef = TempTableLockRef>,
-{
-    let space = ensure_target_space(runtime, table_id, version)?;
+) -> Result<u64, SbroadError> {
+    let space = ensure_target_space(table_id, version)?;
     tuple_insert_impl(runtime, &space, conflict_strategy, builder, vtable)
 }
 
@@ -1158,18 +1128,15 @@ fn local_update_impl(
     Ok(result.row_count)
 }
 
-pub(crate) fn materialized_update_from_plan<R: Vshard + QueryCache>(
-    runtime: &R,
+pub(crate) fn materialized_update_from_plan(
+    runtime: &StorageRuntime,
     table_id: u32,
     version: u64,
     columns: &[Column],
     builder: &TupleBuilderPattern,
     dql: &DqlProtocol,
-) -> Result<u64, SbroadError>
-where
-    R::Cache: StorageCache<LockRef = TempTableLockRef>,
-{
-    let space = ensure_target_space(runtime, table_id, version)?;
+) -> Result<u64, SbroadError> {
+    let space = ensure_target_space(table_id, version)?;
     let column_types = columns
         .iter()
         .map(|column| column.r#type.into())
@@ -1180,18 +1147,15 @@ where
     local_update_impl(&space, builder, &vtable)
 }
 
-pub(crate) fn shared_update_from_plan<R: Vshard + QueryCache>(
-    runtime: &R,
+pub(crate) fn shared_update_from_plan(
+    runtime: &StorageRuntime,
     table_id: u32,
     version: u64,
     delete_tuple_len: usize,
     builder: &TupleBuilderPattern,
     vtable: &VirtualTable,
-) -> Result<u64, SbroadError>
-where
-    R::Cache: StorageCache<LockRef = TempTableLockRef>,
-{
-    let space = ensure_target_space(runtime, table_id, version)?;
+) -> Result<u64, SbroadError> {
+    let space = ensure_target_space(table_id, version)?;
     let mut vtable = vtable.clone();
     maybe_reshard_vtable(runtime, &mut vtable, builder)?;
     let mut result = ConsumerResult::default();
@@ -1333,18 +1297,15 @@ fn filtered_delete_impl(
     Ok(result.row_count)
 }
 
-pub(crate) fn filtered_delete_from_plan<R: Vshard + QueryCache>(
-    runtime: &R,
+pub(crate) fn filtered_delete_from_plan(
+    runtime: &StorageRuntime,
     table_id: u32,
     version: u64,
     columns: &[Column],
     builder: &TupleBuilderPattern,
     dql: &DqlProtocol,
-) -> Result<u64, SbroadError>
-where
-    R::Cache: StorageCache<LockRef = TempTableLockRef>,
-{
-    let space = ensure_target_space(runtime, table_id, version)?;
+) -> Result<u64, SbroadError> {
+    let space = ensure_target_space(table_id, version)?;
     let column_types = columns
         .iter()
         .map(|column| column.r#type.into())
@@ -1438,17 +1399,14 @@ fn shared_update_from_proto<'p>(
     Ok(())
 }
 
-fn materialize_local_dml<R: Vshard + QueryCache>(
-    runtime: &R,
+fn materialize_local_dml(
+    runtime: &StorageRuntime,
     request_id: &str,
     column_types: MsgpackArrayIterator<'_, ColumnType>,
     builder: &[u8],
     dql: DecodedDqlPacket<'_>,
     timeout: Duration,
-) -> Result<(TupleBuilderPattern, VirtualTable), SbroadError>
-where
-    R::Cache: StorageCache<LockRef = TempTableLockRef>,
-{
+) -> Result<(TupleBuilderPattern, VirtualTable), SbroadError> {
     let builder: TupleBuilderPattern = msgpack::decode(builder).map_err(|e| {
         SbroadError::DispatchError(format_smolstr!("failed to decode tuple builder: {e}"))
     })?;
@@ -1459,17 +1417,14 @@ where
     Ok((builder, vtable))
 }
 
-fn materialized_insert_from_proto<'p, R: Vshard + QueryCache>(
-    runtime: &R,
+fn materialized_insert_from_proto<'p>(
+    runtime: &StorageRuntime,
     request_id: &str,
     space: &Space,
     raw: RawDmlPacket<'_>,
     port: &mut impl Port<'p>,
     timeout: Duration,
-) -> Result<(), SbroadError>
-where
-    R::Cache: StorageCache<LockRef = TempTableLockRef>,
-{
+) -> Result<(), SbroadError> {
     let packet = DecodedInsertMaterializedPacket::decode(raw)?;
     let (builder, vtable) = materialize_local_dml(
         runtime,
@@ -1485,17 +1440,14 @@ where
     Ok(())
 }
 
-fn materialized_update_from_proto<'p, R: Vshard + QueryCache>(
-    runtime: &R,
+fn materialized_update_from_proto<'p>(
+    runtime: &StorageRuntime,
     request_id: &str,
     space: &Space,
     raw: RawDmlPacket<'_>,
     port: &mut impl Port<'p>,
     timeout: Duration,
-) -> Result<(), SbroadError>
-where
-    R::Cache: StorageCache<LockRef = TempTableLockRef>,
-{
+) -> Result<(), SbroadError> {
     let packet = DecodedUpdateLocalPacket::decode(raw)?;
     let (builder, vtable) = materialize_local_dml(
         runtime,
@@ -1511,17 +1463,14 @@ where
     Ok(())
 }
 
-fn filtered_delete_from_proto<'p, R: Vshard + QueryCache>(
-    runtime: &R,
+fn filtered_delete_from_proto<'p>(
+    runtime: &StorageRuntime,
     request_id: &str,
     space: &Space,
     raw: RawDmlPacket<'_>,
     port: &mut impl Port<'p>,
     timeout: Duration,
-) -> Result<(), SbroadError>
-where
-    R::Cache: StorageCache<LockRef = TempTableLockRef>,
-{
+) -> Result<(), SbroadError> {
     let packet = DecodedDeleteFilteredPacket::decode(raw)?;
     let (builder, vtable) = materialize_local_dml(
         runtime,
@@ -1537,14 +1486,11 @@ where
     Ok(())
 }
 
-fn full_delete_from_proto<'p, R: Vshard + QueryCache>(
-    runtime: &R,
+fn full_delete_from_proto<'p>(
+    runtime: &StorageRuntime,
     raw: RawDmlPacket<'_>,
     port: &mut impl Port<'p>,
-) -> Result<(), SbroadError>
-where
-    R::Cache: StorageCache<LockRef = TempTableLockRef>,
-{
+) -> Result<(), SbroadError> {
     let (table_id, version) = (raw.table_id, raw.table_version);
     let DeleteFullPacket {
         plan_id, options, ..
@@ -1553,18 +1499,15 @@ where
 }
 
 /// Deletes all the rows of a table with local SQL, not with the space API.
-pub(crate) fn full_delete<'p, R: Vshard + QueryCache>(
-    runtime: &R,
+pub(crate) fn full_delete<'p>(
+    runtime: &StorageRuntime,
     table_id: u32,
     version: u64,
     plan_id: u64,
     options: &DQLOptions,
     port: &mut impl Port<'p>,
-) -> Result<(), SbroadError>
-where
-    R::Cache: StorageCache<LockRef = TempTableLockRef>,
-{
-    let (table_name, current_version) = runtime.get_table_name_and_version(table_id)?;
+) -> Result<(), SbroadError> {
+    let (table_name, current_version) = get_table_name_and_version(table_id)?;
     if current_version != version {
         return Err(SbroadError::OutdatedStorageSchema());
     }
@@ -1584,18 +1527,15 @@ where
     full_delete_execute(runtime, &info, port)
 }
 
-pub fn full_delete_execute<'p, 'ip, R: Vshard + QueryCache>(
-    runtime: &R,
+pub fn full_delete_execute<'p, 'ip>(
+    runtime: &StorageRuntime,
     info: &FullDeleteInfo,
     port: &mut impl Port<'p>,
-) -> Result<(), SbroadError>
-where
-    R::Cache: StorageCache<LockRef = TempTableLockRef>,
-{
+) -> Result<(), SbroadError> {
     if let Some((stmt, _table_lease)) = acquire_cached_stmt_or_retry(runtime, info.plan_id())? {
         stmt_execute(&stmt, info, port)?;
     } else {
-        sql_execute::<R>(runtime, info, info, port)?;
+        sql_execute(runtime, info, info, port)?;
     }
 
     Ok(())

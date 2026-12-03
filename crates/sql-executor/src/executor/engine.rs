@@ -18,7 +18,6 @@ use std::sync::OnceLock;
 
 use crate::errors::SbroadError;
 use crate::executor::ir::ExecutionPlan;
-use crate::executor::protocol::SchemaInfo;
 use crate::executor::vtable::VirtualTable;
 use crate::ir::bucket::Buckets;
 use crate::ir::function::Function;
@@ -31,7 +30,7 @@ use super::preemption::SchedulerOptions;
 use super::Port;
 
 use super::result::MetadataColumn;
-use crate::executor::vdbe::{SharedStmt, SqlStmt};
+use crate::executor::vdbe::SharedStmt;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use tarantool::space::SpaceId;
 
@@ -215,44 +214,7 @@ pub fn get_builtin_functions() -> &'static [Function] {
     })
 }
 
-pub trait StorageCache {
-    type LockRef: Clone;
-
-    /// Put the prepared statement with given key in cache,
-    /// remembering its version.
-    fn put(
-        &mut self,
-        plan_id: u64,
-        stmt: SqlStmt,
-        schema_info: &SchemaInfo,
-        motion_ids: Vec<SmolStr>,
-    ) -> Result<(), SbroadError>;
-
-    /// Get the prepared statement from cache, with its temporary-table lock when
-    /// the plan has temporary tables.
-    /// If the schema version for some virtual table (corresponding to some Motion)
-    /// has been changed, `None` is returned.
-    #[allow(clippy::ptr_arg)]
-    fn get(&mut self, plan_id: &u64) -> Result<Option<CachedStmtRef<Self::LockRef>>, SbroadError>;
-
-    /// Get or create lock for a plan. Used to serialize temporary table
-    /// lifecycle across concurrent cache misses.
-    fn get_or_create_lock(&mut self, plan_id: u64) -> Self::LockRef;
-}
-
 pub type CachedStmt = Rc<SharedStmt>;
-pub struct CachedStmtRef<L> {
-    pub stmt: CachedStmt,
-    /// `None` when the plan has no temporary tables: executions take no lock.
-    pub table_lock: Option<L>,
-}
-
-impl<L> CachedStmtRef<L> {
-    pub fn new(stmt: CachedStmt, table_lock: Option<L>) -> Self {
-        Self { stmt, table_lock }
-    }
-}
-
 pub use crate::ir::VersionMap;
 
 pub trait QueryCache {
