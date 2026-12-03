@@ -13,9 +13,9 @@ use sql::errors::{Entity, SbroadError};
 use sql::executor::engine::helpers::port_write_metadata_for_top;
 use sql::executor::engine::helpers::vshard::disable_serialize_as_empty_for_subtree;
 use sql::executor::engine::helpers::{
-    set_block_pattern_cache_hooks, table_name, vshard::get_random_bucket, BlockPatternCacheHooks,
+    set_block_pattern_cache_hooks, table_name, BlockPatternCacheHooks,
 };
-use sql::executor::engine::{CachedStmt, KeyBuf, Vshard};
+use sql::executor::engine::{CachedStmt, KeyBuf, Sharding};
 use sql::executor::ir::ExecutionPlan;
 use sql::executor::lru::{Cache, EvictFn, LRUCache};
 use sql::executor::protocol::SchemaInfo;
@@ -60,7 +60,6 @@ use crate::sql::lock::{
 use crate::tlog;
 use crate::vdbe::txn::compile_transactional_block;
 use sql::executor::engine::{block_vdbe_key, BlockExecData};
-use sql::executor::result::MetadataColumn;
 use tarantool::fiber::Mutex;
 use tarantool::msgpack;
 
@@ -609,13 +608,9 @@ impl ExpandedPlanInfo for ExpandedLocalExecutionInfo<'_> {
     }
 }
 
-impl Vshard for StorageRuntime {
+impl Sharding for StorageRuntime {
     fn bucket_count(&self) -> u64 {
         self.bucket_count
-    }
-
-    fn get_random_bucket(&self) -> Buckets {
-        get_random_bucket(self)
     }
 
     fn determine_bucket_id_with_buf(
@@ -623,10 +618,18 @@ impl Vshard for StorageRuntime {
         s: &[&Value],
         buf: &mut KeyBuf,
     ) -> Result<u64, SbroadError> {
-        calculate_bucket_id(s, self.bucket_count(), buf)
+        calculate_bucket_id(s, self.bucket_count, buf)
+    }
+}
+
+impl StorageRuntime {
+    pub(crate) fn cache(&self) -> &Mutex<PicoStorageCache> {
+        &self.cache
     }
 
-    fn exec_ir_on_any_node<'p>(
+    /// Execute a subtree on this node. All the data that the subtree needs
+    /// is already in the plan.
+    pub(crate) fn exec_ir_on_any_node<'p>(
         &self,
         ex_plan: &ExecutionPlan,
         top_id: NodeId,
@@ -693,39 +696,6 @@ impl Vshard for StorageRuntime {
         }
 
         Ok(())
-    }
-
-    fn exec_ir_on_buckets<'p>(
-        &self,
-        _sub_plan: &ExecutionPlan,
-        _top_id: NodeId,
-        _buckets: &Buckets,
-        _custom: bool,
-        _port: &mut impl Port<'p>,
-    ) -> Result<(), SbroadError> {
-        return Err(SbroadError::Other(
-            "storage runtime can't execute vshard queries".into(),
-        ));
-    }
-
-    fn exec_block_on_buckets<'p>(
-        &self,
-        _metadata: Vec<MetadataColumn>,
-        _write_metadata: bool,
-        _block: BlockExecData,
-        _buckets: &Buckets,
-        _request_id: &str,
-        _port: &mut impl Port<'p>,
-    ) -> Result<(), SbroadError> {
-        return Err(SbroadError::Other(
-            "storage runtime can't execute vshard queries".into(),
-        ));
-    }
-}
-
-impl StorageRuntime {
-    pub(crate) fn cache(&self) -> &Mutex<PicoStorageCache> {
-        &self.cache
     }
 
     /// Writes the local SQL of a subtree for `EXPLAIN (RAW)` to `port`.

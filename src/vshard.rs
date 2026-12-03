@@ -21,7 +21,7 @@ use ::tarantool::msgpack::ViaMsgpack;
 use picodata_plugin::util::DisplayAsHexBytesLimitted;
 use serde::{Deserialize, Serialize};
 use smol_str::SmolStr;
-use sql::executor::engine::Vshard;
+use sql::executor::engine::Sharding;
 use std::cell::UnsafeCell;
 use std::collections::HashMap;
 use std::time::Duration;

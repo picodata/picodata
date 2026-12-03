@@ -13,7 +13,7 @@ use crate::executor::engine::helpers::table_name;
 use crate::executor::engine::helpers::vshard::{
     disable_serialize_as_empty_for_subtree, PlanSerializeAsEmptyExt,
 };
-use crate::executor::engine::Vshard;
+use crate::executor::engine::Sharding;
 use crate::executor::vtable::{VirtualTable, VirtualTableMap};
 use crate::executor::Buckets;
 use crate::ir::bucket::BucketSet;
@@ -1127,7 +1127,7 @@ impl ExecutionPlan {
         &mut self,
         motion_id: &NodeId,
         vtable: VirtualTable,
-        runtime: &impl Vshard,
+        runtime: &impl Sharding,
     ) -> Result<(), SbroadError> {
         let mut vtable = vtable;
         let program_len = if let Relational::Motion(Motion { program, .. }) =

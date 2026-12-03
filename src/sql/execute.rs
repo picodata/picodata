@@ -24,7 +24,7 @@ use sql::executor::engine::helpers::{
     TupleBuilderCommand, TupleBuilderPattern,
 };
 use sql::executor::engine::protocol::{DqlProtocol, ExecutionCacheMissData};
-use sql::executor::engine::{CachedStmt, KeyBuf, Vshard};
+use sql::executor::engine::{CachedStmt, KeyBuf, Sharding};
 use sql::executor::preemption::Scheduler;
 use sql::executor::protocol::SchemaInfo;
 use sql::executor::result::ConsumerResult;

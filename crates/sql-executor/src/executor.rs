@@ -24,7 +24,7 @@
 //! 6. Executes the final IR top subtree and returns the final result to the user.
 use crate::errors::{Entity, SbroadError, SbroadErrorInner};
 use crate::executor::engine::helpers::{dispatch_block, dispatch_impl};
-use crate::executor::engine::{Router, Vshard};
+use crate::executor::engine::Router;
 use crate::executor::ir::ExecutionPlan;
 use crate::executor::vdbe::ExecutionInsight;
 use crate::ir::bucket::Buckets;

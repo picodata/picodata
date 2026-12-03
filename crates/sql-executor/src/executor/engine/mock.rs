@@ -10,8 +10,8 @@ use std::time::Duration;
 use crate::backend::sql::tree::{OrderedSyntaxNodes, SyntaxPlan};
 use crate::errors::{Entity, SbroadError};
 use crate::executor::engine::{
-    helpers::{sharding_key_from_map, sharding_key_from_tuple, vshard::get_random_bucket},
-    KeyBuf, Router, Vshard,
+    helpers::{sharding_key_from_map, sharding_key_from_tuple},
+    KeyBuf, Router, Sharding, Vshard,
 };
 use crate::executor::hash::bucket_id_by_tuple;
 use crate::executor::ir::ExecutionPlan;
@@ -1369,24 +1369,9 @@ impl QueryCache for RouterRuntimeMock {
     }
 }
 
-impl Vshard for RouterRuntimeMock {
-    fn exec_ir_on_any_node<'p>(
-        &self,
-        sub_plan: &ExecutionPlan,
-        top_id: NodeId,
-        buckets: &Buckets,
-        port: &mut impl Port<'p>,
-    ) -> Result<(), SbroadError> {
-        mock_dispatch(self, sub_plan, top_id, buckets, port)?;
-        Ok(())
-    }
-
+impl Sharding for RouterRuntimeMock {
     fn bucket_count(&self) -> u64 {
         self.metadata().lock().bucket_count
-    }
-
-    fn get_random_bucket(&self) -> Buckets {
-        get_random_bucket(self)
     }
 
     fn determine_bucket_id_with_buf(
@@ -1395,50 +1380,10 @@ impl Vshard for RouterRuntimeMock {
         _buf: &mut KeyBuf,
     ) -> Result<u64, SbroadError> {
         Ok(bucket_id_by_tuple(s, self.bucket_count()))
-    }
-
-    fn exec_ir_on_buckets<'p>(
-        &self,
-        sub_plan: &ExecutionPlan,
-        top_id: NodeId,
-        buckets: &Buckets,
-        _custom: bool,
-        port: &mut impl Port<'p>,
-    ) -> Result<(), SbroadError> {
-        mock_dispatch(self, sub_plan, top_id, buckets, port)?;
-        Ok(())
-    }
-
-    fn exec_block_on_buckets<'p>(
-        &self,
-        _metadata: Vec<MetadataColumn>,
-        _write_metadata: bool,
-        _block: BlockExecData,
-        _buckets: &Buckets,
-        _request_id: &str,
-        _port: &mut impl Port<'p>,
-    ) -> Result<(), SbroadError> {
-        todo!()
     }
 }
 
-impl Vshard for &RouterRuntimeMock {
-    fn bucket_count(&self) -> u64 {
-        self.metadata().lock().bucket_count
-    }
-
-    fn get_random_bucket(&self) -> Buckets {
-        get_random_bucket(self)
-    }
-
-    fn determine_bucket_id_with_buf(
-        &self,
-        s: &[&Value],
-        _buf: &mut KeyBuf,
-    ) -> Result<u64, SbroadError> {
-        Ok(bucket_id_by_tuple(s, self.bucket_count()))
-    }
-
+impl Vshard for RouterRuntimeMock {
     fn exec_ir_on_any_node<'p>(
         &self,
         sub_plan: &ExecutionPlan,

@@ -3,7 +3,7 @@ use ahash::{AHashMap, AHashSet};
 use itertools::{process_results, Itertools};
 use serde::{Deserialize, Serialize};
 use sql_executor::executor::{
-    engine::{Router, Vshard},
+    engine::{Router, Sharding},
     ExecutingQuery,
 };
 use sql_ir::errors::SbroadError;

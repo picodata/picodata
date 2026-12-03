@@ -33,7 +33,7 @@ use sql::executor::engine::protocol::{
     FilteredDeleteData, InsertCoreData, LocalInsertData, LocalUpdateData, SharedUpdateData,
     TupleInsertData, UpdateCoreData,
 };
-use sql::executor::engine::{BlockExecData, Vshard};
+use sql::executor::engine::BlockExecData;
 use sql::executor::ir::{ExecutionPlan, QueryType};
 use sql::executor::result::MetadataColumn;
 use sql::executor::vtable::VirtualTable;

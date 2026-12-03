@@ -155,7 +155,7 @@ fn special_values() {
     let plan = optimized("SELECT count(*) FROM t5 WHERE a = b AND b = $1", &[int]);
     assert!(plan.slices().slices().is_empty());
     let bucket = {
-        use sql_executor::executor::engine::Vshard;
+        use sql_executor::executor::engine::Sharding;
         RouterRuntimeMock::new()
             .determine_bucket_id(&[&Value::from(1)])
             .unwrap()

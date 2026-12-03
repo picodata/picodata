@@ -1,8 +1,8 @@
 use crate::errors::{Entity, SbroadError};
 use crate::executor::engine::helpers::{TupleBuilderCommand, TupleBuilderPattern};
 use crate::executor::engine::KeyBuf;
+use crate::executor::engine::Sharding;
 use crate::executor::result::metadata_type_name;
-use crate::executor::Vshard;
 use crate::ir::helpers::RepeatableState;
 use crate::ir::node::NodeId;
 use crate::ir::relation::{Column, ColumnRole};
@@ -342,7 +342,7 @@ impl VirtualTable {
     pub fn reshard(
         &mut self,
         motion_key: &MotionKey,
-        runtime: &impl Vshard,
+        runtime: &impl Sharding,
     ) -> Result<(), SbroadError> {
         let mut index = HashMap::with_hasher(RepeatableState);
         let mut buf = KeyBuf::new();
@@ -419,7 +419,7 @@ impl VirtualTable {
     /// For more details see `rearrange_for_update`.
     fn create_delete_tuples(
         &mut self,
-        runtime: &(impl Vshard + Sized),
+        runtime: &(impl Sharding + Sized),
         old_shard_columns_len: usize,
     ) -> Result<(Vec<VTableTuple>, VTableIndex), SbroadError> {
         let mut index = VTableIndex::new();
@@ -512,7 +512,7 @@ impl VirtualTable {
     /// - invalid new shard key positions
     pub fn rearrange_for_update(
         &mut self,
-        runtime: &(impl Vshard + Sized),
+        runtime: &(impl Sharding + Sized),
         old_shard_columns_len: usize,
         new_shard_columns_positions: &Vec<ColumnPosition>,
     ) -> Result<Option<usize>, SbroadError> {

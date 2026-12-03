@@ -1,8 +1,6 @@
 use super::filter_vtable;
 use crate::errors::{Entity, SbroadError};
-use crate::executor::engine::Vshard;
 use crate::executor::ir::ExecutionPlan;
-use crate::ir::bucket::Buckets;
 use crate::ir::node::relational::Relational;
 use crate::ir::node::{Motion, Node, NodeId};
 use crate::ir::transformation::redistribution::{MotionOpcode, MotionPolicy};
@@ -277,11 +275,6 @@ pub fn disable_serialize_as_empty_for_subtree(
         return Ok(());
     };
     disable_serialize_as_empty_with_info(sub_plan, &info)
-}
-
-pub fn get_random_bucket(runtime: &impl Vshard) -> Buckets {
-    let bucket_id: u64 = rand::random_range(1..=runtime.bucket_count());
-    Buckets::new_single(bucket_id)
 }
 
 #[cfg(test)]

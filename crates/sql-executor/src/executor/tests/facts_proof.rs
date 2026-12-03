@@ -629,7 +629,7 @@ fn lost_witness_of_a_sharded_update_fails_before_the_write() {
 /// facts, or `a` would be pinned to the user name.
 #[test]
 fn the_last_parameter_is_not_current_user() {
-    use crate::executor::engine::Vshard;
+    use crate::executor::engine::Sharding;
     let sql = "SELECT a FROM t1 WHERE current_user = 'admin' AND a = $65535 AND b = 1";
     let n = 65535;
     let coordinator = RouterRuntimeMock::new();

@@ -6,11 +6,10 @@ use arrayvec::ArrayVec;
 use smol_str::{format_smolstr, SmolStr, ToSmolStr};
 use sql::errors::SbroadErrorInner;
 use sql::errors::{Action, Entity, SbroadError};
-use sql::executor::engine::helpers::vshard::get_random_bucket;
 use sql::executor::engine::helpers::{materialize_motion, materialize_values};
 use sql::executor::engine::helpers::{sharding_key_from_map, sharding_key_from_tuple};
 use sql::executor::engine::{
-    get_builtin_functions, BlockExecData, KeyBuf, QueryCache, Router, Vshard,
+    get_builtin_functions, BlockExecData, KeyBuf, QueryCache, Router, Sharding, Vshard,
 };
 use sql::executor::ir::ExecutionPlan;
 use sql::executor::lru::{Cache, EvictFn, LRUCache, DEFAULT_CAPACITY};
@@ -772,6 +771,20 @@ pub(crate) fn calculate_bucket_id(
     })
 }
 
+impl Sharding for Tier {
+    fn bucket_count(&self) -> u64 {
+        self.bucket_count
+    }
+
+    fn determine_bucket_id_with_buf(
+        &self,
+        s: &[&Value],
+        buf: &mut KeyBuf,
+    ) -> Result<u64, SbroadError> {
+        calculate_bucket_id(s, self.bucket_count, buf)
+    }
+}
+
 impl Vshard for Tier {
     fn exec_ir_on_buckets<'p>(
         &self,
@@ -790,22 +803,6 @@ impl Vshard for Tier {
             buckets,
             custom,
         )
-    }
-
-    fn bucket_count(&self) -> u64 {
-        self.bucket_count
-    }
-
-    fn get_random_bucket(&self) -> Buckets {
-        get_random_bucket(self)
-    }
-
-    fn determine_bucket_id_with_buf(
-        &self,
-        s: &[&Value],
-        buf: &mut KeyBuf,
-    ) -> Result<u64, SbroadError> {
-        calculate_bucket_id(s, self.bucket_count(), buf)
     }
 
     fn exec_ir_on_any_node<'p>(

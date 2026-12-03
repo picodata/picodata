@@ -450,7 +450,37 @@ pub fn block_vdbe_key(stmts: &[BlockStatement<BlockQuery>]) -> u64 {
 /// strings, UUIDs) fit in it on the stack.
 pub type KeyBuf = SmallVec<[u8; 32]>;
 
-pub trait Vshard {
+/// The bucket math of a tier: the bucket count and the bucket of a
+/// sharding key.
+pub trait Sharding {
+    /// Get the amount of buckets in the cluster.
+    fn bucket_count(&self) -> u64;
+
+    /// Determine shard for query execution by sharding key value
+    ///
+    /// # Errors
+    /// - Internal error. Under normal conditions we should always return
+    ///   bucket id successfully.
+    fn determine_bucket_id(&self, s: &[&Value]) -> Result<u64, SbroadError> {
+        self.determine_bucket_id_with_buf(s, &mut KeyBuf::new())
+    }
+
+    /// Same as [`Sharding::determine_bucket_id`], but encodes the sharding key
+    /// into the given buffer. Use it when bucket ids are calculated for many
+    /// tuples in a row, so that a key longer than the buffer allocates once.
+    ///
+    /// # Errors
+    /// - Internal error. Under normal conditions we should always return
+    ///   bucket id successfully.
+    fn determine_bucket_id_with_buf(
+        &self,
+        s: &[&Value],
+        buf: &mut KeyBuf,
+    ) -> Result<u64, SbroadError>;
+}
+
+/// Execution of a plan on the buckets of a tier.
+pub trait Vshard: Sharding {
     /// Execute a query on a given buckets. `custom` asks for a plan for
     /// each replicaset: the subtree has segmented virtual tables or
     /// customization opcodes. `buckets` is never an empty exact set:
@@ -494,32 +524,4 @@ pub trait Vshard {
         request_id: &str,
         port: &mut impl Port<'p>,
     ) -> Result<(), SbroadError>;
-
-    /// Get the amount of buckets in the cluster.
-    fn bucket_count(&self) -> u64;
-
-    /// Get a random bucket from the cluster.
-    fn get_random_bucket(&self) -> Buckets;
-
-    /// Determine shard for query execution by sharding key value
-    ///
-    /// # Errors
-    /// - Internal error. Under normal conditions we should always return
-    ///   bucket id successfully.
-    fn determine_bucket_id(&self, s: &[&Value]) -> Result<u64, SbroadError> {
-        self.determine_bucket_id_with_buf(s, &mut KeyBuf::new())
-    }
-
-    /// Same as [`Vshard::determine_bucket_id`], but encodes the sharding key
-    /// into the given buffer. Use it when bucket ids are calculated for many
-    /// tuples in a row, so that a key longer than the buffer allocates once.
-    ///
-    /// # Errors
-    /// - Internal error. Under normal conditions we should always return
-    ///   bucket id successfully.
-    fn determine_bucket_id_with_buf(
-        &self,
-        s: &[&Value],
-        buf: &mut KeyBuf,
-    ) -> Result<u64, SbroadError>;
 }

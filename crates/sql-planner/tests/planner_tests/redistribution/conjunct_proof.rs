@@ -262,7 +262,7 @@ fn routed_buckets(query: &str) -> sql::ir::bucket::Buckets {
 #[test]
 fn integer_literal_pins_an_integer_key_but_not_a_decimal_one() {
     use sql::ir::bucket::Buckets;
-    use sql_executor::executor::engine::Vshard;
+    use sql_executor::executor::engine::Sharding;
     let bucket = RouterRuntimeMock::new()
         .determine_bucket_id(&[&Value::from(1)])
         .unwrap();
@@ -289,7 +289,7 @@ fn integer_literal_pins_an_integer_key_but_not_a_decimal_one() {
 #[test]
 fn composite_key_is_pinned_by_literals_of_its_type() {
     use sql::ir::bucket::Buckets;
-    use sql_executor::executor::engine::Vshard;
+    use sql_executor::executor::engine::Sharding;
     let query = "SELECT count(*) FROM t WHERE b = 2::decimal AND a = 1::decimal";
     assert!(!single_node(query, &[]), "{query}");
     let query = "SELECT count(*) FROM t WHERE b = 2 AND a = 1";

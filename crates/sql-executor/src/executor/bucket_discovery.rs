@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::ops::Not;
 
 use crate::errors::{Action, Entity, SbroadError};
-use crate::executor::engine::{Router, Vshard};
+use crate::executor::engine::{Router, Sharding};
 use crate::executor::ir::ExecutionPlan;
 use crate::executor::ExecutingQuery;
 use crate::ir::bucket::facts_route::SameChecked;

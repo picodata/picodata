@@ -10,7 +10,7 @@ use smol_str::ToSmolStr as _;
 use sql_executor::executor::engine::helpers::{
     generate_pattern_with_params_for_block, BlockRenderOptions,
 };
-use sql_executor::executor::engine::{BlockQuery, Router, Vshard as _};
+use sql_executor::executor::engine::{BlockQuery, Router, Sharding as _};
 use sql_executor::executor::ExecutingQuery;
 use sql_executor::executor::Port;
 use sql_ir::errors::SbroadError;

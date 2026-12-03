@@ -1,7 +1,7 @@
 use crate::backend::sql::ir::PatternWithParams;
 use crate::errors::SbroadError;
 use crate::executor::engine::mock::{DispatchInfo, PortMocked, RouterRuntimeMock};
-use crate::executor::engine::{Router, Vshard};
+use crate::executor::engine::{Router, Sharding};
 use crate::executor::ir::ExecutionPlan;
 use crate::executor::vtable::VirtualTable;
 use crate::executor::ExecutingQuery;

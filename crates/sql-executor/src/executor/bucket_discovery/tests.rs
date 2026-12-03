@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use crate::collection;
 use crate::executor::engine::mock::RouterRuntimeMock;
-use crate::executor::engine::Vshard;
+use crate::executor::engine::Sharding;
 use crate::executor::ExecutingQuery;
 use crate::ir::bucket::{BucketSet, Buckets};
 use crate::ir::value::Value;
@@ -2143,7 +2143,7 @@ fn subquery_over_pinned_join_stays_in_place() {
 mod pinned_select_without_scan {
     use super::{discover, single_rel};
     use crate::executor::engine::mock::RouterRuntimeMock;
-    use crate::executor::engine::Vshard;
+    use crate::executor::engine::Sharding;
     use crate::executor::ExecutingQuery;
     use crate::ir::bucket::Buckets;
     use crate::ir::node::expression::{Expression, MutExpression};
@@ -2522,7 +2522,7 @@ mod shared_key_cache {
     use crate::collection;
     use crate::executor::bucket_discovery::walk_reads_no_bucket;
     use crate::executor::engine::mock::RouterRuntimeMock;
-    use crate::executor::engine::{Router, Vshard};
+    use crate::executor::engine::{Router, Sharding};
     use crate::executor::ExecutingQuery;
     use crate::ir::bucket::facts_route::SameChecked;
     use crate::ir::bucket::Buckets;
@@ -2917,7 +2917,7 @@ fn facts_witness_of_a_prepared_plan_routes_every_binding() {
 mod operand_filters_on_motion_inputs {
     use super::motion_input_buckets;
     use crate::executor::engine::mock::RouterRuntimeMock;
-    use crate::executor::engine::Vshard;
+    use crate::executor::engine::Sharding;
     use crate::ir::bucket::Buckets;
     use crate::ir::value::Value;
     use pretty_assertions::assert_eq;
