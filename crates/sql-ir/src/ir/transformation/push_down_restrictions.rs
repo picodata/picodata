@@ -1127,12 +1127,36 @@ fn split_between_conjuncts(
 }
 
 impl Plan {
-    /// See [`split_between_conjuncts`].
+    /// See [`split_between_conjuncts`]. `betweens` tells whether the arena
+    /// holds a `BETWEEN` to split, see [`Self::may_split_between`]: unknown,
+    /// the arena is scanned.
     pub(super) fn split_between_conjuncts_in_subtree(
         &mut self,
         top_id: NodeId,
+        betweens: Option<bool>,
     ) -> Result<(), SbroadError> {
+        if !betweens.unwrap_or_else(|| self.may_split_between()) {
+            return Ok(());
+        }
         self.transform_expr_trees(top_id, &split_between_conjuncts)
+    }
+
+    /// Whether the arena holds a `BETWEEN` whose bounds may read a column.
+    /// Most statements have none (`x BETWEEN 1 AND 10`), and only such a one
+    /// is split: no walk. Any other bound than a constant or a parameter may
+    /// read one. A scan, not a walk: the arena holds every statement of a
+    /// block and the bounds of nested ones, so a block scans it once.
+    pub(super) fn may_split_between(&self) -> bool {
+        let reads_nothing = |id| {
+            matches!(
+                self.get_expression_node(id),
+                Ok(Expression::Constant(_) | Expression::Parameter(_))
+            )
+        };
+        !self
+            .nodes
+            .between_bounds()
+            .all(|(low, high)| reads_nothing(low) && reads_nothing(high))
     }
 }
 
@@ -1232,6 +1256,69 @@ mod tests {
             let split = split_between_conjuncts(&mut plan, rel, between).unwrap();
             assert_eq!(split.new_id != between, splits, "{left:?} {low:?} {high:?}");
         }
+    }
+
+    /// The walk is skipped only when every bound is a constant or a parameter:
+    /// a bound reading a column, itself or through an expression, splits.
+    #[test]
+    fn split_between_skips_the_walk_only_for_bounds_that_read_nothing() {
+        use crate::ir::operator::Arithmetic;
+        use crate::ir::relation::{Column, ColumnRole, SpaceEngine, Table};
+
+        let integer = DerivedType::new(UnrestrictedType::Integer);
+        let split = |bounds: fn(&mut Plan, NodeId) -> (NodeId, NodeId)| {
+            let mut plan = Plan::default();
+            let columns = vec![
+                Column::new("a", integer, ColumnRole::User, false),
+                Column::new("b", integer, ColumnRole::User, false),
+            ];
+            let table = Table::new_sharded(0, "t", columns, &["a"], &["a"], SpaceEngine::Memtx);
+            plan.add_rel(table.unwrap());
+            let scan = plan.add_scan("t".into(), None, None).unwrap();
+            let a = plan
+                .nodes
+                .add_ref(ReferenceTarget::Single(scan), 0, integer, None, false);
+            let (low, high) = bounds(&mut plan, scan);
+            let between = plan.add_between(a, low, high);
+            let selection = plan.add_select(scan, between).unwrap();
+            let top = plan
+                .add_proj(selection, vec![], &["a"], false, false)
+                .unwrap();
+            plan.split_between_conjuncts_in_subtree(top, None).unwrap();
+            let Relational::Selection(Selection { filter, .. }) =
+                plan.get_relation_node(selection).unwrap()
+            else {
+                unreachable!("a selection");
+            };
+            *filter != between
+        };
+        fn b(plan: &mut Plan, scan: NodeId) -> NodeId {
+            let ty = DerivedType::new(UnrestrictedType::Integer);
+            plan.nodes
+                .add_ref(ReferenceTarget::Single(scan), 1, ty, None, false)
+        }
+        assert!(!split(|plan, _| {
+            (
+                plan.add_const(Value::Integer(1)),
+                plan.add_const(Value::Integer(2)),
+            )
+        }));
+        assert!(!split(|plan, _| {
+            let ty = DerivedType::new(UnrestrictedType::Integer);
+            (plan.add_param(0, ty), plan.add_const(Value::Integer(2)))
+        }));
+        assert!(split(|plan, scan| {
+            let b = b(plan, scan);
+            let one = plan.add_const(Value::Integer(1));
+            let low = plan
+                .add_arithmetic_to_plan(b, Arithmetic::Add, one)
+                .unwrap();
+            (low, plan.add_const(Value::Integer(2)))
+        }));
+        assert!(split(|plan, scan| (
+            plan.add_const(Value::Integer(1)),
+            b(plan, scan)
+        )));
     }
 
     #[test]
