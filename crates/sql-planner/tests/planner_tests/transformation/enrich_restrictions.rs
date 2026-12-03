@@ -1411,13 +1411,12 @@ fn a_pin_in_the_on_moves_under_the_motion_of_its_operand() {
 
     assert_snapshot!(logical(&plan), @r"
     projection (t1.a::int -> a, t1.b::int -> b, t1.c::int -> c, t1.d::int -> d, t2.a::int -> a, t2.b::int -> b, t2.c::int -> c, t2.d::int -> d)
-      selection (true::bool)
-        join on (t1.a::int = 1::int)
-          scan t -> t1
-          motion [policy: full, program: ReshardIfNeeded]
-            projection (t2.a::int -> a, t2.b::int -> b, t2.c::int -> c, t2.d::int -> d, t2.bucket_id::int -> bucket_id)
-              selection (t2.b::int = 1::int)
-                scan t -> t2
+      join on (t1.a::int = 1::int)
+        scan t -> t1
+        motion [policy: full, program: ReshardIfNeeded]
+          projection (t2.a::int -> a, t2.b::int -> b, t2.c::int -> c, t2.d::int -> d, t2.bucket_id::int -> bucket_id)
+            selection (t2.b::int = 1::int)
+              scan t -> t2
     ");
 }
 
@@ -1455,18 +1454,17 @@ fn a_pin_reaches_the_motion_of_the_last_join_in_a_chain() {
         r#"SELECT * FROM t t1 JOIN t t2 ON t1.a = t2.a JOIN t t3 ON t2.a = t3.b WHERE t1.a = 1"#
     ), @r"
     projection (t1.a::int -> a, t1.b::int -> b, t1.c::int -> c, t1.d::int -> d, t2.a::int -> a, t2.b::int -> b, t2.c::int -> c, t2.d::int -> d, t3.a::int -> a, t3.b::int -> b, t3.c::int -> c, t3.d::int -> d)
-      selection (true::bool)
-        join on (true::bool)
-          join on (t1.a::int = 1::int)
-            scan t -> t1
-            motion [policy: full, program: ReshardIfNeeded]
-              projection (t2.a::int -> a, t2.b::int -> b, t2.c::int -> c, t2.d::int -> d, t2.bucket_id::int -> bucket_id)
-                selection (t2.a::int = 1::int)
-                  scan t -> t2
+      join on (true::bool)
+        join on (t1.a::int = 1::int)
+          scan t -> t1
           motion [policy: full, program: ReshardIfNeeded]
-            projection (t3.a::int -> a, t3.b::int -> b, t3.c::int -> c, t3.d::int -> d, t3.bucket_id::int -> bucket_id)
-              selection (t3.b::int = 1::int)
-                scan t -> t3
+            projection (t2.a::int -> a, t2.b::int -> b, t2.c::int -> c, t2.d::int -> d, t2.bucket_id::int -> bucket_id)
+              selection (t2.a::int = 1::int)
+                scan t -> t2
+        motion [policy: full, program: ReshardIfNeeded]
+          projection (t3.a::int -> a, t3.b::int -> b, t3.c::int -> c, t3.d::int -> d, t3.bucket_id::int -> bucket_id)
+            selection (t3.b::int = 1::int)
+              scan t -> t3
     ");
 }
 
@@ -1788,7 +1786,7 @@ fn a_join_pair_and_an_operand_pin_share_the_on_in_sql() {
     // The SQL counterpart of `a_join_pair_and_an_operand_pin_share_the_on`:
     // both land in the ON and name the scans' own aliases.
     let sql = optimized_join_sql(r#"SELECT * FROM t JOIN t3 ON true WHERE t.a = t3.b AND t.b = 1"#);
-    assert_snapshot!(sql, @r#"SELECT * FROM "t" INNER JOIN "t3" ON "t"."a" = "t3"."b" and "t"."b" = $1::int WHERE $2::bool"#);
+    assert_snapshot!(sql, @r#"SELECT * FROM "t" INNER JOIN "t3" ON "t"."a" = "t3"."b" and "t"."b" = $1::int"#);
 }
 
 #[test]
@@ -2704,10 +2702,9 @@ fn replaced_join_equalities_keep_the_motions() {
     let plan = optimized_join_plan("SELECT * FROM t JOIN t3 ON t.a = t3.a WHERE t.a = 1", true);
     assert_snapshot!(logical(&plan), @r"
     projection (t.a::int -> a, t.b::int -> b, t.col_0::int -> col_0, t3.a::int -> a, t3.b::int -> b, t3.col_0::int -> col_0)
-      selection (true::bool)
-        join on (ROW(t.a::int, t3.a::int) = ROW(1::int, 1::int))
-          scan t
-          scan t3
+      join on (ROW(t.a::int, t3.a::int) = ROW(1::int, 1::int))
+        scan t
+        scan t3
     ");
 
     let plan = optimized_join_plan("SELECT * FROM t JOIN t3 ON t.a = t3.a", true);
@@ -2722,13 +2719,12 @@ fn replaced_join_equalities_keep_the_motions() {
     let plan = optimized_join_plan("SELECT * FROM t JOIN t3 ON t.a = t3.b WHERE t.a = 1", true);
     assert_snapshot!(logical(&plan), @r"
     projection (t.a::int -> a, t.b::int -> b, t.col_0::int -> col_0, t3.a::int -> a, t3.b::int -> b, t3.col_0::int -> col_0)
-      selection (true::bool)
-        join on (t.a::int = 1::int)
-          scan t
-          motion [policy: segment([ref(b)]), program: ReshardIfNeeded]
-            projection (t3.a::int -> a, t3.b::int -> b, t3.col_0::int -> col_0, t3.bucket_id::int -> bucket_id)
-              selection (t3.b::int = 1::int)
-                scan t3
+      join on (t.a::int = 1::int)
+        scan t
+        motion [policy: segment([ref(b)]), program: ReshardIfNeeded]
+          projection (t3.a::int -> a, t3.b::int -> b, t3.col_0::int -> col_0, t3.bucket_id::int -> bucket_id)
+            selection (t3.b::int = 1::int)
+              scan t3
     ");
 }
 

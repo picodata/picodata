@@ -26,13 +26,12 @@ fn where_over_inner_join_moves_below_motion() {
     );
     insta::assert_snapshot!(plan, @r#"
     projection (t1.id::int -> id)
-      selection (true::bool)
-        join on (t1."sysFrom"::int = t2."sysFrom"::int)
-          scan test_space -> t1
-          motion [policy: full, program: ReshardIfNeeded]
-            projection (t2.id::int -> id, t2."sysFrom"::int -> "sysFrom", t2."FIRST_NAME"::text -> "FIRST_NAME", t2.sys_op::int -> sys_op, t2.bucket_id::int -> bucket_id)
-              selection (t2.sys_op::int = 1::int)
-                scan test_space -> t2
+      join on (t1."sysFrom"::int = t2."sysFrom"::int)
+        scan test_space -> t1
+        motion [policy: full, program: ReshardIfNeeded]
+          projection (t2.id::int -> id, t2."sysFrom"::int -> "sysFrom", t2."FIRST_NAME"::text -> "FIRST_NAME", t2.sys_op::int -> sys_op, t2.bucket_id::int -> bucket_id)
+            selection (t2.sys_op::int = 1::int)
+              scan test_space -> t2
     "#);
 }
 
@@ -43,13 +42,12 @@ fn between_halves_part_at_motion() {
     let plan = plan("SELECT t5.a FROM t5 JOIN t3_2 ON true WHERE 5 BETWEEN t5.a AND t3_2.b");
     insta::assert_snapshot!(plan, @r"
     projection (t5.a::int -> a)
-      selection (true::bool)
-        join on (5::int >= t5.a::int)
-          scan t5
-          motion [policy: full, program: ReshardIfNeeded]
-            projection (t3_2.bucket_id::int -> bucket_id, t3_2.a::int -> a, t3_2.b::int -> b)
-              selection (5::int <= t3_2.b::int)
-                scan t3_2
+      join on (5::int >= t5.a::int)
+        scan t5
+        motion [policy: full, program: ReshardIfNeeded]
+          projection (t3_2.bucket_id::int -> bucket_id, t3_2.a::int -> a, t3_2.b::int -> b)
+            selection (5::int <= t3_2.b::int)
+              scan t3_2
     ");
 }
 
@@ -150,12 +148,11 @@ fn subquery_conjunct_stays_over_motion() {
     );
     insta::assert_snapshot!(plan, @r#"
     projection (t1.id::int -> id)
-      selection (true::bool)
-        join on ((t1."sysFrom"::int = t2."sysFrom"::int and t2.sys_op::int in ROW($0)))
-          scan test_space -> t1
-          motion [policy: full, program: ReshardIfNeeded]
-            projection (t2.id::int -> id, t2."sysFrom"::int -> "sysFrom", t2."FIRST_NAME"::text -> "FIRST_NAME", t2.sys_op::int -> sys_op, t2.bucket_id::int -> bucket_id)
-              scan test_space -> t2
+      join on ((t1."sysFrom"::int = t2."sysFrom"::int and t2.sys_op::int in ROW($0)))
+        scan test_space -> t1
+        motion [policy: full, program: ReshardIfNeeded]
+          projection (t2.id::int -> id, t2."sysFrom"::int -> "sysFrom", t2."FIRST_NAME"::text -> "FIRST_NAME", t2.sys_op::int -> sys_op, t2.bucket_id::int -> bucket_id)
+            scan test_space -> t2
     subquery $0:
       motion [policy: full, program: ReshardIfNeeded]
         scan
@@ -175,15 +172,14 @@ fn where_over_join_subquery_goes_below_motion() {
     );
     insta::assert_snapshot!(plan, @r#"
     projection (q.id::int -> id)
-      selection (true::bool)
-        scan q
-          projection (t1.id::int -> id, t2.sys_op::int -> s)
-            join on (t1."sysFrom"::int = t2."sysFrom"::int)
-              scan test_space -> t1
-              motion [policy: full, program: ReshardIfNeeded]
-                projection (t2.id::int -> id, t2."sysFrom"::int -> "sysFrom", t2."FIRST_NAME"::text -> "FIRST_NAME", t2.sys_op::int -> sys_op, t2.bucket_id::int -> bucket_id)
-                  selection (t2.sys_op::int = 1::int)
-                    scan test_space -> t2
+      scan q
+        projection (t1.id::int -> id, t2.sys_op::int -> s)
+          join on (t1."sysFrom"::int = t2."sysFrom"::int)
+            scan test_space -> t1
+            motion [policy: full, program: ReshardIfNeeded]
+              projection (t2.id::int -> id, t2."sysFrom"::int -> "sysFrom", t2."FIRST_NAME"::text -> "FIRST_NAME", t2.sys_op::int -> sys_op, t2.bucket_id::int -> bucket_id)
+                selection (t2.sys_op::int = 1::int)
+                  scan test_space -> t2
     "#);
 }
 

@@ -185,6 +185,10 @@ impl Plan {
         }
         let PushDown { plans, moves } = self.plan_push_down(top_id, state)?;
         if moves.is_empty() {
+            // A filter enrichment emptied may still go.
+            self.drop_emptied_filters(top_id, state)?;
+            #[cfg(debug_assertions)]
+            self.debug_assert_restrictions_fresh(top_id, state);
             return Ok(self);
         }
         // The tree is unchanged so far: every move's owner, placement and
@@ -232,9 +236,58 @@ impl Plan {
                 .push(info.with_rank(rank));
         }
         let _ = self.apply_placements(grouped, dropped, state)?;
+        self.drop_emptied_filters(top_id, state)?;
         #[cfg(debug_assertions)]
         self.debug_assert_restrictions_fresh(top_id, state);
         Ok(self)
+    }
+
+    /// Take out each `Selection` enrichment or the moves left filtering by a
+    /// bare `true`: it filters nothing, and every pass after it would walk
+    /// it. Its parent reads its child in its stead, as before a filter was
+    /// spliced. Nothing else reads it, the other queries of the statement
+    /// neither: both frontends reject a correlated subquery.
+    ///
+    /// # Errors
+    /// - Reading or changing a relational node fails.
+    fn drop_emptied_filters(
+        &mut self,
+        top_id: NodeId,
+        state: &mut PlanningState,
+    ) -> Result<(), SbroadError> {
+        let emptied = std::mem::take(&mut state.emptied);
+        if emptied.is_empty() {
+            return Ok(());
+        }
+        let mut parents = self.rel_parents(top_id);
+        for selection in emptied {
+            let Relational::Selection(Selection { child, .. }) =
+                self.get_relation_node(selection)?
+            else {
+                continue;
+            };
+            let child = *child;
+            let still_empty = state
+                .owner_restriction(selection)?
+                .clauses()
+                .iter()
+                .all(|info| self.is_true(info.clause()));
+            let Some(&parent) = parents.get(&selection) else {
+                continue;
+            };
+            if !still_empty {
+                continue;
+            }
+            self.replace_target_in_relational(parent, selection, child)?;
+            self.change_child(parent, selection, child)?;
+            // The child may be an emptied filter yet to drop.
+            parents.insert(child, parent);
+            if let Some(restrictions) = state.restrictions.as_mut() {
+                restrictions.remove(selection);
+                restrictions.retarget(parent, selection, child);
+            }
+        }
+        Ok(())
     }
 
     /// Whether the push-down has nothing to move: a debug build checks so a
@@ -516,6 +569,11 @@ impl Plan {
                 }
                 add(&mut later_all);
             }
+            // Nothing cancelled: the components are whole as they came in,
+            // or as the last round left them.
+            if !cancelled {
+                return;
+            }
             // A component moves whole.
             let mut staying: SmallVec<[(NodeId, usize); 8]> = conjuncts
                 .iter()
@@ -535,11 +593,7 @@ impl Plan {
                         .is_ok()
                 {
                     conjunct.plan = None;
-                    cancelled = true;
                 }
-            }
-            if !cancelled {
-                return;
             }
         }
     }
@@ -1338,5 +1392,41 @@ mod tests {
         *filter = truth;
         plan.enrich_restrictions_from_facts(top, &mut state)
             .unwrap();
+    }
+
+    /// Two emptied filters in a row, the upper one dropped first: the lower
+    /// one's parent is then the upper one's, not the dropped filter.
+    #[test]
+    fn adjacent_emptied_filters_both_drop() {
+        use crate::ir::relation::{Column, ColumnRole, SpaceEngine, Table};
+        use crate::ir::transformation::Stage;
+
+        let mut plan = Plan::default();
+        let integer = DerivedType::new(UnrestrictedType::Integer);
+        let columns = vec![
+            Column::new("a", integer, ColumnRole::User, false),
+            Column::new("b", integer, ColumnRole::User, false),
+        ];
+        let table =
+            Table::new_sharded(0, "t", columns, &["a"], &["a"], SpaceEngine::Memtx).unwrap();
+        plan.add_rel(table);
+        // top -> upper (true) -> lower (true) -> scan
+        let scan = plan.add_scan("t".into(), None, None).unwrap();
+        let lower_true = plan.add_const(Value::Boolean(true));
+        let lower = plan.add_select(scan, lower_true).unwrap();
+        let upper_true = plan.add_const(Value::Boolean(true));
+        let upper = plan.add_select(lower, upper_true).unwrap();
+        let top = plan.add_proj(upper, vec![], &["b"], false, false).unwrap();
+        plan.set_top(top).unwrap();
+        let mut state = plan.optimize_before(top, Stage::AddMotions).unwrap();
+        // The query states both: only the push-down marks a filter emptied.
+        assert_eq!(plan.get_first_rel_child(top).unwrap(), upper);
+
+        state.emptied = vec![upper, lower];
+        plan.drop_emptied_filters(top, &mut state).unwrap();
+        assert_eq!(plan.get_first_rel_child(top).unwrap(), scan);
+        let restrictions = state.restrictions.as_ref().unwrap();
+        assert!(!restrictions.by_rel.contains_key(&upper));
+        assert!(!restrictions.by_rel.contains_key(&lower));
     }
 }

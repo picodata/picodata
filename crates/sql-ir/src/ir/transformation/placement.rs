@@ -456,6 +456,9 @@ impl Plan {
             // nothing and is kept only to match `RestrictionBuilder`, which
             // records it too; skip it there as well if removed.
             clauses.push(RestrictInfo::columnless(true_id));
+            if matches!(self.get_relation_node(owner)?, Relational::Selection(_)) {
+                state.emptied.push(owner);
+            }
             true_id
         } else if clauses
             .iter()
@@ -567,7 +570,7 @@ impl Plan {
     }
 
     /// Whether `clause` is a bare `true`.
-    fn is_true(&self, clause: NodeId) -> bool {
+    pub(super) fn is_true(&self, clause: NodeId) -> bool {
         matches!(
             self.get_expression_node(clause),
             Ok(Expression::Constant(Constant {

@@ -267,10 +267,9 @@ fn enrichment_derives_no_pin_of_a_decimal_key() {
         explain("SELECT l.b FROM t5 AS l JOIN t5 AS r ON l.a = r.a WHERE r.a = 1"),
         @r"
     projection (l.b::int -> b)
-      selection (true::bool)
-        join on (ROW(l.a::int, r.a::int) = ROW(1::int, 1::int))
-          scan t5 -> l
-          scan t5 -> r
+      join on (ROW(l.a::int, r.a::int) = ROW(1::int, 1::int))
+        scan t5 -> l
+        scan t5 -> r
     "
     );
     insta::assert_snapshot!(

@@ -233,6 +233,12 @@ impl Restrictions {
             .unwrap_or_default()
     }
 
+    /// Forget the restriction of `rel_id`, a node gone from the tree.
+    #[cfg_attr(not(feature = "enrich_restrictions"), allow(dead_code))]
+    pub(super) fn remove(&mut self, rel_id: NodeId) {
+        self.by_rel.remove(&rel_id);
+    }
+
     /// Make `infos` the whole restriction of `rel_id`.
     #[cfg_attr(not(feature = "enrich_restrictions"), allow(dead_code))]
     pub(super) fn set(&mut self, rel_id: NodeId, infos: Vec<RestrictInfo>) {

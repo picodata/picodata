@@ -92,8 +92,6 @@ fn a_where_guard_enters_the_on_first() {
       INNER JOIN "y" ON "x"."a" = "y"."a"
       and "x"."b" > 2::int
       and 10::int / ("x"."b" - 2::int) > 1::int
-    WHERE
-      true::bool
     "#);
 }
 
@@ -114,8 +112,6 @@ fn pins_from_a_where_class_come_before_the_on_division() {
       and "x"."b" = 3::int
       and "y"."b" = 3::int
       and 10::int / ("x"."b" - "y"."b" + 1::int) > 1::int
-    WHERE
-      true::bool
     "#);
 }
 
@@ -178,8 +174,6 @@ fn a_guard_enters_the_on_with_the_subquery_it_guards() {
         WHERE
           "t"."a" = 1::int
       )
-    WHERE
-      true::bool
     "#);
 }
 
@@ -204,8 +198,6 @@ fn a_range_guard_enters_the_on_with_the_subquery_it_guards() {
           "t"
       )
       and "x"."a" > 0::int
-    WHERE
-      true::bool
     "#);
 }
 
@@ -232,8 +224,6 @@ fn a_parent_conjunct_comes_after_the_subquery_own() {
           and 10::int / ("x"."b" - 2::int) > 1::int
           INNER JOIN "z" ON "y"."a" = "z"."a"
       ) as "q"
-    WHERE
-      true::bool
     "#);
 }
 
@@ -317,8 +307,6 @@ fn conjuncts_keep_their_order_in_the_first_on() {
       and "x"."b" > 2::int
       and 10::int / ("x"."b" - 2::int) > 1::int
       INNER JOIN "z" ON "y"."a" = "z"."a"
-    WHERE
-      true::bool
     "#);
     let sql = local_sql(
         r#"SELECT x.a FROM x JOIN y ON x.a = y.a AND x.b > 2
@@ -354,8 +342,6 @@ fn a_where_guard_enters_the_second_on_first() {
       INNER JOIN "z" ON "y"."a" = "z"."a"
       and "z"."b" > 2::int
       and 10::int / ("z"."b" - 2::int) > 1::int
-    WHERE
-      true::bool
     "#);
 }
 
@@ -377,8 +363,6 @@ fn a_where_pin_enters_the_second_on_first() {
       INNER JOIN "z" ON "y"."a" = "z"."a"
       and "z"."b" = 3::int
       and 10::int / ("x"."b" - "z"."b" + 1::int) > 1::int
-    WHERE
-      true::bool
     "#);
 }
 
@@ -426,8 +410,6 @@ fn a_pin_into_a_subquery_operand_comes_before_the_on_division() {
       ) as "q" ON "x"."a" = "q"."a"
       and "x"."b" = 3::int
       and 10::int / ("x"."b" - "q"."b" + 1::int) > 1::int
-    WHERE
-      true::bool
     "#);
 }
 
@@ -472,8 +454,6 @@ fn a_guard_a_subquery_and_a_division_keep_their_order() {
       )
       and 10::int / ("x"."b" - 2::int) > 1::int
       INNER JOIN "z" ON "y"."a" = "z"."a"
-    WHERE
-      true::bool
     "#);
 }
 
@@ -501,8 +481,6 @@ fn an_aggregate_guard_keeps_the_division_after_it() {
       ) as "q" ON "g"."b" = "q"."b"
       and "q"."c" > 1::int
       and 10::int / ("q"."b" - 2::int) > 1::int
-    WHERE
-      true::bool
     "#);
 }
 
@@ -522,8 +500,6 @@ fn pins_come_before_a_division_whatever_the_join_order() {
       INNER JOIN "y" ON "y"."b" = 3::int
       and "x"."b" = 3::int
       and 10::int / ("x"."b" - 2::int) > 1::int
-    WHERE
-      true::bool
     "#);
 }
 
@@ -548,8 +524,6 @@ fn a_where_guard_enters_the_on_with_a_subquery_on_one_of_its_tables() {
         FROM
           "t"
       )
-    WHERE
-      true::bool
     "#);
 }
 
@@ -575,8 +549,6 @@ fn a_conjunct_entering_a_subquery_holds_no_where_conjunct_back() {
         WHERE
           "y"."b" > 5::int
       ) as "q" ON "x"."a" = "q"."a"
-    WHERE
-      true::bool
     "#);
 }
 
@@ -595,8 +567,6 @@ fn an_on_copy_of_a_dropped_where_pin_comes_first() {
       "x"
       INNER JOIN "y" ON "y"."b" = 3::int
       and 10::int / ("y"."b" - 2::int) > 0::int
-    WHERE
-      true::bool
     "#);
 }
 
@@ -620,7 +590,5 @@ fn value_lists_move_as_written_after_their_guard() {
         "y"."c" in (3::int, 4::int)
         or "y"."d" = 5::int
       )
-    WHERE
-      true::bool
     "#);
 }

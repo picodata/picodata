@@ -1972,10 +1972,9 @@ fn sq_in_list_of_joined_keys_takes_segment() {
     if cfg!(feature = "enrich_restrictions") {
         insta::assert_snapshot!(explain_logical(&plan).unwrap(), @r"
         projection (t1.a::int -> a)
-          selection (true::bool)
-            join on ((t1.a::int = t2.a::int and ROW($0) = t1.a::int) or (t1.a::int = t2.a::int and ROW($0) = t2.a::int))
-              scan t5 -> t1
-              scan t5 -> t2
+          join on ((t1.a::int = t2.a::int and ROW($0) = t1.a::int) or (t1.a::int = t2.a::int and ROW($0) = t2.a::int))
+            scan t5 -> t1
+            scan t5 -> t2
         subquery $0:
           motion [policy: segment([ref(b)]), program: ReshardIfNeeded]
             scan

@@ -190,10 +190,9 @@ fn an_or_over_one_join_operand_enters_the_on() {
     );
     assert_snapshot!(logical(&plan), @r"
     projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d, t2.e::int -> e, t2.f::int -> f, t2.g::int -> g, t2.h::int -> h)
-      selection (true::bool)
-        join on ((t.a::int = t2.e::int and (t.b::int = 1::int or t.c::int = 2::int)))
-          scan t
-          scan t2
+      join on ((t.a::int = t2.e::int and (t.b::int = 1::int or t.c::int = 2::int)))
+        scan t
+        scan t2
     ");
 }
 
@@ -205,10 +204,9 @@ fn an_or_over_both_join_operands_enters_the_on() {
     );
     assert_snapshot!(logical(&plan), @r"
     projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d, t2.e::int -> e, t2.f::int -> f, t2.g::int -> g, t2.h::int -> h)
-      selection (true::bool)
-        join on ((t.a::int = t2.e::int and (t.b::int = 1::int or t2.f::int = 2::int)))
-          scan t
-          scan t2
+      join on ((t.a::int = t2.e::int and (t.b::int = 1::int or t2.f::int = 2::int)))
+        scan t
+        scan t2
     ");
 }
 
@@ -236,10 +234,9 @@ fn conjuncts_about_one_operand_stay_together_in_the_on() {
     );
     assert_snapshot!(logical(&plan), @r"
     projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d, t2.e::int -> e, t2.f::int -> f, t2.g::int -> g, t2.h::int -> h)
-      selection (true::bool)
-        join on (((t.b::int = 1::int or t.c::int = 2::int) and (t.d::int = 3::int or t.b::int = 4::int) and t.c::int > 5::int))
-          scan t
-          scan t2
+      join on (((t.b::int = 1::int or t.c::int = 2::int) and (t.d::int = 3::int or t.b::int = 4::int) and t.c::int > 5::int))
+        scan t
+        scan t2
     ");
 }
 
@@ -252,11 +249,10 @@ fn an_existing_selection_is_reused() {
     );
     assert_snapshot!(logical(&plan), @r"
     projection (s.a::int -> a, s.b::int -> b, s.c::int -> c, s.d::int -> d)
-      selection (true::bool)
-        scan s
-          projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d)
-            selection ((t.d::int > 0::int and (t.b::int = 1::int or t.c::int = 2::int)))
-              scan t
+      scan s
+        projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d)
+          selection ((t.d::int > 0::int and (t.b::int = 1::int or t.c::int = 2::int)))
+            scan t
     ");
 }
 
@@ -270,13 +266,12 @@ fn a_bare_projection_remaps_the_column_positions() {
     );
     assert_snapshot!(logical(&plan), @r"
     projection (s.x::int -> x, s.y::int -> y, t2.e::int -> e, t2.f::int -> f, t2.g::int -> g, t2.h::int -> h)
-      selection (true::bool)
-        join on (true::bool)
-          scan s
-            projection (t.c::int -> x, t.a::int -> y)
-              selection (t.c::int = 1::int or t.a::int = 2::int)
-                scan t
-          scan t2
+      join on (true::bool)
+        scan s
+          projection (t.c::int -> x, t.a::int -> y)
+            selection (t.c::int = 1::int or t.a::int = 2::int)
+              scan t
+        scan t2
     ");
 }
 
@@ -290,12 +285,11 @@ fn a_computed_column_keeps_the_or_in_the_on() {
     );
     assert_snapshot!(logical(&plan), @r"
     projection (s.x::int -> x, s.b::int -> b, t2.e::int -> e, t2.f::int -> f, t2.g::int -> g, t2.h::int -> h)
-      selection (true::bool)
-        join on (s.x::int = 1::int or s.b::int = 2::int)
-          scan s
-            projection (t.a::int + 1::int -> x, t.b::int -> b)
-              scan t
-          scan t2
+      join on (s.x::int = 1::int or s.b::int = 2::int)
+        scan s
+          projection (t.a::int + 1::int -> x, t.b::int -> b)
+            scan t
+        scan t2
     ");
 }
 
@@ -410,13 +404,12 @@ fn an_or_with_an_in_subquery_moves_with_its_subquery() {
     );
     assert_snapshot!(logical(&plan), @r"
     projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d, t2.e::int -> e, t2.f::int -> f, t2.g::int -> g, t2.h::int -> h)
-      selection (true::bool)
-        join on (true::bool)
-          scan t
-            projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d)
-              selection (((t.b::int = 1::int or t.a::int in ROW($0)) and (t.c::int = 1::int or t.d::int = 2::int)))
-                scan t
-          scan t2
+      join on (true::bool)
+        scan t
+          projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d)
+            selection (((t.b::int = 1::int or t.a::int in ROW($0)) and (t.c::int = 1::int or t.d::int = 2::int)))
+              scan t
+        scan t2
     subquery $0:
       scan
         projection (x.e::int -> e)
@@ -434,10 +427,9 @@ fn a_shared_cte_body_is_not_changed_for_one_consumer() {
     );
     assert_snapshot!(logical(&plan), @r"
     projection (c1.a::int -> a, c1.b::int -> b, c2.a::int -> a, c2.b::int -> b)
-      selection (true::bool)
-        join on (c1.a::int = 1::int or c1.b::int = 2::int)
-          scan cte c1($0)
-          scan cte c2($0)
+      join on (c1.a::int = 1::int or c1.b::int = 2::int)
+        scan cte c1($0)
+        scan cte c2($0)
     subquery $0:
       projection (t.a::int -> a, t.b::int -> b)
         scan t
@@ -504,15 +496,14 @@ fn an_or_descends_through_a_passthrough_subquery_stack() {
     );
     assert_snapshot!(logical(&plan), @r"
     projection (s.a::int -> a, s.b::int -> b, t2.e::int -> e, t2.f::int -> f, t2.g::int -> g, t2.h::int -> h)
-      selection (true::bool)
-        join on (s.a::int = t2.e::int)
-          scan s
-            projection (u.a::int -> a, u.b::int -> b)
-              scan u
-                projection (t.a::int -> a, t.b::int -> b)
-                  selection (t.a::int = 1::int or t.b::int = 2::int)
-                    scan t
-          scan t2
+      join on (s.a::int = t2.e::int)
+        scan s
+          projection (u.a::int -> a, u.b::int -> b)
+            scan u
+              projection (t.a::int -> a, t.b::int -> b)
+                selection (t.a::int = 1::int or t.b::int = 2::int)
+                  scan t
+        scan t2
     ");
 }
 
@@ -533,20 +524,17 @@ fn each_filter_of_a_nested_chain_lands_as_if_walked_alone() {
     );
     assert_snapshot!(logical(&plan), @r"
     projection (u3.a::int -> a)
-      selection (true::bool)
-        scan u3
-          projection (u2.a::int -> a, u2.b::int -> b)
-            selection ((u2.a::int > 3::int and u2.a::int > 4::int and u2.b::int > 5::int))
-              scan u2
-                projection (u1.a::int + 1::int -> a, u1.b::int -> b)
-                  selection (true::bool)
-                    scan u1
-                      projection (u0.a::int -> a, u0.b::int -> b)
-                        selection (true::bool)
-                          scan u0
-                            projection (t.a::int -> a, t.b::int -> b)
-                              selection ((t.a::int > 1::int and t.a::int > 2::int))
-                                scan t
+      scan u3
+        projection (u2.a::int -> a, u2.b::int -> b)
+          selection ((u2.a::int > 3::int and u2.a::int > 4::int and u2.b::int > 5::int))
+            scan u2
+              projection (u1.a::int + 1::int -> a, u1.b::int -> b)
+                scan u1
+                  projection (u0.a::int -> a, u0.b::int -> b)
+                    scan u0
+                      projection (t.a::int -> a, t.b::int -> b)
+                        selection ((t.a::int > 1::int and t.a::int > 2::int))
+                          scan t
     ");
 }
 
@@ -560,14 +548,12 @@ fn each_two_column_filter_of_a_nested_chain_lands_as_if_walked_alone() {
     );
     assert_snapshot!(logical(&plan), @r"
     projection (u1.a::int -> a)
-      selection (true::bool)
-        scan u1
-          projection (u0.a::int -> a, u0.b::int -> b)
-            selection (true::bool)
-              scan u0
-                projection (t.a::int -> a, t.b::int -> b)
-                  selection ((t.a::int < t.b::int and t.a::int <> t.b::int))
-                    scan t
+      scan u1
+        projection (u0.a::int -> a, u0.b::int -> b)
+          scan u0
+            projection (t.a::int -> a, t.b::int -> b)
+              selection ((t.a::int < t.b::int and t.a::int <> t.b::int))
+                scan t
     ");
 }
 
@@ -580,13 +566,12 @@ fn a_scalar_subquery_with_an_aggregate_moves_with_its_clause() {
     );
     assert_snapshot!(logical(&plan), @r"
     projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d, t2.e::int -> e, t2.f::int -> f, t2.g::int -> g, t2.h::int -> h)
-      selection (true::bool)
-        join on (true::bool)
-          scan t
-            projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d)
-              selection (t.b::int = ROW($0) or t.c::int = 1::int)
-                scan t
-          scan t2
+      join on (true::bool)
+        scan t
+          projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d)
+            selection (t.b::int = ROW($0) or t.c::int = 1::int)
+              scan t
+        scan t2
     subquery $0:
       scan
         projection (max(x.e::int::int)::int -> col_1)
@@ -602,13 +587,12 @@ fn two_subqueries_of_one_or_move_together() {
     );
     assert_snapshot!(logical(&plan), @r"
     projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d, t2.e::int -> e, t2.f::int -> f, t2.g::int -> g, t2.h::int -> h)
-      selection (true::bool)
-        join on (true::bool)
-          scan t
-            projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d)
-              selection (t.a::int in ROW($1) or t.b::int in ROW($0))
-                scan t
-          scan t2
+      join on (true::bool)
+        scan t
+          projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d)
+            selection (t.a::int in ROW($1) or t.b::int in ROW($0))
+              scan t
+        scan t2
     subquery $0:
       scan
         projection (y.f::int -> f)
@@ -630,13 +614,12 @@ fn one_body_of_a_not_in_is_listed_once_at_its_new_owner() {
     );
     assert_snapshot!(logical(&plan), @r"
     projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d, t2.e::int -> e, t2.f::int -> f, t2.g::int -> g, t2.h::int -> h)
-      selection (true::bool)
-        join on (true::bool)
-          scan t
-            projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d)
-              selection (not ROW($0) in ROW(t.a::int, t.b::int))
-                scan t
-          scan t2
+      join on (true::bool)
+        scan t
+          projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d)
+            selection (not ROW($0) in ROW(t.a::int, t.b::int))
+              scan t
+        scan t2
     subquery $0:
       scan
         projection (max(x.e::int::int)::int -> col_1)
@@ -652,11 +635,10 @@ fn a_subquery_clause_joins_an_existing_selection() {
     );
     assert_snapshot!(logical(&plan), @r"
     projection (s.a::int -> a, s.b::int -> b, s.c::int -> c, s.d::int -> d)
-      selection (true::bool)
-        scan s
-          projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d)
-            selection ((t.d::int > 0::int and (t.b::int in ROW($0) or t.c::int = 1::int)))
-              scan t
+      scan s
+        projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d)
+          selection ((t.d::int > 0::int and (t.b::int in ROW($0) or t.c::int = 1::int)))
+            scan t
     subquery $0:
       scan
         projection (t2.e::int -> e)
@@ -673,10 +655,9 @@ fn a_subquery_clause_over_both_operands_enters_the_on() {
     );
     assert_snapshot!(logical(&plan), @r"
     projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d, t2.e::int -> e, t2.f::int -> f, t2.g::int -> g, t2.h::int -> h)
-      selection (true::bool)
-        join on ((t.a::int = t2.e::int and (t.b::int in ROW($0) or t2.f::int = 1::int)))
-          scan t
-          scan t2
+      join on ((t.a::int = t2.e::int and (t.b::int in ROW($0) or t2.f::int = 1::int)))
+        scan t
+        scan t2
     subquery $0:
       scan
         projection (x.e::int -> e)
@@ -694,10 +675,9 @@ fn a_body_shared_across_join_operands_enters_the_on() {
     );
     assert_snapshot!(logical(&plan), @r"
     projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d, t2.e::int -> e, t2.f::int -> f, t2.g::int -> g, t2.h::int -> h)
-      selection (true::bool)
-        join on (not (ROW($0) = t.a::int or ROW($0) = t2.f::int))
-          scan t
-          scan t2
+      join on (not (ROW($0) = t.a::int or ROW($0) = t2.f::int))
+        scan t
+        scan t2
     subquery $0:
       scan
         projection (max(x.e::int::int)::int -> col_1)
@@ -767,15 +747,14 @@ fn a_moved_subquery_gets_its_motion_at_the_new_owner() {
     plan.optimize().unwrap();
     assert_snapshot!(logical(&plan), @r"
     projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d, t2.e::int -> e, t2.f::int -> f, t2.g::int -> g, t2.h::int -> h)
-      selection (true::bool)
-        join on (t.a::int = t2.e::int)
-          scan t
-            projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d)
-              selection (t.b::int in ROW($0) or t.c::int = 1::int)
-                scan t
-          motion [policy: full, program: ReshardIfNeeded]
-            projection (t2.e::int -> e, t2.f::int -> f, t2.g::int -> g, t2.h::int -> h, t2.bucket_id::int -> bucket_id)
-              scan t2
+      join on (t.a::int = t2.e::int)
+        scan t
+          projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d)
+            selection (t.b::int in ROW($0) or t.c::int = 1::int)
+              scan t
+        motion [policy: full, program: ReshardIfNeeded]
+          projection (t2.e::int -> e, t2.f::int -> f, t2.g::int -> g, t2.h::int -> h, t2.bucket_id::int -> bucket_id)
+            scan t2
     subquery $0:
       motion [policy: full, program: ReshardIfNeeded]
         scan
@@ -795,14 +774,13 @@ fn a_component_descends_to_the_lower_join_that_first_needs_both_sides() {
     );
     assert_snapshot!(logical(&plan), @r"
     projection (s.a::int -> a, s.b::int -> b, s.c::int -> c, s.d::int -> d, s.e::int -> e, s.f::int -> f, s.g::int -> g, s.h::int -> h, z.e::int -> e, z.f::int -> f, z.g::int -> g, z.h::int -> h)
-      selection (true::bool)
-        join on (true::bool)
-          scan s
-            projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d, t2.e::int -> e, t2.f::int -> f, t2.g::int -> g, t2.h::int -> h)
-              join on ((t.a::int = t2.e::int and not (ROW($0) = t.b::int or ROW($0) = t2.f::int)))
-                scan t
-                scan t2
-          scan t2 -> z
+      join on (true::bool)
+        scan s
+          projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d, t2.e::int -> e, t2.f::int -> f, t2.g::int -> g, t2.h::int -> h)
+            join on ((t.a::int = t2.e::int and not (ROW($0) = t.b::int or ROW($0) = t2.f::int)))
+              scan t
+              scan t2
+        scan t2 -> z
     subquery $0:
       scan
         projection (max(x.e::int::int)::int -> col_1)
@@ -818,13 +796,12 @@ fn a_component_over_one_join_operand_descends_below_the_join() {
     );
     assert_snapshot!(logical(&plan), @r"
     projection (s.a::int -> a, s.b::int -> b, s.c::int -> c, s.d::int -> d, t2.e::int -> e, t2.f::int -> f, t2.g::int -> g, t2.h::int -> h)
-      selection (true::bool)
-        join on (true::bool)
-          scan s
-            projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d)
-              selection (not ROW($0) in ROW(t.a::int, t.b::int))
-                scan t
-          scan t2
+      join on (true::bool)
+        scan s
+          projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d)
+            selection (not ROW($0) in ROW(t.a::int, t.b::int))
+              scan t
+        scan t2
     subquery $0:
       scan
         projection (max(x.e::int::int)::int -> col_1)
@@ -843,14 +820,13 @@ fn a_component_stops_at_the_last_place_common_to_its_conjuncts() {
     );
     assert_snapshot!(logical(&plan), @r"
     projection (s.a::int -> a, s.b::int -> b, s.c::int -> c, s.d::int -> d, s.e::int -> e, s.f::int -> f, s.g::int -> g, s.h::int -> h, z.e::int -> e, z.f::int -> f, z.g::int -> g, z.h::int -> h)
-      selection (true::bool)
-        join on (not (ROW($0) = s.b::int or ROW($0) = z.f::int))
-          scan s
-            projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d, t2.e::int -> e, t2.f::int -> f, t2.g::int -> g, t2.h::int -> h)
-              join on (t.a::int = t2.e::int)
-                scan t
-                scan t2
-          scan t2 -> z
+      join on (not (ROW($0) = s.b::int or ROW($0) = z.f::int))
+        scan s
+          projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d, t2.e::int -> e, t2.f::int -> f, t2.g::int -> g, t2.h::int -> h)
+            join on (t.a::int = t2.e::int)
+              scan t
+              scan t2
+        scan t2 -> z
     subquery $0:
       scan
         projection (max(x.e::int::int)::int -> col_1)
@@ -867,13 +843,12 @@ fn a_constant_in_a_not_in_list_moves_with_it() {
     );
     assert_snapshot!(logical(&plan), @r"
     projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d, t2.e::int -> e, t2.f::int -> f, t2.g::int -> g, t2.h::int -> h)
-      selection (true::bool)
-        join on (true::bool)
-          scan t
-            projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d)
-              selection (not ROW($0) in ROW(t.a::int, 10::int))
-                scan t
-          scan t2
+      join on (true::bool)
+        scan t
+          projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d)
+            selection (not ROW($0) in ROW(t.a::int, 10::int))
+              scan t
+        scan t2
     subquery $0:
       scan
         projection (max(x.e::int::int)::int -> col_1)
@@ -910,10 +885,9 @@ fn a_not_in_list_component_moves_whole_into_the_on() {
     );
     assert_snapshot!(logical(&plan), @r"
     projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d, t2.e::int -> e, t2.f::int -> f, t2.g::int -> g, t2.h::int -> h)
-      selection (true::bool)
-        join on ((t.a::int = t2.e::int and not (ROW($0) = t.b::int or ROW($0) = t.c::int or ROW($0) = t2.f::int)))
-          scan t
-          scan t2
+      join on ((t.a::int = t2.e::int and not (ROW($0) = t.b::int or ROW($0) = t.c::int or ROW($0) = t2.f::int)))
+        scan t
+        scan t2
     subquery $0:
       scan
         projection (max(x.e::int::int)::int -> col_1)
@@ -956,13 +930,12 @@ fn a_long_not_in_relocates_each_column_on_its_own() {
     );
     assert_snapshot!(logical(&plan), @r"
     projection (v.p::int -> p, v.q::int -> q, v.r::int -> r, v.s::int -> s, t2.e::int -> e, t2.f::int -> f, t2.g::int -> g, t2.h::int -> h)
-      selection (true::bool)
-        join on (true::bool)
-          scan v
-            projection (t.d::int -> p, t.c::int -> q, t.b::int -> r, t.a::int -> s)
-              selection (not ROW($0) in ROW(t.a::int, t.b::int, t.c::int, 10::int, t.d::int + t.a::int))
-                scan t
-          scan t2
+      join on (true::bool)
+        scan v
+          projection (t.d::int -> p, t.c::int -> q, t.b::int -> r, t.a::int -> s)
+            selection (not ROW($0) in ROW(t.a::int, t.b::int, t.c::int, 10::int, t.d::int + t.a::int))
+              scan t
+        scan t2
     subquery $0:
       scan
         projection (max(x.e::int::int)::int -> col_1)
@@ -982,13 +955,12 @@ fn components_and_independent_conjuncts_keep_their_order_at_a_common_place() {
     );
     assert_snapshot!(logical(&plan), @r"
     projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d, t2.e::int -> e, t2.f::int -> f, t2.g::int -> g, t2.h::int -> h)
-      selection (true::bool)
-        join on (true::bool)
-          scan t
-            projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d)
-              selection ((not ROW($1) in ROW(t.a::int, t.b::int) and (t.c::int = 1::int or t.d::int = 2::int) and not ROW($0) in ROW(t.c::int, t.d::int)))
-                scan t
-          scan t2
+      join on (true::bool)
+        scan t
+          projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d)
+            selection ((not ROW($1) in ROW(t.a::int, t.b::int) and (t.c::int = 1::int or t.d::int = 2::int) and not ROW($0) in ROW(t.c::int, t.d::int)))
+              scan t
+        scan t2
     subquery $0:
       scan
         projection (max(y.f::int::int)::int -> col_1)
@@ -1008,10 +980,9 @@ fn the_halves_of_between_enter_the_on_of_an_inner_join() {
         run_push_down("SELECT t5.a FROM t5 JOIN t3_2 ON true WHERE 5 BETWEEN t5.a AND t3_2.b");
     assert_snapshot!(logical(&plan), @r"
     projection (t5.a::int -> a)
-      selection (true::bool)
-        join on ((5::int >= t5.a::int and 5::int <= t3_2.b::int))
-          scan t5
-          scan t3_2
+      join on ((5::int >= t5.a::int and 5::int <= t3_2.b::int))
+        scan t5
+        scan t3_2
     ");
 }
 
@@ -1043,12 +1014,11 @@ fn a_shared_body_moved_into_the_on_gets_its_motion_there() {
     plan.optimize().unwrap();
     assert_snapshot!(logical(&plan), @r"
     projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d, t2.e::int -> e, t2.f::int -> f, t2.g::int -> g, t2.h::int -> h)
-      selection (true::bool)
-        join on (ROW($0) between t.a::int and t2.f::int)
-          scan t
-          motion [policy: full, program: ReshardIfNeeded]
-            projection (t2.e::int -> e, t2.f::int -> f, t2.g::int -> g, t2.h::int -> h, t2.bucket_id::int -> bucket_id)
-              scan t2
+      join on (ROW($0) between t.a::int and t2.f::int)
+        scan t
+        motion [policy: full, program: ReshardIfNeeded]
+          projection (t2.e::int -> e, t2.f::int -> f, t2.g::int -> g, t2.h::int -> h, t2.bucket_id::int -> bucket_id)
+            scan t2
     subquery $0:
       motion [policy: full, program: ReshardIfNeeded]
         scan
@@ -1075,13 +1045,12 @@ fn a_subquery_moved_into_the_on_of_a_pinned_join_stays_in_place() {
          WHERE x.a = 1 AND (y.a IN (SELECT b FROM t5 WHERE a = 1) OR x.b = 2)"
     ), @r"
     projection (x.a::int -> a)
-      selection (true::bool)
-        join on ((ROW(x.a::int, y.b::int) = ROW(1::int, 1::int) and y.a::int in ROW($0)) or ROW(x.a::int, x.b::int, y.b::int) = ROW(1::int, 2::int, 1::int))
-          scan t5 -> x
-          motion [policy: segment([ref(b)]), program: ReshardIfNeeded]
-            projection (y.bucket_id::int -> bucket_id, y.a::int -> a, y.b::int -> b)
-              selection (y.b::int = 1::int)
-                scan t5 -> y
+      join on ((ROW(x.a::int, y.b::int) = ROW(1::int, 1::int) and y.a::int in ROW($0)) or ROW(x.a::int, x.b::int, y.b::int) = ROW(1::int, 2::int, 1::int))
+        scan t5 -> x
+        motion [policy: segment([ref(b)]), program: ReshardIfNeeded]
+          projection (y.bucket_id::int -> bucket_id, y.a::int -> a, y.b::int -> b)
+            selection (y.b::int = 1::int)
+              scan t5 -> y
     subquery $0:
       scan
         projection (t5.b::int -> b)
@@ -1093,12 +1062,11 @@ fn a_subquery_moved_into_the_on_of_a_pinned_join_stays_in_place() {
          WHERE x.a = 1 AND (y.a IN (SELECT b FROM t5 WHERE a = 1) OR x.b = 2)"
     ), @r"
     projection (x.a::int -> a)
-      selection (true::bool)
-        join on ((x.b::int = y.b::int and x.a::int = 1::int and y.a::int in ROW($0)) or (x.b::int = y.b::int and ROW(x.a::int, x.b::int) = ROW(1::int, 2::int)))
-          scan t5 -> x
-          motion [policy: full, program: ReshardIfNeeded]
-            projection (y.bucket_id::int -> bucket_id, y.a::int -> a, y.b::int -> b)
-              scan t5 -> y
+      join on ((x.b::int = y.b::int and x.a::int = 1::int and y.a::int in ROW($0)) or (x.b::int = y.b::int and ROW(x.a::int, x.b::int) = ROW(1::int, 2::int)))
+        scan t5 -> x
+        motion [policy: full, program: ReshardIfNeeded]
+          projection (y.bucket_id::int -> bucket_id, y.a::int -> a, y.b::int -> b)
+            scan t5 -> y
     subquery $0:
       scan
         projection (t5.b::int -> b)
@@ -1182,13 +1150,12 @@ mod subquery_lists {
         );
         assert_snapshot!(logical(&plan), @r"
         projection (t5.a::int -> a)
-          selection (true::bool)
-            join on (true::bool)
-              scan t5
-                projection (t5.a::int -> a, t5.b::int -> b)
-                  selection (not ROW($1) + ROW($0) in ROW(t5.a::int, t5.b::int))
-                    scan t5
-              scan t3_2
+          join on (true::bool)
+            scan t5
+              projection (t5.a::int -> a, t5.b::int -> b)
+                selection (not ROW($1) + ROW($0) in ROW(t5.a::int, t5.b::int))
+                  scan t5
+            scan t3_2
         subquery $0:
           scan
             projection (max(y.b::int::int)::int -> col_1)
@@ -1255,11 +1222,10 @@ mod subquery_lists {
         );
         assert_snapshot!(logical(&plan), @r"
         projection (s.a::int -> a, s.b::int -> b, s.c::int -> c, s.d::int -> d)
-          selection (true::bool)
-            scan s
-              projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d)
-                selection ((t.c::int in ROW($3) and t.d::int in ROW($2) and (t.a::int in ROW($1) or t.b::int in ROW($0))))
-                  scan t
+          scan s
+            projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d)
+              selection ((t.c::int in ROW($3) and t.d::int in ROW($2) and (t.a::int in ROW($1) or t.b::int in ROW($0))))
+                scan t
         subquery $0:
           scan
             projection (u.e::int -> e)
@@ -1292,11 +1258,10 @@ mod subquery_lists {
         );
         assert_snapshot!(logical(&plan), @r"
         projection (s.a::int -> a, s.b::int -> b, s.c::int -> c, s.d::int -> d)
-          selection (true::bool)
-            scan s
-              projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d)
-                selection ((t.c::int in ROW($1) and t.d::int in ROW($0) and (t.a::int = 1::int or t.b::int = 2::int)))
-                  scan t
+          scan s
+            projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d)
+              selection ((t.c::int in ROW($1) and t.d::int in ROW($0) and (t.a::int = 1::int or t.b::int = 2::int)))
+                scan t
         subquery $0:
           scan
             projection (q.e::int -> e)
@@ -1328,10 +1293,9 @@ fn a_clause_sharing_one_reference_node_enters_the_on() {
       order by (c0::int asc, not c1::int is null, c1::int desc)
         scan
           projection (t1.c::int -> c0, t1.b::int -> c1)
-            selection (true::bool)
-              join on ((t1.b::int = t0.e::int and (t1.c::int = $1::int or t1.c::int = t1.c::int or t1.c::int = t1.a::int or t1.c::int = $2::int or t1.c::int = t1.c::int or t1.b::int >= t1.a::int)))
-                scan t2 -> t0
-                scan t -> t1
+            join on ((t1.b::int = t0.e::int and (t1.c::int = $1::int or t1.c::int = t1.c::int or t1.c::int = t1.a::int or t1.c::int = $2::int or t1.c::int = t1.c::int or t1.b::int >= t1.a::int)))
+              scan t2 -> t0
+              scan t -> t1
     ");
 }
 
@@ -1362,10 +1326,9 @@ fn lateral_function_filter_enters_the_on() {
     );
     assert_snapshot!(logical(&plan), @r"
     projection (g.value::int -> value)
-      selection (true::bool)
-        join on ((t.a::int = g.value::int and g.value::int > 1::int))
-          scan t
-          scan generate_series(1::int, t.c::int::int) -> g
+      join on ((t.a::int = g.value::int and g.value::int > 1::int))
+        scan t
+        scan generate_series(1::int, t.c::int::int) -> g
     ");
 }
 
@@ -1378,10 +1341,9 @@ fn function_filter_enters_the_on_like_table() {
     );
     assert_snapshot!(logical(&plan), @r"
     projection (g.value::int -> value)
-      selection (true::bool)
-        join on ((t.a::int = g.value::int and g.value::int > 1::int))
-          scan t
-          scan generate_series(1::int, 10::int) -> g
+      join on ((t.a::int = g.value::int and g.value::int > 1::int))
+        scan t
+        scan generate_series(1::int, 10::int) -> g
     ");
 }
 
@@ -1394,9 +1356,8 @@ fn folded_in_reading_one_operand_enters_the_on() {
     );
     assert_snapshot!(logical(&plan), @r"
     projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d, t2.e::int -> e, t2.f::int -> f, t2.g::int -> g, t2.h::int -> h)
-      selection (true::bool)
-        join on (false::bool = (t2.f::int > 0::int) or false::bool = (t2.f::int < 0::int))
-          scan t
-          scan t2
+      join on (false::bool = (t2.f::int > 0::int) or false::bool = (t2.f::int < 0::int))
+        scan t
+        scan t2
     ");
 }
