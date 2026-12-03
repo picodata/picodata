@@ -85,6 +85,25 @@ impl RestrictInfo {
         }
     }
 
+    /// A clause built by a pass that knows what it reads: `slots`, no
+    /// subquery, and whether it reads an unstable value. The same as
+    /// [`Plan::restrict_infos`] gives, without a walk of the clause.
+    #[cfg_attr(not(feature = "enrich_restrictions"), allow(dead_code))]
+    #[must_use]
+    pub(super) fn derived(
+        clause: NodeId,
+        slots: SmallVec<[Slot; 2]>,
+        reads_unstable_value: bool,
+    ) -> Self {
+        Self {
+            clause,
+            slots,
+            subqueries: SmallVec::new(),
+            reads_unstable_value,
+            rank: 0,
+        }
+    }
+
     /// The place of the clause in the order of the query as written; 0 for
     /// a clause the query does not state.
     #[must_use]

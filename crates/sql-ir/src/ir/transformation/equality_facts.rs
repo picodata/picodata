@@ -334,6 +334,10 @@ impl Ord for SlotKey {
     }
 }
 
+/// `(owner_rel, expr_id, one of its terms, its terms as written)` of each
+/// source equality recorded so far.
+type SourceList = Vec<(NodeId, NodeId, EqualityFactAtom, [SourceTerm; 2])>;
+
 #[derive(Eq, PartialEq, Hash)]
 enum EqualityFactAtom {
     Slot(SlotKey),
@@ -1184,9 +1188,7 @@ struct EqualityFactsBuilder {
     origins: AHashMap<NodeId, Vec<SlotKey>>,
     domain_roots: Vec<NodeId>,
     scoped: AHashMap<NodeId, ScopedFacts>,
-    /// `(owner_rel, expr_id, one of its terms, its terms as written)` of each
-    /// source equality, bound to its final class in `freeze`.
-    sources: Vec<(NodeId, NodeId, EqualityFactAtom, [SourceTerm; 2])>,
+    sources: SourceList,
 }
 
 impl EqualityFactsBuilder {
@@ -1283,17 +1285,16 @@ impl EqualityFactsBuilder {
         let classes = groups + self.origins.values().map(Vec::len).sum::<usize>();
         // Resolve each source's group before `into_groups` consumes the
         // union-find; its root is the one `into_groups` reports.
-        let sources: Vec<(NodeId, NodeId, UnionFindGroup, [SourceTerm; 2])> =
-            std::mem::take(&mut self.sources)
-                .into_iter()
-                .map(|(owner_rel, expr_id, atom, terms)| {
-                    let group = self
-                        .members
-                        .find(&atom)
-                        .expect("a source's terms are unioned before freeze");
-                    (owner_rel, expr_id, group, terms)
-                })
-                .collect();
+        let sources = std::mem::take(&mut self.sources);
+        let mut source_groups: SmallVec<[UnionFindGroup; 8]> =
+            SmallVec::with_capacity(sources.len());
+        for (_, _, atom, _) in &sources {
+            source_groups.push(
+                self.members
+                    .find(atom)
+                    .expect("a source's terms are unioned before freeze"),
+            );
+        }
 
         let mut root_to_class: AHashMap<UnionFindGroup, ClassId> =
             AHashMap::with_capacity_and_hasher(groups, equality_facts_hash_state());
@@ -1401,7 +1402,8 @@ impl EqualityFactsBuilder {
 
         let source_equalities: Box<[SourceEquality]> = sources
             .into_iter()
-            .map(|(owner_rel, expr_id, group, terms)| SourceEquality {
+            .zip(source_groups)
+            .map(|((owner_rel, expr_id, _, terms), group)| SourceEquality {
                 owner_rel,
                 expr_id,
                 class_id: root_to_class[&group],
@@ -2001,20 +2003,23 @@ impl<'p> EqualityAnalysis<'p> {
         // The whole per-node filter is one AND-region: every clause is a
         // conjunct.
         let clauses: Conjuncts = restr.clauses().iter().map(|c| c.clause()).collect();
-        // Only enrichment replaces source equalities; skip the bookkeeping
-        // when it is compiled out.
-        let mut sources = cfg!(feature = "enrich_restrictions").then(Vec::new);
-        let Facts(partition) = self.derive_conjuncts(&clauses, &[], domain, sources.as_mut())?
-        else {
+        // Only enrichment replaces source equalities; when it is compiled in,
+        // record them straight into the builder's list, which the derivation
+        // does not read.
+        let mut sources = std::mem::take(&mut self.builder.sources);
+        let recorded = sources.len();
+        let record = cfg!(feature = "enrich_restrictions").then_some((rel_id, &mut sources));
+        let outcome = self.derive_conjuncts(&clauses, &[], domain, record);
+        let Facts(partition) = outcome? else {
             // An unsatisfiable condition keeps every conjunct.
+            sources.truncate(recorded);
+            self.builder.sources = sources;
             self.dead_rels.push(rel_id);
             return Ok(());
         };
+        self.builder.sources = sources;
         for group in partition {
             self.builder.union_atoms(group);
-        }
-        for (expr_id, atom, terms) in sources.into_iter().flatten() {
-            self.builder.sources.push((rel_id, expr_id, atom, terms));
         }
         Ok(())
     }
@@ -2164,7 +2169,7 @@ impl<'p> EqualityAnalysis<'p> {
         conjuncts: &[NodeId],
         nulls_in: &[SlotKey],
         domain: DomainId,
-        mut sources: Option<&mut Vec<(NodeId, EqualityFactAtom, [SourceTerm; 2])>>,
+        mut sources: Option<(NodeId, &mut SourceList)>,
     ) -> Result<DeriveOutcome, SbroadError> {
         // Pass 1 collects slots that are known NULL via `IS NULL` (plus any
         // inherited from the enclosing conjunction); pass 2 then kills the whole
@@ -2267,7 +2272,7 @@ impl<'p> EqualityAnalysis<'p> {
                                 BucketNumber::No => (left_term.atom, right_term.atom, scalar),
                             };
 
-                        if let (true, Some(sources)) = (source, sources.as_deref_mut()) {
+                        if let (true, Some((owner, sources))) = (source, sources.as_mut()) {
                             // `a = a` (also through aliases of one column) and
                             // `$1 = $1` reject NULLs. Class connectivity alone
                             // does not preserve that check: keep these sources.
@@ -2275,7 +2280,7 @@ impl<'p> EqualityAnalysis<'p> {
                             let terms = SourceTerm::of(&left_atom).zip(SourceTerm::of(&right_atom));
                             if left_interned != self.builder.intern_atom(right_atom.clone()) {
                                 let (left, right) = terms.expect("a source has plain terms");
-                                sources.push((conjunct, left_interned, [left, right]));
+                                sources.push((*owner, conjunct, left_interned, [left, right]));
                             }
                         }
                         local.union(left_atom, right_atom);

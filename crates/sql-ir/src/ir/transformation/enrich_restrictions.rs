@@ -282,7 +282,10 @@ impl Plan {
         // Three phases, kept apart so the search never depends on the order of
         // already-inserted nodes: plan where each class emits (reads the tree),
         // build the predicate expressions, then apply the relational changes.
-        let Some(mut planned) = self.plan_enrichment(top_id, state)? else {
+        let planned = self.plan_enrichment(top_id, state);
+        // The tree changes from here on.
+        state.place_order.forget_parents();
+        let Some(mut planned) = planned? else {
             return Ok(self);
         };
         let replaced = std::mem::take(&mut planned.replaced);
@@ -447,13 +450,20 @@ impl Plan {
             )
         });
 
-        // Only column placement needs a parent map.
-        let parents = if candidates.iter().any(|(_, class, action)| {
+        // Only column placement needs a parent map: the one the walk for the
+        // ranks left, if it did.
+        let own_parents;
+        let parents = if !candidates.iter().any(|(_, class, action)| {
             !class.members.is_empty() && !matches!(action, ClassAction::Contradiction)
         }) {
-            self.rel_parents(top_id)
+            own_parents = AHashMap::new();
+            &own_parents
+        } else if let Some(parents) = state.place_order.parents() {
+            debug_assert_eq!(*parents, self.rel_parents(top_id), "stale parents");
+            parents
         } else {
-            AHashMap::new()
+            own_parents = self.rel_parents(top_id);
+            &own_parents
         };
         // Cache each source column's first output position per parent.
         // Shared across classes to avoid quadratic scans of wide outputs.
@@ -523,7 +533,7 @@ impl Plan {
                         class_id,
                         class,
                         pin,
-                        &parents,
+                        parents,
                         &mut lift_index,
                     )?
                     else {
@@ -556,7 +566,7 @@ impl Plan {
                             self.plan_class_pairs(
                                 class_id,
                                 class,
-                                &parents,
+                                parents,
                                 &mut lift_index,
                                 &mut stated_pairs,
                                 &mut pairs,
@@ -594,7 +604,7 @@ impl Plan {
                     self.plan_class_pairs(
                         class_id,
                         class,
-                        &parents,
+                        parents,
                         &mut lift_index,
                         &mut stated_pairs,
                         &mut planned.pairs,
@@ -1055,14 +1065,34 @@ impl Plan {
     ) -> Result<(Grouped, Vec<PlacedCheck>), SbroadError> {
         let mut grouped = Grouped::with_hasher(RepeatableState);
         let mut checks: Vec<PlacedCheck> = Vec::new();
-        // In conjunct order, analyzed together once the tree stops changing.
-        let mut built: Vec<(Placement, NodeId)> = Vec::new();
+        // The pin clauses read a column and a value the planning has typed:
+        // their infos are filled in here, with no walk of each clause.
+        let unstable_bind = |param: BindValue, ty: DerivedType| {
+            matches!(param, BindValue::Param(_)) && !ty.hashes_by_value()
+        };
+        let unstable_pin = |pin: &Pin| match pin {
+            // NULL equals nothing, so it routes no row by its form.
+            Pin::Const(value) => {
+                !matches!(value, Value::Null) && !value.get_type().hashes_by_value()
+            }
+            Pin::Param(param, ty) => unstable_bind(*param, *ty),
+        };
+        #[cfg(debug_assertions)]
+        let mut direct: Vec<RestrictInfo> = Vec::new();
         for class in stars {
+            let unstable_pin = unstable_pin(&class.pin);
             // Param checks before column pins, for a stable rendered conjunct order.
             if let Some((placement, params)) = class.params {
                 for (param, param_type) in params {
                     let check_id = self.make_param_check(param, param_type, &class.pin)?;
-                    built.push((placement, check_id));
+                    let info = RestrictInfo::derived(
+                        check_id,
+                        SmallVec::new(),
+                        unstable_pin || unstable_bind(param, param_type),
+                    );
+                    #[cfg(debug_assertions)]
+                    direct.push(info.clone());
+                    grouped.entry(placement).or_default().push(info);
                     checks.push(PlacedCheck {
                         domain_node: class.anchor,
                         placement,
@@ -1075,18 +1105,37 @@ impl Plan {
                 }
             }
             for col in &class.cols {
-                let eq_id = self.make_pin_eq(col.slot.rel_id, col.slot.pos, &class.pin)?;
-                // Analyzed as a source clause: it may read an unstable key.
-                built.push((col.placement, eq_id));
+                let (eq_id, col_type) =
+                    self.make_pin_eq(col.slot.rel_id, col.slot.pos, &class.pin)?;
+                // It may read an unstable key by its type alone: planning
+                // kept no column a type-changing cast computes.
+                let info = RestrictInfo::derived(
+                    eq_id,
+                    smallvec![col.slot],
+                    unstable_pin || !col_type.hashes_by_value(),
+                );
+                #[cfg(debug_assertions)]
+                direct.push(info.clone());
+                grouped.entry(col.placement).or_default().push(info);
             }
         }
+        #[cfg(debug_assertions)]
+        debug_assert_eq!(
+            self.restrict_infos(direct.iter().map(RestrictInfo::clause))?,
+            direct,
+            "enrich_restrictions: the info of a pin clause differs from the walked one"
+        );
+        // In conjunct order, analyzed together once the tree stops changing.
+        let mut built: Vec<(Placement, NodeId)> = Vec::with_capacity(pairs.len());
         for pair in pairs {
             let eq_id = self.make_col_eq(pair.left, pair.right)?;
             built.push((pair.placement, eq_id));
         }
-        let infos = self.restrict_infos(built.iter().map(|&(_, clause)| clause))?;
-        for ((placement, _), info) in built.into_iter().zip(infos) {
-            grouped.entry(placement).or_default().push(info);
+        if !built.is_empty() {
+            let infos = self.restrict_infos(built.iter().map(|&(_, clause)| clause))?;
+            for ((placement, _), info) in built.into_iter().zip(infos) {
+                grouped.entry(placement).or_default().push(info);
+            }
         }
         for (placement, domain_node) in empty {
             let false_id = self.add_const(Value::Boolean(false));
@@ -1771,14 +1820,14 @@ impl Plan {
         rel_id: NodeId,
         pos: usize,
         pin: &Pin,
-    ) -> Result<NodeId, SbroadError> {
+    ) -> Result<(NodeId, DerivedType), SbroadError> {
         let col_type = self.output_col_type(rel_id, pos)?;
         // TODO: should we save is_system flag
         let ref_id =
             self.nodes
                 .add_ref(ReferenceTarget::Single(rel_id), pos, col_type, None, false);
         let pin_id = self.make_pin(pin);
-        self.add_bool(ref_id, Bool::Eq, pin_id)
+        Ok((self.add_bool(ref_id, Bool::Eq, pin_id)?, col_type))
     }
 
     /// Build a detached `Reference(left) = Reference(right)`: two columns on one
