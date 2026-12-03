@@ -1361,3 +1361,42 @@ fn folded_in_reading_one_operand_enters_the_on() {
         scan t2
     ");
 }
+
+/// A block scans its arena once, before its first statement, for a
+/// `BETWEEN` to split: the one of a later statement is split all the same.
+#[test]
+fn a_block_splits_the_between_of_a_later_statement() {
+    use sql::ir::node::block::Block;
+    use sql::ir::node::BlockEntries;
+
+    let mut plan = sql_to_ir_without_bind(
+        r#"DO $$ BEGIN
+             DELETE FROM "t" WHERE "a" = 1;
+             DELETE FROM "t" WHERE "a" BETWEEN "b" AND 3;
+           END $$"#,
+        &[],
+    );
+    plan.optimize_block().unwrap();
+    let Block::Anonymous(block) = plan.get_block_node(plan.get_top().unwrap()).unwrap() else {
+        unreachable!("an anonymous block");
+    };
+    let last = *BlockEntries::new(&block.statements).last().unwrap().query;
+    let filters: Vec<NodeId> = PostOrder::new(&plan.nodes, |node| plan.nodes.rel_iter(node), last)
+        .relational()
+        .filter_map(|(_, rel)| match rel {
+            Relational::Selection(Selection { filter, .. }) => Some(*filter),
+            _ => None,
+        })
+        .collect();
+    assert!(!filters.is_empty(), "the DELETE keeps its filter");
+    for filter in filters {
+        let between = PostOrder::new(
+            &plan.nodes,
+            |node| plan.nodes.expr_iter(node, false),
+            filter,
+        )
+        .expressions()
+        .any(|(_, expr)| matches!(expr, Expression::Between(_)));
+        assert!(!between, "the BETWEEN of the last statement is split");
+    }
+}

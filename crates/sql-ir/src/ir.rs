@@ -217,6 +217,16 @@ fn node_is_not(msg: &'static str) -> SbroadError {
 }
 
 impl Nodes {
+    /// The bounds `(low, high)` of every `BETWEEN` node, in any tree: a scan
+    /// of the arena, far cheaper than a walk of the plan for one.
+    #[cfg_attr(not(feature = "enrich_restrictions"), allow(dead_code))]
+    pub(crate) fn between_bounds(&self) -> impl Iterator<Item = (NodeId, NodeId)> + '_ {
+        self.arena32.iter().filter_map(|node| match node {
+            Node32::Between(Between { low, high, .. }) => Some((*low, *high)),
+            _ => None,
+        })
+    }
+
     /// Memoized column counts of the relational nodes.
     pub(crate) fn columns_len_memo(&self) -> &ColumnsLenMemo {
         &self.columns_len_memo

@@ -310,6 +310,11 @@ pub struct PlanningState {
     /// move, see `Plan::restrictions_are_settled`.
     #[cfg(feature = "enrich_restrictions")]
     pub(in crate::ir::transformation) settled: bool,
+    /// Whether a `BETWEEN` the statement may split is in the arena, see
+    /// `Plan::split_between_conjuncts_in_subtree`. A block tells it once for
+    /// all its statements; unknown, each statement scans the arena itself.
+    #[cfg(feature = "enrich_restrictions")]
+    pub(in crate::ir::transformation) betweens: Option<bool>,
     /// The `Selection`s whose filter enrichment or the push-down left a bare
     /// `true`, see `Plan::drop_emptied_filters`.
     #[cfg(feature = "enrich_restrictions")]
@@ -545,7 +550,7 @@ impl Plan {
         // Build per-node restrictions over the raw boolean tree (before DNF blow-up).
         stage!(Stage::Restrictions, {
             #[cfg(feature = "enrich_restrictions")]
-            plan.split_between_conjuncts_in_subtree(top_id)?;
+            plan.split_between_conjuncts_in_subtree(top_id, state.betweens)?;
             plan.analyze_restrictions_in_subtree(top_id, state)?
         });
         stage!(
@@ -710,9 +715,19 @@ impl Plan {
             panic!("can't opmitize {block:?} as block");
         };
 
-        fn optimize_block_subtree(plan: &mut Plan, query: &mut NodeId) -> Result<(), SbroadError> {
+        fn optimize_block_subtree(
+            plan: &mut Plan,
+            query: &mut NodeId,
+            #[cfg_attr(not(feature = "enrich_restrictions"), allow(unused_variables))]
+            betweens: bool,
+        ) -> Result<(), SbroadError> {
             plan.set_top(*query).expect("top node can't be missed");
-            plan.optimize_subtree(*query)?;
+            let mut state = PlanningState::default();
+            #[cfg(feature = "enrich_restrictions")]
+            {
+                state.betweens = Some(betweens);
+            }
+            plan.run_passes_before(*query, Stage::End, &mut state)?;
             eliminate_motions_in_subtree(plan, *query)?;
             let new_top = plan.get_top().expect("just set");
             *query = new_top;
@@ -727,8 +742,14 @@ impl Plan {
             Ok(())
         }
 
+        // The arena holds every statement: one scan for all of them. No pass
+        // adds a `BETWEEN` to a statement yet to plan.
+        #[cfg(feature = "enrich_restrictions")]
+        let betweens = self.may_split_between();
+        #[cfg(not(feature = "enrich_restrictions"))]
+        let betweens = false;
         for entry in BlockEntriesMut::new(&mut statements) {
-            entry.with(|query| optimize_block_subtree(self, query))?;
+            entry.with(|query| optimize_block_subtree(self, query, betweens))?;
         }
         // One proof holds the routes of every statement.
         #[cfg(debug_assertions)]
