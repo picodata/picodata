@@ -591,6 +591,9 @@ fn dispatch_bound_statement_impl<'p>(
         let call = {
             let ir_plan = query.get_exec_plan().get_ir_plan();
             check_routine_privileges(ir_plan)?;
+            // The statements of an anonymous block are in the block plan.
+            // A procedure body is checked when it is dispatched below.
+            check_table_privileges(ir_plan)?;
             let top_id = ir_plan.get_top()?;
             // An anonymous block is taken from the plan in `ExecutingQuery::dispatch`.
             match ir_plan.get_block_node(top_id)? {

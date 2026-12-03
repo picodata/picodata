@@ -110,6 +110,41 @@ def test_sql_inside_session_su(cluster: Cluster):
         assert "Read access to space 'secret' is denied for user 'alice'" in res["err"]
 
 
+def test_anonymous_block_checks_table_privileges(cluster: Cluster):
+    i1 = cluster.add_instance()
+    i1.sql(f""" CREATE USER alice WITH PASSWORD '{VALID_PASSWORD}' USING chap-sha1 """)
+    for distribution in ("GLOBALLY", "BY (id)"):
+        suffix = "g" if distribution == "GLOBALLY" else "s"
+        secret, writable = f"secret_{suffix}", f"writable_{suffix}"
+        for table in (secret, writable):
+            i1.sql(f"CREATE TABLE {table} (id INT PRIMARY KEY, a INT) DISTRIBUTED {distribution}")
+            i1.sql(f"INSERT INTO {table} VALUES (1, 1)")
+        i1.sql(f"GRANT WRITE ON TABLE {writable} TO alice", sudo=True)
+
+        def block_as_alice(body: str):
+            return i1.sql(f"DO $$ BEGIN {body} END $$", user="alice", password=VALID_PASSWORD)
+
+        with pytest.raises(TarantoolError, match=f"Read access to space '{secret}' is denied for user 'alice'"):
+            block_as_alice(f"RETURN QUERY SELECT * FROM {secret} WHERE id = 1;")
+        with pytest.raises(TarantoolError, match=f"Write access to space '{secret}' is denied for user 'alice'"):
+            block_as_alice(f"INSERT INTO {secret} VALUES (2, 2);")
+        # As outside a block, UPDATE and DELETE need Read and Write.
+        with pytest.raises(TarantoolError, match=f"Read access to space '{writable}' is denied for user 'alice'"):
+            block_as_alice(f"UPDATE {writable} SET a = 2 WHERE id = 1;")
+        with pytest.raises(TarantoolError, match=f"Read access to space '{writable}' is denied for user 'alice'"):
+            block_as_alice(f"DELETE FROM {writable} WHERE id = 1;")
+        # A statement that is not permitted stops the whole block.
+        with pytest.raises(TarantoolError, match=f"Read access to space '{secret}' is denied for user 'alice'"):
+            block_as_alice(f"RETURN QUERY SELECT * FROM {secret} WHERE id = 3; INSERT INTO {writable} VALUES (3, 3);")
+        assert i1.sql(f"SELECT * FROM {secret}") == [[1, 1]]
+        assert i1.sql(f"SELECT * FROM {writable}") == [[1, 1]]
+
+        block_as_alice(f"INSERT INTO {writable} VALUES (2, 2);")
+        i1.sql(f"GRANT READ ON TABLE {writable} TO alice", sudo=True)
+        block_as_alice(f"UPDATE {writable} SET a = 3 WHERE id = 2;")
+        assert block_as_alice(f"RETURN QUERY SELECT * FROM {writable} WHERE id = 2;") == [[2, 3]]
+
+
 def test_acl_basic(cluster: Cluster):
     i1, *_ = cluster.deploy(instance_count=4, init_replication_factor=2)
 
