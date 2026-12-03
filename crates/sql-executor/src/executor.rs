@@ -45,6 +45,7 @@ use sql_protocol::dml::insert::ConflictPolicy;
 use std::io;
 use std::rc::Rc;
 use tarantool::msgpack;
+use tarantool::space::SpaceId;
 use vdbe::{SharedStmt, SqlError};
 
 pub mod bucket_discovery;
@@ -357,8 +358,13 @@ where
                 unreachable!("plan.is_block() returned true, but top is {block:?}")
             };
 
-            let is_global_txn = self.exec_plan.get_ir_plan().block_has_global_dml(&block)?;
-            let buckets = if is_global_txn {
+            let ir_plan = self.exec_plan.get_ir_plan();
+            let global_txn_tables: Option<Vec<SpaceId>> = if ir_plan.block_has_global_dml(&block)? {
+                Some(ir_plan.relations.tables.values().map(|t| t.id).collect())
+            } else {
+                None
+            };
+            let buckets = if global_txn_tables.is_some() {
                 Buckets::Any
             } else {
                 self.calculate_block_buckets(&block)?
@@ -373,7 +379,7 @@ where
                 &self.exec_plan,
                 block,
                 &buckets,
-                is_global_txn,
+                global_txn_tables.as_deref(),
                 port,
             );
         }

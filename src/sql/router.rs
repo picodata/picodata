@@ -834,7 +834,7 @@ impl Vshard for Tier {
         block: BlockExecData,
         buckets: &Buckets,
         request_id: &str,
-        is_global_txn: bool,
+        global_txn_tables: Option<&[SpaceId]>,
         deadline: Option<Instant>,
         port: &mut impl Port<'p>,
     ) -> Result<(), SbroadError> {
@@ -845,7 +845,7 @@ impl Vshard for Tier {
             block,
             buckets,
             request_id,
-            is_global_txn,
+            global_txn_tables,
             deadline,
             &self.name,
         )

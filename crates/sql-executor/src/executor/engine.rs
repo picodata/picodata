@@ -517,9 +517,10 @@ pub trait Vshard: Sharding {
     /// bucket. `write_metadata` tells whether `metadata` goes into the port
     /// before the rows.
     ///
-    /// `is_global_txn` marks a block containing DML on global tables; such
-    /// blocks are committed through the router's CAS-based path instead of
-    /// being executed on a storage. `deadline` can only make the default
+    /// `global_txn_tables` is `Some` for a block containing DML on global
+    /// tables; such blocks are committed through the router's CAS-based path
+    /// instead of being executed on a storage. It holds the ids of all tables
+    /// of the block, system tables included. `deadline` can only make the default
     /// query timeout shorter.
     #[allow(clippy::too_many_arguments)]
     fn exec_block_on_buckets<'p>(
@@ -529,7 +530,7 @@ pub trait Vshard: Sharding {
         block: BlockExecData,
         buckets: &Buckets,
         request_id: &str,
-        is_global_txn: bool,
+        global_txn_tables: Option<&[SpaceId]>,
         deadline: Option<Instant>,
         port: &mut impl Port<'p>,
     ) -> Result<(), SbroadError>;

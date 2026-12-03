@@ -1417,7 +1417,7 @@ impl Vshard for RouterRuntimeMock {
         _block: BlockExecData,
         _buckets: &Buckets,
         _request_id: &str,
-        _is_global_txn: bool,
+        _global_txn_tables: Option<&[SpaceId]>,
         _deadline: Option<Instant>,
         _port: &mut impl Port<'p>,
     ) -> Result<(), SbroadError> {

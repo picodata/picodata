@@ -64,11 +64,13 @@ pub(crate) fn execute_global_txn_block<'p>(
     metadata: &[MetadataColumn],
     write_metadata: bool,
     block: BlockExecData,
+    tables: &[SpaceId],
     deadline: Instant,
 ) -> Result<(), SbroadError> {
-    let space_ids = user_space_ids(&block);
+    let space_ids = user_space_ids(tables);
+    let ranges = predicate_ranges(tables);
     let rows = retry_global_cas("global txn block", Some(deadline), || {
-        global_txn_attempt(&block, &space_ids, deadline)
+        global_txn_attempt(&block, &space_ids, &ranges, deadline)
     })
     .map_err(into_sbroad_error)?;
 
@@ -97,6 +99,7 @@ fn into_sbroad_error(e: Error) -> SbroadError {
 fn global_txn_attempt(
     block: &BlockExecData,
     space_ids: &[SpaceId],
+    ranges: &[cas::Range],
     deadline: Instant,
 ) -> Result<Vec<Vec<u8>>, Error> {
     let current_user = effective_user_id();
@@ -121,16 +124,11 @@ fn global_txn_attempt(
 
     crate::error_injection!(block "BLOCK_GLOBAL_TXN_BEFORE_CAS");
 
-    // The predicate must cover the *read* set as well as the write set:
-    // writes may depend on reads through LET/IF control flow. Cover every
-    // global table the block references with a whole-table range.
-    let ranges: Vec<cas::Range> = space_ids.iter().copied().map(cas::Range::new).collect();
-
     // CAS must be done under admin as it accesses system spaces; the
     // operation itself is still checked against `current_user`.
     with_su(ADMIN_ID, || -> Result<(), Error> {
         let op = Op::BatchDml { ops };
-        let predicate = cas::Predicate::new(raft_index, ranges);
+        let predicate = cas::Predicate::new(raft_index, ranges.to_vec());
         let cas_req = cas::Request::new(op, predicate, current_user)?;
         let res = cas::compare_and_swap_and_wait(&cas_req, deadline)?;
         res.no_retries()?;
@@ -141,14 +139,20 @@ fn global_txn_attempt(
     Ok(rows)
 }
 
-/// The global tables of the block without the system tables. A block cannot
-/// write a system table, and the governor writes some of them often: a
-/// predicate range on such a table would make the block conflict again and
-/// again.
-fn user_space_ids(block: &BlockExecData) -> Vec<SpaceId> {
-    block
-        .table_versions
-        .keys()
+/// The CAS predicate ranges of the block.
+///
+/// The predicate must cover the *read* set as well as the write set: writes
+/// may depend on reads through LET/IF control flow. Cover every table the
+/// block references, system tables included, with a whole-table range.
+fn predicate_ranges(tables: &[SpaceId]) -> Vec<cas::Range> {
+    tables.iter().copied().map(cas::Range::new).collect()
+}
+
+/// The tables that get a capture trigger: the global tables of the block
+/// without the system tables, because a block cannot write a system table.
+fn user_space_ids(tables: &[SpaceId]) -> Vec<SpaceId> {
+    tables
+        .iter()
         .copied()
         .filter(|id| !SYSTEM_TABLES_ID_RANGE.contains(id))
         .collect()

@@ -62,6 +62,7 @@ use tarantool::msgpack;
 use tarantool::msgpack::rmp;
 use tarantool::msgpack::{decode_from_read, Context, Decode, DecodeError};
 use tarantool::msgpack::{Encode, EncodeError};
+use tarantool::space::SpaceId;
 
 pub mod vshard;
 
@@ -1281,7 +1282,7 @@ pub fn dispatch_block<'p>(
     plan: &ExecutionPlan,
     block: AnonymousBlock,
     buckets: &Buckets,
-    is_global_txn: bool,
+    global_txn_tables: Option<&[SpaceId]>,
     port: &mut impl Port<'p>,
 ) -> Result<(), SbroadError> {
     let tier = {
@@ -1358,7 +1359,7 @@ pub fn dispatch_block<'p>(
         exec_block,
         buckets,
         &request_id,
-        is_global_txn,
+        global_txn_tables,
         plan.deadline(),
         port,
     )

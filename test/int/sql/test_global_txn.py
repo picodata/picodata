@@ -282,11 +282,10 @@ def test_global_block_row_limit(cluster: Cluster):
     assert i1.sql("SELECT id FROM gt ORDER BY id") == [[4], [5]]
 
 
-def test_global_block_ignores_system_table_writes(cluster: Cluster):
+def test_global_block_conflicts_with_system_table_write(cluster: Cluster):
     """
-    A block that reads a system table does not conflict with a concurrent
-    write to it: the governor writes some system tables often, and the
-    block would retry until it times out.
+    A block that reads a system table and writes a global table conflicts
+    with a concurrent write to the system table and runs again.
     """
     [i1] = cluster.deploy(instance_count=1)
     i1.sql("CREATE TABLE gt (id INT PRIMARY KEY, val INT) DISTRIBUTED GLOBALLY")
@@ -323,9 +322,9 @@ def test_global_block_ignores_system_table_writes(cluster: Cluster):
     thread.join()
 
     assert errors == []
-    assert not retried.matched
-    [[val]] = i1.sql("SELECT val FROM gt WHERE id = 1")
-    assert val > 0
+    assert retried.matched
+    [[count]] = i1.sql("SELECT count(*) FROM _pico_db_config", sudo=True)
+    assert i1.sql("SELECT val FROM gt WHERE id = 1") == [[count]]
 
 
 def test_global_block_query_metric(cluster: Cluster):

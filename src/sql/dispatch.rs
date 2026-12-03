@@ -61,6 +61,7 @@ use std::rc::{Rc, Weak};
 use std::time::Duration;
 use tarantool::fiber::Mutex;
 use tarantool::session::with_su;
+use tarantool::space::SpaceId;
 use tarantool::time::Instant;
 use tarantool::tuple::{Tuple, TupleBuilder};
 
@@ -736,7 +737,7 @@ pub(crate) fn block_dispatch<'p>(
     block: BlockExecData,
     buckets: &Buckets,
     request_id: &str,
-    is_global_txn: bool,
+    global_txn_tables: Option<&[SpaceId]>,
     deadline_override: Option<Instant>,
     tier: &str,
 ) -> Result<(), SbroadError> {
@@ -744,7 +745,7 @@ pub(crate) fn block_dispatch<'p>(
     if let Some(deadline_override) = deadline_override {
         deadline = deadline.min(deadline_override);
     }
-    if is_global_txn {
+    if let Some(tables) = global_txn_tables {
         // The block writes to global tables: dry-run it locally and commit
         // the captured effects through CAS.
         return global_txn::execute_global_txn_block(
@@ -752,6 +753,7 @@ pub(crate) fn block_dispatch<'p>(
             &metadata,
             write_metadata,
             block,
+            tables,
             deadline,
         );
     }
