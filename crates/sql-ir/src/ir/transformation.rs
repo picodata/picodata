@@ -310,6 +310,10 @@ pub struct PlanningState {
     /// move, see `Plan::restrictions_are_settled`.
     #[cfg(feature = "enrich_restrictions")]
     pub(in crate::ir::transformation) settled: bool,
+    /// The `Selection`s whose filter enrichment or the push-down left a bare
+    /// `true`, see `Plan::drop_emptied_filters`.
+    #[cfg(feature = "enrich_restrictions")]
+    pub(in crate::ir::transformation) emptied: Vec<NodeId>,
 }
 
 impl PlanningState {

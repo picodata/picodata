@@ -95,10 +95,9 @@ fn pushed_down_conjunct_fixes_the_key_where_it_lands() {
     let query = "SELECT count(*) FROM t5 AS l JOIN global_t AS g ON true WHERE l.a = 1";
     insta::assert_snapshot!(explain_logical(&optimized(query, 0)).unwrap(), @r"
     projection (count(*)::int -> col_1)
-      selection (true::bool)
-        join on (l.a::int = 1::int)
-          scan t5 -> l
-          scan global_t -> g
+      join on (l.a::int = 1::int)
+        scan t5 -> l
+        scan global_t -> g
     ");
     assert!(single_node(query, &[]));
 }
