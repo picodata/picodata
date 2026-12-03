@@ -119,7 +119,7 @@ pub const CATALOG_UPGRADE_LIST: &'static [(
     // the released binaries have already run the older blocks, so editing
     // them would not take effect on the clusters which already passed them.
     (
-        "26.2.2",
+        "26.1.7",
         &[
             // Which raft state must survive a host crash.
             ("sql", "ALTER SYSTEM RESET raft_wal_mode"),
