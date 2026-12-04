@@ -1216,7 +1216,7 @@ impl Plan {
         // local SQL. The copy has the shape of the clause, walked side by side.
         let mut stack = vec![(clause, moved)];
         while let Some((old, new)) = stack.pop() {
-            if let Some(origin) = self.in_list_origin(old)? {
+            if let Some(origin) = self.in_list_origin(old, None)? {
                 let moved_origin = self.relocate_expr(origin, columns)?;
                 self.undo.add(moved_origin, new);
                 continue;

@@ -278,7 +278,7 @@ impl Plan {
                 let infos = self.restrict_infos(parts.iter().copied())?;
                 (self.and_of(parts)?, infos)
             };
-            self.remember_in_lists(condition, infos.iter().map(RestrictInfo::clause))?;
+            self.remember_in_lists_of(condition, &infos)?;
             match self.get_mut_relation_node(owner)? {
                 MutRelational::Selection(Selection { filter, .. }) => *filter = condition,
                 MutRelational::Join(Join { condition: on, .. }) => *on = condition,
