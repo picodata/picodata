@@ -1692,7 +1692,8 @@ fn union_on_one_shard_under_union() {
 }
 
 /// Run shapes where `add_motions` rewrites or reads processed subtrees again.
-/// Debug builds check cached bucket proofs against the current plan.
+/// Debug builds check cached bucket proofs and UNION verdicts against the
+/// current plan.
 #[test]
 fn motions_cache_matches_recomputation() {
     for query in [

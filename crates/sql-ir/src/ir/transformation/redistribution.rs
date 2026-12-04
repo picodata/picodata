@@ -5,7 +5,7 @@ use itertools::Itertools;
 use serde::{Deserialize, Serialize};
 use smol_str::{format_smolstr, SmolStr};
 use std::cmp::Ordering;
-use std::collections::{hash_map::Entry, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::fmt::Display;
 use std::rc::Rc;
 
@@ -335,8 +335,9 @@ struct Strategy {
 struct MotionsCache {
     /// Routing proofs, including unknown placement at a motion boundary.
     single_node: AHashMap<NodeId, BucketProof>,
-    /// Whether a planned subtree computes a scalar aggregate in its storage stage.
-    shard_scalar_aggregates: AHashMap<NodeId, bool>,
+    /// Whether a union will still expose a one-stage scalar aggregate on the
+    /// storages after the strategy returned by `resolve_union_conflicts` is applied.
+    union_aggregates: AHashMap<NodeId, bool>,
     /// Facts routes and single-node decisions, see `bucket::facts_route`.
     facts_proof: FactsProof,
     /// A node of each bind value, see `Plan::facts_bound_node`. Built on the
@@ -2947,6 +2948,7 @@ impl Plan {
                 );
             }
         }
+        cache.union_aggregates.insert(rel_id, shares_one_bucket);
         Ok(map)
     }
 
@@ -3026,63 +3028,41 @@ impl Plan {
     /// Whether the stage computing `rel_id` also computes a scalar aggregate
     /// (no GROUP BY) one-stage on the storages. Such an aggregate yields a row
     /// on a shard with empty input. Stops at nodes computed elsewhere: the
-    /// inputs of Segment / Full motions and Single / Global subtrees.
+    /// inputs of Segment / Full motions and Single / Global subtrees. A union
+    /// already resolved answers from the cache.
     fn has_shard_scalar_aggregate(
         &self,
         rel_id: NodeId,
-        cache: &mut MotionsCache,
+        cache: &MotionsCache,
     ) -> Result<bool, SbroadError> {
-        self.cached_subtree_verdict(rel_id, &mut cache.shard_scalar_aggregates, |id| {
-            self.shard_scalar_aggregate_of_node(id)
-        })
-    }
-
-    /// Check a subtree once per node. A node with no verdict inherits the
-    /// logical OR of its children's verdicts.
-    fn cached_subtree_verdict(
-        &self,
-        rel_id: NodeId,
-        verdicts: &mut AHashMap<NodeId, bool>,
-        of_node: impl Fn(NodeId) -> Result<Option<bool>, SbroadError>,
-    ) -> Result<bool, SbroadError> {
-        let mut id = rel_id;
-        let mut path = Vec::new();
-        'visit: loop {
-            let found = match verdicts.entry(id) {
-                Entry::Occupied(entry) => *entry.get(),
-                Entry::Vacant(entry) => {
-                    let found = match of_node(id)? {
-                        Some(found) => found,
-                        None => {
-                            let mut children = self.nodes.rel_iter(id);
-                            if let Some(child) = children.next() {
-                                path.push((id, children));
-                                id = child;
-                                continue;
-                            }
-                            false
-                        }
-                    };
-                    entry.insert(found);
-                    found
-                }
-            };
-            // A positive result settles every ancestor on the path. A negative
-            // result settles a parent only after all its children are checked.
-            if found {
-                verdicts.extend(path.into_iter().map(|(parent, _)| (parent, true)));
-                return Ok(true);
+        let mut stack = vec![rel_id];
+        // CTE subtrees are shared: visit each node once.
+        let mut seen = AHashSet::new();
+        while let Some(id) = stack.pop() {
+            if !seen.insert(id) {
+                continue;
             }
-            while let Some((parent, children)) = path.last_mut() {
-                if let Some(child) = children.next() {
-                    id = child;
-                    continue 'visit;
+            if let Some(&exposed) = cache.union_aggregates.get(&id) {
+                // Recompute the verdict from the union's current subtree,
+                // after its strategy was applied, without the cache.
+                #[cfg(debug_assertions)]
+                debug_assert_eq!(
+                    exposed,
+                    self.has_shard_scalar_aggregate(id, &MotionsCache::default())?,
+                    "stale union aggregate verdict cached for {id:?}"
+                );
+                if exposed {
+                    return Ok(true);
                 }
-                verdicts.insert(*parent, false);
-                path.pop();
+                continue;
             }
-            return Ok(false);
+            match self.shard_scalar_aggregate_of_node(id)? {
+                Some(true) => return Ok(true),
+                Some(false) => continue,
+                None => stack.extend(self.nodes.rel_iter(id)),
+            }
         }
+        Ok(false)
     }
 
     /// Set the distribution improved by subqueries or derive it from the output.
@@ -3303,11 +3283,6 @@ impl Plan {
                         &mut cache,
                         state,
                     )?;
-                    // The projection may have checked its GROUP BY or HAVING
-                    // before adding the motions for its final stage.
-                    for child in group_by.into_iter().chain(having) {
-                        cache.shard_scalar_aggregates.remove(&child);
-                    }
                 }
                 RelOwned::ScanFunction(ScanFunction { function, .. }) => {
                     // Every instance must compute the same rows, so the
