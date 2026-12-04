@@ -221,8 +221,7 @@ fn encode_insert(data: &TupleInsertData) -> Vec<u8> {
 
 /// The plan of a query with one motion to the router after
 /// `materialize_subtree`: the motion comes as a vtable of `count` rows. Then come the steps of
-/// `ExecutingQuery::dispatch` up to the protocol data; `normalize_for_dispatch`
-/// does nothing for `Buckets::All`.
+/// `ExecutingQuery::dispatch` up to the protocol data.
 fn materialized_plan(sql: &str, params: Vec<Value>, count: usize) -> ExecutionPlan {
     let router = router();
     let mut query = ExecutingQuery::from_text_and_params(&router, sql, params).unwrap();

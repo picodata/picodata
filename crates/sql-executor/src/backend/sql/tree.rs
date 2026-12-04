@@ -1,6 +1,6 @@
 use super::ir;
 use crate::errors::{Action, Entity, SbroadError};
-use crate::executor::ir::{ExecutionPlan, SerializeAsEmptyState};
+use crate::executor::ir::{reads_global_once, ExecutionPlan};
 use crate::ir::columns::RelColumn;
 use crate::ir::expression::{FunctionFeature, TrimKind};
 use crate::ir::helpers::{formatted_tabulate, writeln_with_tabulation};
@@ -120,6 +120,9 @@ pub enum SyntaxData {
     PlanId(NodeId),
     /// parameter (a wrapper over a plan constants)
     Parameter(NodeId, usize),
+    /// The flag parameter of the motions of `reads_global_once`, after the
+    /// constants and the bucket filter.
+    GlobalReadFlag,
     /// Same as `Parameter`, but renders as `:N` instead of `$N`. Used by the
     /// block-VDBE path so tarantool's local SQL frontend produces named bind
     /// variables (`:N`), which is the form picodata's block patcher in
@@ -496,6 +499,14 @@ impl SyntaxNode {
         }
     }
 
+    fn new_global_read_flag() -> Self {
+        SyntaxNode {
+            data: SyntaxData::GlobalReadFlag,
+            left: None,
+            right: Vec::new(),
+        }
+    }
+
     fn new_parameter(id: NodeId, param_idx: usize) -> Self {
         SyntaxNode {
             data: SyntaxData::Parameter(id, param_idx),
@@ -847,21 +858,9 @@ impl<'p> SyntaxPlan<'p> {
                 .get_ir_plan()
                 .get_relation_node(motion_to_fix_id)
                 .expect("Plan node expected for popping.");
-            if let Relational::Motion(Motion {
-                policy, program, ..
-            }) = motion_to_fix_node
-            {
-                let empty_table_state = self
-                    .plan
-                    .effective_serialize_as_empty_state(motion_to_fix_id, program);
-                if empty_table_state.is_enabled() {
-                    // In `add_motion` we've created an `Inline` node for that case.
-                    return sn_id;
-                }
-                let vtable_alias = if policy.is_local() && empty_table_state.is_disabled() {
-                    // We don't want to generate a `SyntaxData::VTable` node
-                    // in case of Local policy with disabled SerializeAsEmptyTable.
-                    // See `add_motion` function for details.
+            if let Relational::Motion(Motion { program, .. }) = motion_to_fix_node {
+                let vtable_alias = if reads_global_once(program) {
+                    // `add_motion` renders the child of such a motion in place.
                     return sn_id;
                 } else {
                     if !self.plan.contains_vtable_for_motion(motion_to_fix_id) {
@@ -1286,7 +1285,7 @@ impl<'p> SyntaxPlan<'p> {
     }
 
     fn add_motion(&mut self, id: NodeId) {
-        let (plan, motion) = self.prologue_rel(id);
+        let (_, motion) = self.prologue_rel(id);
         let Relational::Motion(Motion {
             policy, program, ..
         }) = motion
@@ -1316,35 +1315,28 @@ impl<'p> SyntaxPlan<'p> {
             }
         }
 
-        let empty_table_state = self.plan.effective_serialize_as_empty_state(id, program);
-        if empty_table_state != SerializeAsEmptyState::Absent {
-            if empty_table_state.is_enabled() {
-                let columns = plan.columns_of(id).expect("motion columns");
-                // We need to preserve types when doing `select null`,
-                // otherwise tarantool will cast it to `scalar`.
-                // We also need to preserve column names via aliases.
-                let mut select_columns = Vec::with_capacity(columns.len());
-                for column in columns {
-                    let column = column.expect("motion column");
-                    let null_expr = if let Some(col_type) = column.r#type.get() {
-                        format_smolstr!("null::{col_type}")
-                    } else {
-                        SmolStr::from("null")
-                    };
-                    select_columns.push(format_smolstr!(
-                        "{null_expr} as \"{name}\"",
-                        name = column.name
-                    ));
-                }
-                let empty_select =
-                    format_smolstr!("select {} where false", select_columns.join(","));
-                let inline = SyntaxNode::new_inline(&empty_select);
-                let inline_sn_id = self.nodes.push_sn_non_plan(inline);
-                let sn = SyntaxNode::new_pointer(id, None, vec![inline_sn_id]);
-
-                // Append an empty table select instead of motion.
-                self.nodes.push_sn_plan(sn);
-            }
+        if reads_global_once(program) {
+            let child_id = first_child.expect("MOTION child");
+            let child_sn_id = self.pop_from_stack(child_id, id);
+            // The LIMIT stops tarantool from flattening the wrapper into an
+            // aggregate, which would test the flag only after the aggregation.
+            // The part becomes a co-routine that a false flag never starts.
+            // Only an aggregate needs it: on a plain part the LIMIT would stop
+            // the push-down of outer predicates and cost opcodes per row.
+            let (open, close) = if self.plan.aggregates_locally(child_id, self.snapshot) {
+                (
+                    "SELECT * FROM ( SELECT * FROM (",
+                    ") LIMIT 9223372036854775807 ) WHERE",
+                )
+            } else {
+                ("SELECT * FROM (", ") WHERE")
+            };
+            let arena = &mut self.nodes;
+            let open = arena.push_sn_non_plan(SyntaxNode::new_inline(open));
+            let close = arena.push_sn_non_plan(SyntaxNode::new_inline(close));
+            let flag = arena.push_sn_non_plan(SyntaxNode::new_global_read_flag());
+            let sn = SyntaxNode::new_pointer(id, Some(open), vec![child_sn_id, close, flag]);
+            arena.push_sn_plan(sn);
             return;
         }
 
@@ -2790,19 +2782,14 @@ impl<'p> SyntaxPlan<'p> {
         sp.snapshot = snapshot;
         let ir_plan = plan.get_ir_plan();
 
-        // A motion is a leaf when its subtree is already materialized or is
-        // serialized as an empty table. The text writes a subquery once for the
-        // row of its columns, so only the reference to the first one goes into it.
+        // A motion is a leaf when its subtree is already materialized. The text
+        // writes a subquery once for the row of its columns, so only the
+        // reference to the first one goes into it.
         let is_leaf = |id, node: &Node| match node {
             Node::Expression(Expression::SubQueryReference(SubQueryReference {
                 position, ..
             })) => *position != 0,
-            Node::Relational(Relational::Motion(Motion { program, .. })) => {
-                plan.is_effective_motion_leaf(id)
-                    || plan
-                        .effective_serialize_as_empty_state(id, program)
-                        .is_enabled()
-            }
+            Node::Relational(Relational::Motion(_)) => plan.is_effective_motion_leaf(id),
             _ => false,
         };
 

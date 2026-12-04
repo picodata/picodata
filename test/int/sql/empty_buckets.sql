@@ -143,7 +143,7 @@ EXPLAIN SELECT 1 UNION ALL SELECT a FROM t WHERE false;
 ──────────────────────────────────────────────────────────────────────
 ''
 union all
-  motion [policy: local, program: SerializeAsEmptyTable(true)]
+  motion [policy: local, program: SerializeAsEmptyTable]
     projection (1::int -> col_1)
   projection (t.a::int -> a)
     selection (false::bool)
@@ -167,11 +167,12 @@ EXPLAIN (RAW, BUCKETS) SELECT 1 UNION ALL SELECT a FROM t WHERE false;
 │ 1. Query (ROUTER) │
 ╰───────────────────╯
 ''
-SELECT 1::int as "col_1" UNION ALL SELECT "t"."a" FROM "t" WHERE false::bool
+SELECT * FROM ( SELECT 1::int as "col_1") WHERE true UNION ALL SELECT "t"."a" FROM "t" WHERE false::bool
 ''
 plan:
-    [2] SCAN TABLE t (~1048576 rows)
-    [0] COMPOUND SUBQUERIES 1 AND 2 (UNION ALL)
+    [1] SCAN SUBQUERY 2 (~1 row)
+    [3] SCAN TABLE t (~1048576 rows)
+    [0] COMPOUND SUBQUERIES 1 AND 3 (UNION ALL)
 ''
 buckets = any
 ''
@@ -193,7 +194,7 @@ EXPLAIN (RAW, BUCKETS) SELECT a FROM g UNION ALL SELECT a FROM t WHERE false;
 │ 1. Query (ROUTER) │
 ╰───────────────────╯
 ''
-SELECT "g"."a" FROM "g" UNION ALL SELECT "t"."a" FROM "t" WHERE false::bool
+SELECT * FROM ( SELECT "g"."a" FROM "g" ) WHERE true UNION ALL SELECT "t"."a" FROM "t" WHERE false::bool
 ''
 plan:
     [1] SCAN TABLE g (~1048576 rows)
@@ -221,7 +222,7 @@ EXPLAIN (RAW, BUCKETS) SELECT a FROM g UNION ALL SELECT a FROM t;
 │ 1.1. Query (CONST-FILTERED STORAGE, 1/2) │
 ╰──────────────────────────────────────────╯
 ''
-SELECT "g"."a" FROM "g" UNION ALL SELECT "t"."a" FROM "t"
+SELECT * FROM ( SELECT "g"."a" FROM "g" ) WHERE true UNION ALL SELECT "t"."a" FROM "t"
 ''
 plan:
     [1] SCAN TABLE g (~1048576 rows)
@@ -234,9 +235,10 @@ buckets <= [1-3000]
 │ 1.2. Query (CONST-FILTERED STORAGE, 1/2) │
 ╰──────────────────────────────────────────╯
 ''
-select null::int as "a" where false UNION ALL SELECT "t"."a" FROM "t"
+SELECT * FROM ( SELECT "g"."a" FROM "g" ) WHERE false UNION ALL SELECT "t"."a" FROM "t"
 ''
 plan:
+    [1] SCAN TABLE g (~1048576 rows)
     [2] SCAN TABLE t (~1048576 rows)
     [0] COMPOUND SUBQUERIES 1 AND 2 (UNION ALL)
 ''

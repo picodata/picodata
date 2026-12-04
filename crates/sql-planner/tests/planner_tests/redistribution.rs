@@ -1623,7 +1623,7 @@ fn scalar_aggregate_over_union_under_union_all() {
         projection (count(*)::int -> count_1)
           scan u
             union all
-              motion [policy: local, program: SerializeAsEmptyTable(true)]
+              motion [policy: local, program: SerializeAsEmptyTable]
                 projection (a::int)
                   motion [policy: full, program: RemoveDuplicates]
                     union
@@ -1649,7 +1649,7 @@ fn scalar_aggregate_under_union_under_union_all() {
     insta::assert_snapshot!(explain_logical(&plan).unwrap(), @r"
     union all
       union all
-        motion [policy: local, program: SerializeAsEmptyTable(true)]
+        motion [policy: local, program: SerializeAsEmptyTable]
           projection (a::int)
             motion [policy: full, program: RemoveDuplicates]
               union
@@ -1677,7 +1677,7 @@ fn union_on_one_shard_under_union() {
     insta::assert_snapshot!(explain_logical(&plan).unwrap(), @r"
     motion [policy: full, program: RemoveDuplicates]
       union
-        motion [policy: local, program: SerializeAsEmptyTable(true)]
+        motion [policy: local, program: SerializeAsEmptyTable]
           union
             projection (t5.a::int -> a)
               selection (t5.a::int = 1::int)

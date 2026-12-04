@@ -5806,7 +5806,7 @@ def test_create_role_and_user_with_empty_name(cluster: Cluster):
         i1.sql("""ALTER USER "andy" RENAME TO "" """)
 
 
-# Some tricky queries with `SerializeAsEmptyTable(true)` plans.
+# Some tricky queries with `SerializeAsEmptyTable` plans.
 def test_plan_id_determinism(cluster: Cluster):
     cluster.deploy(instance_count=3)
     [i1, *_] = cluster.instances
@@ -6807,7 +6807,7 @@ buckets = any\
 
 motion [policy: full, program: RemoveDuplicates]
   union
-    motion [policy: local, program: SerializeAsEmptyTable(true)]
+    motion [policy: local, program: SerializeAsEmptyTable]
       projection (_pico_table.id::int -> id)
         scan _pico_table
     projection (t.a::int -> a)

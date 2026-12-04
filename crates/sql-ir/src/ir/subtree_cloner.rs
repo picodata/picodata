@@ -238,7 +238,7 @@ impl SubtreeCloner {
                         MotionOpcode::PrimaryKey(_)
                         | MotionOpcode::RemoveDuplicates
                         | MotionOpcode::ReshardIfNeeded
-                        | MotionOpcode::SerializeAsEmptyTable(_) => {}
+                        | MotionOpcode::SerializeAsEmptyTable => {}
                     }
                 }
             }

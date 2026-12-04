@@ -95,10 +95,11 @@ fn empty_buckets_with_segment_motion_test() {
     let info = info.get(0).unwrap();
     assert_yaml_snapshot!(info, @r#"
     Any:
-      - "SELECT $1::int as \"col_1\" UNION ALL SELECT \"t5\".\"a\" FROM \"t5\" WHERE \"t5\".\"a\" = $2::int and \"t5\".\"a\" = $3::int and \"t5\".\"a\" in (SELECT \"COL_1\" FROM \"_tmp_0_0136\")"
+      - "SELECT * FROM (SELECT $1::int as \"col_1\" ) WHERE $4 UNION ALL SELECT \"t5\".\"a\" FROM \"t5\" WHERE \"t5\".\"a\" = $2::int and \"t5\".\"a\" = $3::int and \"t5\".\"a\" in (SELECT \"COL_1\" FROM \"_tmp_0_0136\")"
       - - Integer: 1
         - Integer: 1
         - Integer: 2
+        - Boolean: true
     "#);
 }
 
@@ -135,9 +136,9 @@ fn full_motion_of_union_under_union_all_test() {
     let sql_by_rs: Vec<_> = per_rs.iter().map(|(sql, _, rs, _)| (rs, sql)).collect();
     assert_yaml_snapshot!(sql_by_rs, @r#"
     - - replicaset_0
-      - " select null::int as \"a\" where false UNION ALL SELECT \"t5\".\"a\" FROM \"t5\""
+      - "SELECT * FROM (SELECT \"COL_1\" as \"a\" FROM \"_tmp_0_0136\" ) WHERE $1 UNION ALL SELECT \"t5\".\"a\" FROM \"t5\""
     - - replicaset_1
-      - "SELECT \"COL_1\" as \"a\" FROM \"_tmp_0_0136\" UNION ALL SELECT \"t5\".\"a\" FROM \"t5\""
+      - "SELECT * FROM (SELECT \"COL_1\" as \"a\" FROM \"_tmp_0_0136\" ) WHERE $1 UNION ALL SELECT \"t5\".\"a\" FROM \"t5\""
     "#);
 }
 

@@ -22,9 +22,7 @@ use crate::vshard;
 use rmp::decode::{read_array_len, read_bool, read_int};
 use smol_str::{format_smolstr, SmolStr, ToSmolStr};
 use sql::errors::{Action, Entity, SbroadError};
-use sql::executor::engine::helpers::vshard::{
-    prepare_rs_to_ir_map, prepare_single_node_plan, prepare_single_rs_ir_plan,
-};
+use sql::executor::engine::helpers::vshard::{prepare_rs_to_ir_map, prepare_single_rs_ir_plan};
 use sql::executor::engine::helpers::{
     init_delete_tuple_builder, init_insert_tuple_builder, init_local_update_tuple_builder,
     init_sharded_update_tuple_builder, port_write_metadata_for_top, vtable_columns,
@@ -461,10 +459,7 @@ pub(crate) fn plan_dispatch<'p>(
     }
     if runs_locally(groups.as_deref(), tier, read_preference)? {
         let local_plan = match groups.as_deref() {
-            Some([(_, bucket_ids)]) if custom => {
-                prepare_single_rs_ir_plan(ex_plan, bucket_ids, top_id)?
-            }
-            None if custom => prepare_single_node_plan(ex_plan, top_id)?,
+            Some([(_, bucket_ids)]) if custom => prepare_single_rs_ir_plan(ex_plan, bucket_ids)?,
             _ => Cow::Borrowed(ex_plan),
         };
         let timeout = deadline.duration_since(Instant::now_fiber());
@@ -484,7 +479,7 @@ pub(crate) fn plan_dispatch<'p>(
     }
     let timeout = deadline.duration_since(Instant::now_fiber());
     if custom && groups.len() > 1 {
-        // The last group gets the full `serialize_as_empty` plan: spread it.
+        // The last group reads the global part of a UNION ALL: spread it.
         let shift = rand::random_range(0..groups.len());
         groups.rotate_left(shift);
     }
@@ -498,7 +493,7 @@ pub(crate) fn plan_dispatch<'p>(
             // For read_preference = 'replica' | 'any', we follow an optimistic scenario.
             // Plan will be routed to RO replica, so references from vshard will not help.
             let do_two_step = groups.len() != 1 && read_preference == ReadPreference::Leader;
-            let (targets, _guard, _extra_guard) = dql_requests(ex_plan, top_id, groups, custom)?;
+            let (targets, _guard) = dql_requests(ex_plan, top_id, groups, custom)?;
             let mut row_count = 0;
             send(
                 &targets,
@@ -537,15 +532,15 @@ enum Targets {
     PerReplicaset(HashMap<String, Tuple>),
 }
 
-/// The requests and the guards of the plans that a storage asks for after a
-/// cache miss: the query meta storage keeps the plans while the guards live.
-/// A custom plan can have a second plan for its extra `plan_id`.
+/// The requests and the guard of the plan that a storage asks for after a
+/// cache miss: the query meta storage keeps the plan while the guard lives.
+/// The plans of all the replicasets have the same `plan_id`, so one is kept.
 fn dql_requests(
     ex_plan: &ExecutionPlan,
     top_id: NodeId,
     groups: RsBuckets,
     custom: bool,
-) -> SqlResult<(Targets, CacheGuard, Option<CacheGuard>)> {
+) -> SqlResult<(Targets, CacheGuard)> {
     let sender_id = local_sender_id()?;
     if !custom {
         // The copy is cheap: the IR and the virtual tables are shared through `Rc`.
@@ -556,21 +551,16 @@ fn dql_requests(
 
         crate::error_injection!(block "BLOCK_SQL_DISPATCH_AFTER_PUT_META");
 
-        return Ok((Targets::Shared(tuple, replicasets_of(groups)), guard, None));
+        return Ok((Targets::Shared(tuple, replicasets_of(groups)), guard));
     }
 
-    let (rs_plan, extra_plan_id) = prepare_rs_to_ir_map(&groups, ex_plan.clone(), top_id)?;
+    let rs_plan = prepare_rs_to_ir_map(&groups, ex_plan.clone(), top_id)?;
     let mut tuples = HashMap::with_capacity(rs_plan.len());
     let mut exec_plan = None;
-    let mut extra_exec_plan = None;
     for (rs, ex_plan) in rs_plan {
         let data_source = build_dql_protocol_for_top(ex_plan, top_id, sender_id)?;
         tuples.insert(rs, encode_dql_tuple(&data_source)?);
-        if Some(data_source.plan_id()) != extra_plan_id {
-            exec_plan = Some(data_source);
-        } else {
-            extra_exec_plan = Some(data_source);
-        }
+        exec_plan = Some(data_source);
     }
     let Some(exec_plan) = exec_plan else {
         return Err(SbroadError::DispatchError(format_smolstr!(
@@ -578,8 +568,7 @@ fn dql_requests(
         )));
     };
     let guard = QueryMetaStorage::new().put(exec_plan)?;
-    let extra_guard = put_query_meta(extra_exec_plan)?;
-    Ok((Targets::PerReplicaset(tuples), guard, extra_guard))
+    Ok((Targets::PerReplicaset(tuples), guard))
 }
 
 fn dml_requests(
@@ -596,7 +585,7 @@ fn dml_requests(
         ));
     }
 
-    let (rs_plan, _) = prepare_rs_to_ir_map(&groups, ex_plan.clone(), top_id)?;
+    let rs_plan = prepare_rs_to_ir_map(&groups, ex_plan.clone(), top_id)?;
     let mut tuples = HashMap::with_capacity(rs_plan.len());
     let mut plan = None;
     for (rs, ex_plan) in rs_plan {

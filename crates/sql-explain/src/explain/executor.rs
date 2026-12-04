@@ -25,17 +25,14 @@ pub struct MotionInfo {
     ///  contents of that motion virtual table. Save that to further reflect in
     ///  EXPLAIN (RAW).
     pub has_segment_motion: bool,
-    ///  `SerializeAsEmpty` is a motion opcode. If it is present in subtree,
-    ///  there could possibly be generated two different local SQLs. The meaning
-    ///  of possible values:
-    ///  * `None` - motion subtree does not contain `SerializeAsEmpty` opcode.
-    ///  * `Some(true)` - the generated SQL from such subtree is going to be simple scan
-    ///    of sharded table:
-    ///    `SELECT "t"."a" FROM "t" UNION ALL select cast(null as int) as "b" where false`.
-    ///  * `Some(false)` - the generated SQL performs UNION(UNION ALL) of global and
-    ///    sharded tables:
-    ///    `SELECT * FROM t UNION ALL SELECT * FROM g`
-    pub has_serialize_as_empty_opcode: Option<bool>,
+    ///  Whether this entry skips the global part of a UNION with a sharded
+    ///  table (the `SerializeAsEmptyTable` motion opcode). All replicasets get
+    ///  the same SQL with the global part under `WHERE $N`:
+    ///  `SELECT * FROM t UNION ALL SELECT * FROM (SELECT * FROM g) WHERE $N`.
+    ///  * `None` - the subtree has no such global part.
+    ///  * `Some(false)` - the entry of the replicaset that reads it, `$N` is true.
+    ///  * `Some(true)` - the entry of the other replicasets, `$N` is false.
+    pub skips_global_part: Option<bool>,
 }
 
 impl MotionInfo {
@@ -44,17 +41,14 @@ impl MotionInfo {
     pub fn new_for_transaction() -> Self {
         Self {
             has_segment_motion: false,
-            has_serialize_as_empty_opcode: None,
+            skips_global_part: None,
         }
     }
 
-    pub fn new_for_query(
-        has_segment_motion: bool,
-        has_serialize_as_empty_opcode: Option<bool>,
-    ) -> Self {
+    pub fn new_for_query(has_segment_motion: bool, skips_global_part: Option<bool>) -> Self {
         Self {
             has_segment_motion,
-            has_serialize_as_empty_opcode,
+            skips_global_part,
         }
     }
 }

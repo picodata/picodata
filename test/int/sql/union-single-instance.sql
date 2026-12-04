@@ -240,7 +240,7 @@ SELECT * FROM t UNION ALL SELECT * FROM g;
 │ 1. Query (CONST-FILTERED STORAGE, 1/1) │
 ╰────────────────────────────────────────╯
 ''
-SELECT "t"."a", "t"."b" FROM "t" UNION ALL SELECT * FROM "g"
+SELECT "t"."a", "t"."b" FROM "t" UNION ALL SELECT * FROM ( SELECT * FROM "g" ) WHERE true
 ''
 plan:
     [1] SCAN TABLE t (~1048576 rows)
@@ -269,7 +269,7 @@ SELECT * FROM t WHERE a = 1 UNION ALL SELECT * FROM g;
 │ 1. Query (CONST-FILTERED STORAGE, 1/1) │
 ╰────────────────────────────────────────╯
 ''
-SELECT "t"."a", "t"."b" FROM "t" WHERE "t"."a" = 1::int UNION ALL SELECT * FROM "g"
+SELECT "t"."a", "t"."b" FROM "t" WHERE "t"."a" = 1::int UNION ALL SELECT * FROM ( SELECT * FROM "g" ) WHERE true
 ''
 plan:
     [1] SEARCH TABLE t USING PRIMARY KEY (a=?) (~1 row)
@@ -297,7 +297,7 @@ SELECT * FROM t WHERE a = 1 and a = 2 UNION ALL SELECT * FROM g;
 │ 1. Query (ROUTER) │
 ╰───────────────────╯
 ''
-SELECT "t"."a", "t"."b" FROM "t" WHERE "t"."a" = 1::int and "t"."a" = 2::int UNION ALL SELECT * FROM "g"
+SELECT "t"."a", "t"."b" FROM "t" WHERE "t"."a" = 1::int and "t"."a" = 2::int UNION ALL SELECT * FROM ( SELECT * FROM "g" ) WHERE true
 ''
 plan:
     [1] SEARCH TABLE t USING PRIMARY KEY (a=?) (~1 row)
@@ -326,7 +326,7 @@ SELECT * FROM t WHERE a in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10) UNION ALL SELECT * FR
 │ 1. Query (CONST-FILTERED STORAGE, 1/1) │
 ╰────────────────────────────────────────╯
 ''
-SELECT "t"."a", "t"."b" FROM "t" WHERE "t"."a" in ( 1::int, 2::int, 3::int, 4::int, 5::int, 6::int, 7::int, 8::int, 9::int, 10::int ) UNION ALL SELECT * FROM "g"
+SELECT "t"."a", "t"."b" FROM "t" WHERE "t"."a" in ( 1::int, 2::int, 3::int, 4::int, 5::int, 6::int, 7::int, 8::int, 9::int, 10::int ) UNION ALL SELECT * FROM ( SELECT * FROM "g" ) WHERE true
 ''
 plan:
     [1] SEARCH TABLE t USING PRIMARY KEY (a=?) (~10 rows)
@@ -378,12 +378,12 @@ buckets = any
 │ 3. Query (DYN-FILTERED STORAGE, <= 1/1) │
 ╰─────────────────────────────────────────╯
 ''
-SELECT "t"."a", "t"."b" FROM "t" WHERE "t"."a" in ( SELECT "COL_0" FROM "_tmp_17718006566105638934_1136" ) UNION ALL SELECT * FROM "g"
+SELECT "t"."a", "t"."b" FROM "t" WHERE "t"."a" in ( SELECT "COL_0" FROM "_tmp_17053279730006039063_1136" ) UNION ALL SELECT * FROM ( SELECT * FROM "g" ) WHERE true
 ''
 plan:
     [1] SEARCH TABLE t USING PRIMARY KEY (a=?) (~24 rows)
     [1] EXECUTE LIST SUBQUERY 2
-    [2] SCAN TABLE _tmp_17718006566105638934_1136 (~1048576 rows)
+    [2] SCAN TABLE _tmp_17053279730006039063_1136 (~1048576 rows)
     [3] SCAN TABLE g (~1048576 rows)
     [0] COMPOUND SUBQUERIES 1 AND 3 (UNION ALL)
 ''
@@ -431,12 +431,12 @@ buckets = any
 │ 3. Query (DYN-FILTERED STORAGE, <= 1/1) │
 ╰─────────────────────────────────────────╯
 ''
-SELECT "t"."a", "t"."b" FROM "t" WHERE "t"."a" = 5::int and "t"."a" in ( SELECT "COL_0" FROM "_tmp_9772091417396297538_1136" ) UNION ALL SELECT * FROM "g"
+SELECT "t"."a", "t"."b" FROM "t" WHERE "t"."a" = 5::int and "t"."a" in ( SELECT "COL_0" FROM "_tmp_6133290239595912336_1136" ) UNION ALL SELECT * FROM ( SELECT * FROM "g" ) WHERE true
 ''
 plan:
     [1] SEARCH TABLE t USING PRIMARY KEY (a=?) (~1 row)
     [1] EXECUTE LIST SUBQUERY 2
-    [2] SCAN TABLE _tmp_9772091417396297538_1136 (~1048576 rows)
+    [2] SCAN TABLE _tmp_6133290239595912336_1136 (~1048576 rows)
     [3] SCAN TABLE g (~1048576 rows)
     [0] COMPOUND SUBQUERIES 1 AND 3 (UNION ALL)
 ''

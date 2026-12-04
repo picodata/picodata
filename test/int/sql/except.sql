@@ -121,25 +121,27 @@ plan:
 │ 5. Query (CONST-FILTERED STORAGE, 1/1) │
 ╰────────────────────────────────────────╯
 ''
-SELECT ( SELECT "COL_0" FROM "_tmp_8499739075875961125_3136" ) as "col_1" UNION SELECT "t2"."b" FROM "t2"
+SELECT * FROM ( SELECT ( SELECT "COL_0" FROM "_tmp_13980529289591105221_3136" ) as "col_1" ) WHERE true UNION SELECT "t2"."b" FROM "t2"
 ''
 plan:
-    [1] EXECUTE SCALAR SUBQUERY 2
-    [2] SCAN TABLE _tmp_8499739075875961125_3136 (~1048576 rows)
-    [3] SCAN TABLE t2 (~1048576 rows)
-    [0] COMPOUND SUBQUERIES 1 AND 3 USING TEMP B-TREE (UNION)
+    [2] EXECUTE SCALAR SUBQUERY 3
+    [3] SCAN TABLE _tmp_13980529289591105221_3136 (~1048576 rows)
+    [1] SCAN SUBQUERY 2 (~1 row)
+    [4] SCAN TABLE t2 (~1048576 rows)
+    [0] COMPOUND SUBQUERIES 1 AND 4 USING TEMP B-TREE (UNION)
 ''
 ╭────────────────────────────────────────╮
 │ 6. Query (CONST-FILTERED STORAGE, 1/1) │
 ╰────────────────────────────────────────╯
 ''
-SELECT ( SELECT "COL_0" FROM "_tmp_8499739075875961125_3136" ) as "col_1" UNION SELECT "t2"."b" FROM "t2"
+SELECT * FROM ( SELECT ( SELECT "COL_0" FROM "_tmp_13980529289591105221_3136" ) as "col_1" ) WHERE true UNION SELECT "t2"."b" FROM "t2"
 ''
 plan:
-    [1] EXECUTE SCALAR SUBQUERY 2
-    [2] SCAN TABLE _tmp_8499739075875961125_3136 (~1048576 rows)
-    [3] SCAN TABLE t2 (~1048576 rows)
-    [0] COMPOUND SUBQUERIES 1 AND 3 USING TEMP B-TREE (UNION)
+    [2] EXECUTE SCALAR SUBQUERY 3
+    [3] SCAN TABLE _tmp_13980529289591105221_3136 (~1048576 rows)
+    [1] SCAN SUBQUERY 2 (~1 row)
+    [4] SCAN TABLE t2 (~1048576 rows)
+    [0] COMPOUND SUBQUERIES 1 AND 4 USING TEMP B-TREE (UNION)
 ''
 ╭──────────────────────────╮
 │ 7. Query (WHOLE STORAGE) │
@@ -173,20 +175,22 @@ EXPLAIN (RAW) SELECT 1 from t UNION SELECT 0 EXCEPT SELECT 1 from t;
 │ 1. Query (CONST-FILTERED STORAGE, 1/1) │
 ╰────────────────────────────────────────╯
 ''
-SELECT 1::int as "col_1" FROM "t" UNION SELECT 0::int as "col_1"
+SELECT 1::int as "col_1" FROM "t" UNION SELECT * FROM ( SELECT 0::int as "col_1") WHERE true
 ''
 plan:
     [1] SCAN TABLE t (~1048576 rows)
+    [2] SCAN SUBQUERY 3 (~1 row)
     [0] COMPOUND SUBQUERIES 1 AND 2 USING TEMP B-TREE (UNION)
 ''
 ╭────────────────────────────────────────╮
 │ 2. Query (CONST-FILTERED STORAGE, 1/1) │
 ╰────────────────────────────────────────╯
 ''
-SELECT 1::int as "col_1" FROM "t" UNION SELECT 0::int as "col_1"
+SELECT 1::int as "col_1" FROM "t" UNION SELECT * FROM ( SELECT 0::int as "col_1") WHERE true
 ''
 plan:
     [1] SCAN TABLE t (~1048576 rows)
+    [2] SCAN SUBQUERY 3 (~1 row)
     [0] COMPOUND SUBQUERIES 1 AND 2 USING TEMP B-TREE (UNION)
 ''
 ╭──────────────────────────╮
@@ -220,20 +224,22 @@ EXPLAIN (RAW) SELECT 1 from t UNION SELECT 0 EXCEPT SELECT 1 from t;
 │ 1. Query (CONST-FILTERED STORAGE, 1/1) │
 ╰────────────────────────────────────────╯
 ''
-SELECT 1::int as "col_1" FROM "t" UNION SELECT 0::int as "col_1"
+SELECT 1::int as "col_1" FROM "t" UNION SELECT * FROM ( SELECT 0::int as "col_1") WHERE true
 ''
 plan:
     [1] SCAN TABLE t (~1048576 rows)
+    [2] SCAN SUBQUERY 3 (~1 row)
     [0] COMPOUND SUBQUERIES 1 AND 2 USING TEMP B-TREE (UNION)
 ''
 ╭────────────────────────────────────────╮
 │ 2. Query (CONST-FILTERED STORAGE, 1/1) │
 ╰────────────────────────────────────────╯
 ''
-SELECT 1::int as "col_1" FROM "t" UNION SELECT 0::int as "col_1"
+SELECT 1::int as "col_1" FROM "t" UNION SELECT * FROM ( SELECT 0::int as "col_1") WHERE true
 ''
 plan:
     [1] SCAN TABLE t (~1048576 rows)
+    [2] SCAN SUBQUERY 3 (~1 row)
     [0] COMPOUND SUBQUERIES 1 AND 2 USING TEMP B-TREE (UNION)
 ''
 ╭──────────────────────────╮

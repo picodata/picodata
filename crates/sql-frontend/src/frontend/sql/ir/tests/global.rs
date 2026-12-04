@@ -818,7 +818,7 @@ fn front_sql_global_union_all1() {
 
     insta::assert_snapshot!(explain_logical(&plan).unwrap(), @r"
     union all
-      motion [policy: local, program: SerializeAsEmptyTable(true)]
+      motion [policy: local, program: SerializeAsEmptyTable]
         projection (global_t.a::int -> a, global_t.b::int -> b)
           scan global_t
       projection (t2.e::int -> e, t2.f::int -> f)
@@ -840,7 +840,7 @@ fn front_sql_global_union_all2() {
 
     insta::assert_snapshot!(explain_logical(&plan).unwrap(), @r"
     union all
-      motion [policy: local, program: SerializeAsEmptyTable(true)]
+      motion [policy: local, program: SerializeAsEmptyTable]
         projection (global_t.a::int -> a)
           scan global_t
       projection (t2.e::int -> e)
@@ -934,7 +934,7 @@ fn front_sql_global_union1() {
     insta::assert_snapshot!(explain_logical(&plan).unwrap(), @r"
     motion [policy: full, program: RemoveDuplicates]
       union
-        motion [policy: local, program: SerializeAsEmptyTable(true)]
+        motion [policy: local, program: SerializeAsEmptyTable]
           projection (global_t.a::int -> a)
             scan global_t
         projection (t2.e::int -> e)
@@ -979,12 +979,12 @@ fn front_sql_union() {
     insta::assert_snapshot!(explain_logical(&plan).unwrap(), @r"
     motion [policy: full, program: RemoveDuplicates]
       union
-        motion [policy: local, program: SerializeAsEmptyTable(true)]
+        motion [policy: local, program: SerializeAsEmptyTable]
           projection (unnamed_subquery.a::int -> a)
             scan unnamed_subquery
               motion [policy: full, program: RemoveDuplicates]
                 union
-                  motion [policy: local, program: SerializeAsEmptyTable(true)]
+                  motion [policy: local, program: SerializeAsEmptyTable]
                     projection (global_t.a::int -> a)
                       scan global_t
                   projection (t2.e::int -> e)

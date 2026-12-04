@@ -11,7 +11,6 @@ use serde::{Deserialize, Serialize};
 use sql::backend::sql::tree::{OrderedSyntaxNodes, SyntaxPlan};
 use sql::errors::{Entity, SbroadError};
 use sql::executor::engine::helpers::port_write_metadata_for_top;
-use sql::executor::engine::helpers::vshard::disable_serialize_as_empty_for_subtree;
 use sql::executor::engine::helpers::{
     set_block_pattern_cache_hooks, table_name, BlockPatternCacheHooks,
 };
@@ -712,7 +711,7 @@ impl StorageRuntime {
         let has_segment_motion = ex_plan.has_segment_motion(top_id);
         let explain_once = |sub_plan: &ExecutionPlan,
                             buckets: &Buckets,
-                            serialize_as_empty: Option<bool>|
+                            skips_global_part: Option<bool>|
          -> Result<_, SbroadError> {
             let sql_params = sub_plan.local_sql_params(top_id, Snapshot::Oldest)?;
             let ids = sql_params.constant_ids();
@@ -732,48 +731,45 @@ impl StorageRuntime {
                 miss_info,
                 sql_params.params(),
                 buckets,
-                MotionInfo::new_for_query(has_segment_motion, serialize_as_empty),
+                MotionInfo::new_for_query(has_segment_motion, skips_global_part),
                 plan.tier.as_deref(),
                 format_options,
             )
         };
 
-        if !ex_plan.has_serialize_as_empty_motion(top_id) {
+        if !ex_plan
+            .subtree_dispatch_flags_at(top_id)?
+            .has_global_read_flag
+        {
             let entry = explain_once(ex_plan, buckets, None)?;
             return append_query_entry_to_port(RawExplainEntry::Single(entry), port);
         }
 
         let multiple_replicasets = !matches!(buckets, Buckets::Any)
             && replicasets_by_buckets(buckets, plan.tier.as_deref())?.len() > 1;
-
-        // The presence of `serialize_as_empty` opcode often leads to
-        // the two different SQL queries generated for the same motion
-        // subtree. Ordinarily, this happens to queries with UNION of
-        // global and sharded tables. Consider following query, assuming
-        // `t` is sharded table and `g` is global.
-        //
-        // `SELECT * FROM t UNION ALL SELECT * FROM g`
-        //
-        // Picodata executes it via submitting local SQL query
-        //
-        // `SELECT * FROM t UNION ALL SELECT * FROM g`
-        //
-        // to one random replicaset. The query
-        //
-        // `SELECT "t"."a" FROM "t" UNION ALL select null::int as "b" where false`
-        //
-        // is executed on all remaining replicasets. The purpose of the code below is
-        // to reflect these caveats in EXPLAIN (RAW).
-        let mut sub_plan = ex_plan.clone();
-        disable_serialize_as_empty_for_subtree(&mut sub_plan, top_id)?;
-        if multiple_replicasets {
-            let entry = explain_once(&sub_plan, &Buckets::All, Some(false))?;
-            let second_entry = explain_once(ex_plan, &Buckets::All, Some(true))?;
-            append_query_entry_to_port(RawExplainEntry::Multiple(vec![entry, second_entry]), port)
-        } else {
-            let entry = explain_once(&sub_plan, buckets, Some(false))?;
-            append_query_entry_to_port(RawExplainEntry::Single(entry), port)
+        if !multiple_replicasets {
+            let entry = explain_once(ex_plan, buckets, Some(false))?;
+            return append_query_entry_to_port(RawExplainEntry::Single(entry), port);
         }
+
+        // A UNION ALL of global and sharded tables reads the global part on
+        // one replicaset only. Consider the following query, assuming `t` is
+        // a sharded table and `g` is global:
+        //
+        // `SELECT * FROM t UNION ALL SELECT * FROM g`
+        //
+        // Picodata sends the same local SQL to all the replicasets:
+        //
+        // `SELECT "t"."a" FROM "t" UNION ALL SELECT * FROM ( SELECT * FROM "g" ) WHERE $1`
+        //
+        // The flag `$1` is true on one replicaset and false on the others, so
+        // the global part is read once. EXPLAIN (RAW) shows both entries: the
+        // first with the flag true, the second with the flag false.
+        let mut skipped = ex_plan.clone();
+        skipped.skip_global_reads();
+        let entry = explain_once(ex_plan, &Buckets::All, Some(false))?;
+        let second_entry = explain_once(&skipped, &Buckets::All, Some(true))?;
+        append_query_entry_to_port(RawExplainEntry::Multiple(vec![entry, second_entry]), port)
     }
 
     /// Build a new storage runtime.
