@@ -1680,6 +1680,30 @@ impl Plan {
             }
             // Find this same column on the parent's output and retry there; stop if
             // it is not carried through, or the lifted copy leaves the class.
+            // A join outputs each column of its operands once, in order: no
+            // index of its output to find it.
+            if let Relational::Join(Join { left, right, .. }) = self.get_relation_node(parent)? {
+                let up_pos = if slot.rel_id == *left {
+                    Some(slot.pos)
+                } else if slot.rel_id == *right {
+                    Some(self.columns_len(*left)? + slot.pos)
+                } else {
+                    None
+                };
+                if let Some(up_pos) = up_pos {
+                    debug_assert_eq!(
+                        self.column_source(RelColumn::new(parent, up_pos))?,
+                        Some(RelColumn::new(slot.rel_id, slot.pos)),
+                        "enrich_restrictions: a join column off its operand's position"
+                    );
+                    let up = Slot::new(parent, up_pos);
+                    if members.binary_search(&up).is_err() {
+                        return Ok(None);
+                    }
+                    slot = up;
+                    continue;
+                }
+            }
             if !lift_index.contains_key(&parent) {
                 let width = self.columns_len(parent)?;
                 let mut index: AHashMap<RelColumn, usize> = AHashMap::with_capacity(width);
