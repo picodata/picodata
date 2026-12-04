@@ -11,9 +11,6 @@ use uuid::Uuid;
 
 use crate::errors::{Entity, SbroadError};
 use crate::executor::engine::helpers::table_name;
-use crate::executor::engine::helpers::vshard::{
-    disable_serialize_as_empty_for_subtree, PlanSerializeAsEmptyExt,
-};
 use crate::executor::engine::Sharding;
 use crate::executor::vtable::{VirtualTable, VirtualTableMap};
 use crate::executor::Buckets;
@@ -42,27 +39,13 @@ pub enum QueryType {
     DML,
 }
 
-/// Effective state of a motion's `SerializeAsEmptyTable` opcode.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SerializeAsEmptyState {
-    /// The motion program has no `SerializeAsEmptyTable` opcode.
-    Absent,
-    /// The opcode is present and effective SQL must render an empty table.
-    Enabled,
-    /// The opcode is present but disabled by its value or an execution overlay.
-    Disabled,
-}
-
-impl SerializeAsEmptyState {
-    /// Returns whether effective SQL must render the motion as an empty table.
-    pub(crate) fn is_enabled(self) -> bool {
-        matches!(self, Self::Enabled)
-    }
-
-    /// Returns whether the opcode is present but effectively disabled.
-    pub(crate) fn is_disabled(self) -> bool {
-        matches!(self, Self::Disabled)
-    }
+/// Whether a motion reads its child only on the replicaset that the flag
+/// parameter selects: the global part of a UNION ALL with a sharded table.
+pub(crate) fn reads_global_once(program: &Program) -> bool {
+    program
+        .0
+        .iter()
+        .any(|op| matches!(op, MotionOpcode::SerializeAsEmptyTable))
 }
 
 /// Wrapper over `Plan` containing `vtables` map.
@@ -89,11 +72,9 @@ pub struct ExecutionPlan {
     /// The generated `bucket_id IN (...)` predicate lets the local SQL planner
     /// use the primary key without mutating the IR plan.
     bucket_filter: Option<BucketFilter>,
-    /// Read-only override for `SerializeAsEmptyTable`.
-    ///
-    /// Used by per-replicaset customization to render selected motions as if
-    /// the opcode were disabled without mutating the IR plan.
-    serialize_as_empty_disabled_motions: Vec<NodeId>,
+    /// Whether the replicaset of this plan skips the global part read by the
+    /// motions of [`reads_global_once`]. Their SQL tests a flag parameter.
+    skips_global_reads: bool,
     /// Read-only overlay for motions whose subtree has already been materialized.
     ///
     /// Such motions are rendered and traversed as leaves without mutating the IR
@@ -227,8 +208,9 @@ fn reference_target(expr: &Expression) -> Option<RelColumn> {
 pub struct SubtreeDispatchFlags {
     /// Whether the subtree reads segmented virtual tables.
     pub has_segmented_tables: bool,
-    /// Whether the subtree contains per-replicaset customization opcodes.
-    pub has_customization_opcodes: bool,
+    /// Whether the SQL of the subtree has the flag parameter of a global part
+    /// that only one replicaset reads.
+    pub has_global_read_flag: bool,
     /// Whether the subtree can produce a row even when it reads nothing —
     /// `count(*)` over no rows is `0`, not "no row". Always `false` for a
     /// DML top: with no bucket its stage has no row to write.
@@ -298,7 +280,7 @@ fn bucket_filter_calculate(
     let mut targets = AHashMap::new();
     let subtree = PostOrder::new_by_node(
         &plan.nodes,
-        |id, node| exec_plan.effective_exec_plan_subtree_iter(id, node, Snapshot::Oldest),
+        |id, node| exec_plan.effective_exec_plan_subtree_iter(id, node, Snapshot::Oldest, false),
         top_id,
     );
     for (node_id, rel) in subtree.relational() {
@@ -374,7 +356,7 @@ impl ExecutionPlan {
             plan_id_sql_parameter_count: None,
             update_delete_tuple_lens: Vec::new(),
             bucket_filter: None,
-            serialize_as_empty_disabled_motions: Vec::new(),
+            skips_global_reads: false,
             unlinked_motions: Vec::new(),
             must_write_result_metadata: true,
             deadline: None,
@@ -401,19 +383,6 @@ impl ExecutionPlan {
 
     pub fn set_deadline(&mut self, deadline: Instant) {
         self.deadline = Some(deadline);
-    }
-
-    pub fn has_serialize_as_empty_motion(&self, top_id: NodeId) -> bool {
-        let plan = self.get_ir_plan();
-        PostOrder::new(
-            &plan.nodes,
-            |node| plan.exec_plan_subtree_iter(node, Snapshot::Oldest),
-            top_id,
-        )
-        .relational()
-        .any(|(id, rel)| {
-            matches!(rel, Relational::Motion(_)) && plan.is_serialize_as_empty_motion(id, false)
-        })
     }
 
     #[must_use]
@@ -481,84 +450,15 @@ impl ExecutionPlan {
         Ok(())
     }
 
-    /// Fixes the SQL shape for the chosen dispatch mode.
-    ///
-    /// Must run after the buckets are known and before the plan is hashed:
-    /// a `plan_id` is only valid for the shape that is actually dispatched.
-    pub(crate) fn normalize_for_dispatch(
-        &mut self,
-        top_id: NodeId,
-        buckets: &Buckets,
-    ) -> Result<(), SbroadError> {
-        // The subtree goes to a single node, which makes the per-replicaset
-        // customization useless.
-        if !matches!(buckets, Buckets::Any) {
-            return Ok(());
-        }
-        if !self
-            .subtree_dispatch_flags_at(top_id)?
-            .has_customization_opcodes
-        {
-            return Ok(());
-        }
-        disable_serialize_as_empty_for_subtree(self, top_id)
-    }
-
     /// Clears the bucket filter overlay after dispatch customization.
     pub(crate) fn clear_bucket_filter(&mut self) {
         self.bucket_filter = None;
     }
 
-    /// Drops the `SerializeAsEmptyTable` overlay applied for a single dispatch.
-    pub(crate) fn clear_serialize_as_empty_overlay(&mut self) {
-        if self.serialize_as_empty_disabled_motions.is_empty() {
-            return;
-        }
-        self.serialize_as_empty_disabled_motions.clear();
-        self.plan_id = None;
-        self.plan_id_sql_parameter_count = None;
-    }
-
-    /// Disables `SerializeAsEmptyTable` for selected motions through an overlay.
-    ///
-    /// The selected plan id is cleared because SQL shape can change.
-    pub(crate) fn disable_serialize_as_empty_for_motions(
-        &mut self,
-        motion_ids: impl IntoIterator<Item = NodeId>,
-    ) {
-        self.plan_id = None;
-        self.plan_id_sql_parameter_count = None;
-        let motions = &mut self.serialize_as_empty_disabled_motions;
-        motions.extend(motion_ids);
-        motions.sort_unstable();
-        motions.dedup();
-    }
-
-    /// Returns effective `SerializeAsEmptyTable` state.
-    pub(crate) fn effective_serialize_as_empty_state(
-        &self,
-        motion_id: NodeId,
-        program: &Program,
-    ) -> SerializeAsEmptyState {
-        let Some(MotionOpcode::SerializeAsEmptyTable(enabled)) = program
-            .0
-            .iter()
-            .find(|op| matches!(op, MotionOpcode::SerializeAsEmptyTable(_)))
-        else {
-            return SerializeAsEmptyState::Absent;
-        };
-        if self
-            .serialize_as_empty_disabled_motions
-            .binary_search(&motion_id)
-            .is_ok()
-        {
-            return SerializeAsEmptyState::Disabled;
-        }
-        if *enabled {
-            SerializeAsEmptyState::Enabled
-        } else {
-            SerializeAsEmptyState::Disabled
-        }
+    /// Makes the motions of [`reads_global_once`] read nothing on the
+    /// replicaset of this plan.
+    pub fn skip_global_reads(&mut self) {
+        self.skips_global_reads = true;
     }
 
     /// Marks a materialized motion as an effective leaf without mutating the IR.
@@ -653,12 +553,14 @@ impl ExecutionPlan {
         Ok(Some(self.get_ir_plan().get_motion_subtree_root(motion_id)?))
     }
 
-    /// Iterates an execution subtree after materialized motion overlays.
+    /// Iterates an execution subtree after materialized motion overlays: a
+    /// motion rendered as a leaf is collapsed to its output node.
     pub(crate) fn effective_exec_plan_subtree_iter<'plan>(
         &'plan self,
         current: NodeId,
         node: Node<'plan>,
         snapshot: Snapshot,
+        output_first: bool,
     ) -> ChildIds<'plan> {
         if let Node::Relational(Relational::Motion(Motion { output, policy, .. })) = node {
             if self.is_motion_leaf(current, policy) {
@@ -666,7 +568,27 @@ impl ExecutionPlan {
             }
         }
         self.get_ir_plan()
-            .exec_plan_subtree_iter_of(node, snapshot, false)
+            .exec_plan_subtree_iter_of(node, snapshot, output_first)
+    }
+
+    /// Whether the local SQL of `child_id` aggregates: it has a GROUP BY, a
+    /// HAVING or an aggregate function that is not a window. Tarantool
+    /// flattens `SELECT * FROM (<aggregate>) WHERE $N` into the aggregate and
+    /// tests `$N` only after the aggregation, so the global part read by the
+    /// motions of [`reads_global_once`] needs a barrier then.
+    pub(crate) fn aggregates_locally(&self, child_id: NodeId, snapshot: Snapshot) -> bool {
+        PostOrder::new_by_node(
+            &self.get_ir_plan().nodes,
+            |id, node| self.effective_exec_plan_subtree_iter(id, node, snapshot, false),
+            child_id,
+        )
+        .any(|(_, node)| match node {
+            Node::Relational(Relational::GroupBy(_) | Relational::Having(_)) => true,
+            Node::Expression(Expression::ScalarFunction(function)) => {
+                !function.is_window && Expression::is_aggr_name(&function.name)
+            }
+            _ => false,
+        })
     }
 
     /// Iterates the relational children of an execution subtree node: the
@@ -687,36 +609,6 @@ impl ExecutionPlan {
             }
         }
         nodes.rel_iter_of(Node::Relational(rel.clone()))
-    }
-
-    /// Iterates a SQL subtree after all SQL-rendering overlays.
-    ///
-    /// Unlike execution traversal, this also collapses enabled
-    /// `SerializeAsEmptyTable` motions to their output node.
-    pub(crate) fn effective_sql_subtree_iter<'plan>(
-        &'plan self,
-        current: NodeId,
-        node: Node<'plan>,
-        snapshot: Snapshot,
-        output_first: bool,
-    ) -> ChildIds<'plan> {
-        if let Node::Relational(Relational::Motion(Motion {
-            output,
-            policy,
-            program,
-            ..
-        })) = node
-        {
-            if self.is_motion_leaf(current, policy)
-                || self
-                    .effective_serialize_as_empty_state(current, program)
-                    .is_enabled()
-            {
-                return ChildIds::one(output);
-            }
-        }
-        self.get_ir_plan()
-            .exec_plan_subtree_iter_of(node, snapshot, output_first)
     }
 
     /// Returns the effective SQL subtree of `top_id`.
@@ -752,22 +644,15 @@ impl ExecutionPlan {
     }
 
     fn shape_variant(&self, motions: &[NodeId]) -> Result<ShapeVariant, SbroadError> {
-        let mut variant = ShapeVariant::default();
+        let mut variant = ShapeVariant::new();
         for &motion_id in motions {
-            let Relational::Motion(Motion {
-                policy, program, ..
-            }) = self.get_ir_plan().get_relation_node(motion_id)?
+            let Relational::Motion(Motion { policy, .. }) =
+                self.get_ir_plan().get_relation_node(motion_id)?
             else {
                 continue;
             };
             if self.is_motion_leaf(motion_id, policy) {
-                variant.leaf_motions.push(motion_id);
-            }
-            let state = self.effective_serialize_as_empty_state(motion_id, program);
-            if state != SerializeAsEmptyState::Absent {
-                variant
-                    .serialize_as_empty
-                    .push((motion_id, state.is_enabled()));
+                variant.push(motion_id);
             }
         }
         Ok(variant)
@@ -777,7 +662,7 @@ impl ExecutionPlan {
         let ir_plan = self.get_ir_plan();
         let constants = PostOrder::new_by_node(
             &ir_plan.nodes,
-            |id, node| self.effective_sql_subtree_iter(id, node, Snapshot::Oldest, true),
+            |id, node| self.effective_exec_plan_subtree_iter(id, node, Snapshot::Oldest, true),
             top_id,
         )
         .expressions()
@@ -792,11 +677,11 @@ impl ExecutionPlan {
 
         let mut node_ids = Vec::with_capacity(ir_plan.nodes.len());
         let mut motion_ids = Vec::new();
-        let mut has_customization_opcodes = false;
+        let mut has_global_read_flag = false;
         let mut emits_row_from_empty_input = false;
         let subtree = PostOrder::new_by_node(
             &ir_plan.nodes,
-            |id, node| self.effective_sql_subtree_iter(id, node, Snapshot::Oldest, false),
+            |id, node| self.effective_exec_plan_subtree_iter(id, node, Snapshot::Oldest, false),
             top_id,
         );
         for (node_id, node) in subtree {
@@ -809,11 +694,8 @@ impl ExecutionPlan {
                 }
                 Node::Relational(Relational::Motion(Motion { program, .. })) => {
                     motion_ids.push(node_id);
-                    if self
-                        .effective_serialize_as_empty_state(node_id, program)
-                        .is_enabled()
-                    {
-                        has_customization_opcodes = true;
+                    if reads_global_once(program) {
+                        has_global_read_flag = true;
                     }
                 }
                 _ => {}
@@ -840,7 +722,7 @@ impl ExecutionPlan {
             sorted_node_ids,
             constant_ids,
             motion_ids,
-            has_customization_opcodes,
+            has_global_read_flag,
             emits_row_from_empty_input,
             hash: OnceCell::new(),
         })
@@ -901,8 +783,9 @@ impl ExecutionPlan {
         top_id: NodeId,
         snapshot: Snapshot,
     ) -> Result<LocalSqlParams, SbroadError> {
+        let shape = self.subtree_shape(top_id)?;
         let constant_ids = match snapshot {
-            Snapshot::Oldest => self.subtree_shape(top_id)?.constant_ids.clone(),
+            Snapshot::Oldest => shape.constant_ids.clone(),
             Snapshot::Latest => self.get_ir_plan().get_const_list(top_id, snapshot),
         };
         let mut params = Vec::with_capacity(constant_ids.len());
@@ -919,6 +802,9 @@ impl ExecutionPlan {
                     .iter()
                     .map(|bucket_id| Value::Integer(*bucket_id as i64)),
             );
+        }
+        if shape.has_global_read_flag {
+            params.push(Value::Boolean(!self.skips_global_reads));
         }
         Ok(LocalSqlParams {
             constant_ids,
@@ -1182,7 +1068,7 @@ impl ExecutionPlan {
                     };
                     vtable.add_missing_rows(from_vtable)?;
                 }
-                MotionOpcode::SerializeAsEmptyTable(_) => {}
+                MotionOpcode::SerializeAsEmptyTable => {}
             }
         }
 
@@ -1213,7 +1099,7 @@ impl ExecutionPlan {
             .any(|(id, vtable)| shape.contains(*id) && !vtable.get_bucket_index().is_empty());
         Ok(SubtreeDispatchFlags {
             has_segmented_tables,
-            has_customization_opcodes: shape.has_customization_opcodes,
+            has_global_read_flag: shape.has_global_read_flag,
             emits_row_from_empty_input: shape.emits_row_from_empty_input,
         })
     }

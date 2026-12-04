@@ -240,7 +240,7 @@ SELECT * FROM t UNION ALL SELECT * FROM g;
 │ 1.1. Query (CONST-FILTERED STORAGE, 1/2) │
 ╰──────────────────────────────────────────╯
 ''
-SELECT "t"."a", "t"."b" FROM "t" UNION ALL SELECT * FROM "g"
+SELECT "t"."a", "t"."b" FROM "t" UNION ALL SELECT * FROM ( SELECT * FROM "g" ) WHERE true
 ''
 plan:
     [1] SCAN TABLE t (~1048576 rows)
@@ -253,10 +253,11 @@ buckets <= [1-3000]
 │ 1.2. Query (CONST-FILTERED STORAGE, 1/2) │
 ╰──────────────────────────────────────────╯
 ''
-SELECT "t"."a", "t"."b" FROM "t" UNION ALL select null::int as "a", null::int as "b" where false
+SELECT "t"."a", "t"."b" FROM "t" UNION ALL SELECT * FROM ( SELECT * FROM "g" ) WHERE false
 ''
 plan:
     [1] SCAN TABLE t (~1048576 rows)
+    [2] SCAN TABLE g (~1048576 rows)
     [0] COMPOUND SUBQUERIES 1 AND 2 (UNION ALL)
 ''
 buckets <= [1-3000]
@@ -281,7 +282,7 @@ SELECT * FROM t WHERE a = 1 UNION ALL SELECT * FROM g;
 │ 1. Query (CONST-FILTERED STORAGE, 1/2) │
 ╰────────────────────────────────────────╯
 ''
-SELECT "t"."a", "t"."b" FROM "t" WHERE "t"."a" = 1::int UNION ALL SELECT * FROM "g"
+SELECT "t"."a", "t"."b" FROM "t" WHERE "t"."a" = 1::int UNION ALL SELECT * FROM ( SELECT * FROM "g" ) WHERE true
 ''
 plan:
     [1] SEARCH TABLE t USING PRIMARY KEY (a=?) (~1 row)
@@ -310,7 +311,7 @@ SELECT * FROM t WHERE a = 1 and a = 2 UNION ALL SELECT * FROM g;
 │ 1. Query (ROUTER) │
 ╰───────────────────╯
 ''
-SELECT "t"."a", "t"."b" FROM "t" WHERE "t"."a" = 1::int and "t"."a" = 2::int UNION ALL SELECT * FROM "g"
+SELECT "t"."a", "t"."b" FROM "t" WHERE "t"."a" = 1::int and "t"."a" = 2::int UNION ALL SELECT * FROM ( SELECT * FROM "g" ) WHERE true
 ''
 plan:
     [1] SEARCH TABLE t USING PRIMARY KEY (a=?) (~1 row)
@@ -339,7 +340,7 @@ SELECT * FROM t WHERE a in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10) UNION ALL SELECT * FR
 │ 1.1. Query (CONST-FILTERED STORAGE, 1/2) │
 ╰──────────────────────────────────────────╯
 ''
-SELECT "t"."a", "t"."b" FROM "t" WHERE "t"."a" in ( 1::int, 2::int, 3::int, 4::int, 5::int, 6::int, 7::int, 8::int, 9::int, 10::int ) UNION ALL SELECT * FROM "g"
+SELECT "t"."a", "t"."b" FROM "t" WHERE "t"."a" in ( 1::int, 2::int, 3::int, 4::int, 5::int, 6::int, 7::int, 8::int, 9::int, 10::int ) UNION ALL SELECT * FROM ( SELECT * FROM "g" ) WHERE true
 ''
 plan:
     [1] SEARCH TABLE t USING PRIMARY KEY (a=?) (~10 rows)
@@ -353,11 +354,12 @@ buckets <= [1-3000]
 │ 1.2. Query (CONST-FILTERED STORAGE, 1/2) │
 ╰──────────────────────────────────────────╯
 ''
-SELECT "t"."a", "t"."b" FROM "t" WHERE "t"."a" in ( 1::int, 2::int, 3::int, 4::int, 5::int, 6::int, 7::int, 8::int, 9::int, 10::int ) UNION ALL select null::int as "a", null::int as "b" where false
+SELECT "t"."a", "t"."b" FROM "t" WHERE "t"."a" in ( 1::int, 2::int, 3::int, 4::int, 5::int, 6::int, 7::int, 8::int, 9::int, 10::int ) UNION ALL SELECT * FROM ( SELECT * FROM "g" ) WHERE false
 ''
 plan:
     [1] SEARCH TABLE t USING PRIMARY KEY (a=?) (~10 rows)
     [1] EXECUTE LIST SUBQUERY 2
+    [2] SCAN TABLE g (~1048576 rows)
     [0] COMPOUND SUBQUERIES 1 AND 2 (UNION ALL)
 ''
 buckets <= [1-3000]
@@ -404,12 +406,12 @@ buckets = any
 │ 3.1. Query (DYN-FILTERED STORAGE, <= 1/2) │
 ╰───────────────────────────────────────────╯
 ''
-SELECT "t"."a", "t"."b" FROM "t" WHERE "t"."a" in ( SELECT "COL_0" FROM "_tmp_17718006566105638934_1136" ) UNION ALL SELECT * FROM "g"
+SELECT "t"."a", "t"."b" FROM "t" WHERE "t"."a" in ( SELECT "COL_0" FROM "_tmp_17053279730006039063_1136" ) UNION ALL SELECT * FROM ( SELECT * FROM "g" ) WHERE true
 ''
 plan:
     [1] SEARCH TABLE t USING PRIMARY KEY (a=?) (~24 rows)
     [1] EXECUTE LIST SUBQUERY 2
-    [2] SCAN TABLE _tmp_17718006566105638934_1136 (~1048576 rows)
+    [2] SCAN TABLE _tmp_17053279730006039063_1136 (~1048576 rows)
     [3] SCAN TABLE g (~1048576 rows)
     [0] COMPOUND SUBQUERIES 1 AND 3 (UNION ALL)
 ''
@@ -419,12 +421,13 @@ buckets <= [1-3000]
 │ 3.2. Query (CONST-FILTERED STORAGE, 1/2) │
 ╰──────────────────────────────────────────╯
 ''
-SELECT "t"."a", "t"."b" FROM "t" WHERE "t"."a" in ( SELECT "COL_0" FROM "_tmp_17718006566105638934_1136" ) UNION ALL select null::int as "a", null::int as "b" where false
+SELECT "t"."a", "t"."b" FROM "t" WHERE "t"."a" in ( SELECT "COL_0" FROM "_tmp_17053279730006039063_1136" ) UNION ALL SELECT * FROM ( SELECT * FROM "g" ) WHERE false
 ''
 plan:
     [1] SEARCH TABLE t USING PRIMARY KEY (a=?) (~24 rows)
     [1] EXECUTE LIST SUBQUERY 2
-    [2] SCAN TABLE _tmp_17718006566105638934_1136 (~1048576 rows)
+    [2] SCAN TABLE _tmp_17053279730006039063_1136 (~1048576 rows)
+    [3] SCAN TABLE g (~1048576 rows)
     [0] COMPOUND SUBQUERIES 1 AND 3 (UNION ALL)
 ''
 buckets <= [1-3000]
@@ -471,12 +474,12 @@ buckets = any
 │ 3. Query (DYN-FILTERED STORAGE, <= 1/2) │
 ╰─────────────────────────────────────────╯
 ''
-SELECT "t"."a", "t"."b" FROM "t" WHERE "t"."a" = 5::int and "t"."a" in ( SELECT "COL_0" FROM "_tmp_9772091417396297538_1136" ) UNION ALL SELECT * FROM "g"
+SELECT "t"."a", "t"."b" FROM "t" WHERE "t"."a" = 5::int and "t"."a" in ( SELECT "COL_0" FROM "_tmp_6133290239595912336_1136" ) UNION ALL SELECT * FROM ( SELECT * FROM "g" ) WHERE true
 ''
 plan:
     [1] SEARCH TABLE t USING PRIMARY KEY (a=?) (~1 row)
     [1] EXECUTE LIST SUBQUERY 2
-    [2] SCAN TABLE _tmp_9772091417396297538_1136 (~1048576 rows)
+    [2] SCAN TABLE _tmp_6133290239595912336_1136 (~1048576 rows)
     [3] SCAN TABLE g (~1048576 rows)
     [0] COMPOUND SUBQUERIES 1 AND 3 (UNION ALL)
 ''
@@ -487,3 +490,177 @@ buckets <= [219]
 ──────────────────────────────────────────────────────────────────────
 ''
 buckets <= [1-3000]
+
+-- TEST: union-global-flag-1
+-- SQL:
+DROP TABLE IF EXISTS sh;
+DROP TABLE IF EXISTS gl;
+CREATE TABLE sh (a INT PRIMARY KEY, b INT);
+CREATE TABLE gl (a INT PRIMARY KEY, b INT) DISTRIBUTED GLOBALLY;
+INSERT INTO sh VALUES (1, 10), (2, 20), (3, 30), (4, 40), (5, 50), (6, 60);
+INSERT INTO gl VALUES (1, 1), (2, 1), (3, 2);
+
+-- TEST: union-global-flag-2
+-- SQL:
+SELECT * FROM (SELECT count(*), 0 FROM gl UNION ALL SELECT a, b FROM sh) AS q ORDER BY 1, 2;
+-- EXPECTED:
+1, 10, 2, 20, 3, 0, 3, 30, 4, 40, 5, 50, 6, 60
+
+-- TEST: union-global-flag-3
+-- SQL:
+SELECT * FROM (SELECT b, count(*) FROM gl GROUP BY b UNION ALL SELECT a, b FROM sh) AS q ORDER BY 1, 2;
+-- EXPECTED:
+1, 2, 1, 10, 2, 1, 2, 20, 3, 30, 4, 40, 5, 50, 6, 60
+
+-- TEST: union-global-flag-4
+-- SQL:
+WITH c AS (SELECT a, b FROM gl)
+SELECT * FROM (
+    SELECT sh.a, c.b FROM sh JOIN c ON sh.a = c.a UNION ALL SELECT a, b FROM c
+) AS q ORDER BY 1, 2;
+-- EXPECTED:
+1, 1, 1, 1, 2, 1, 2, 1, 3, 2, 3, 2
+
+-- TEST: union-global-flag-5
+-- SQL:
+SELECT * FROM (
+    SELECT gl.a, g2.b FROM gl LEFT JOIN gl AS g2 ON g2.a = gl.b UNION ALL SELECT a, b FROM sh
+) AS q ORDER BY 1, 2;
+-- EXPECTED:
+1, 1, 1, 10, 2, 1, 2, 20, 3, 1, 3, 30, 4, 40, 5, 50, 6, 60
+
+-- TEST: union-global-flag-6
+-- SQL:
+SELECT * FROM (
+    SELECT sum(1 / q.n) FROM (SELECT count(*) AS n FROM gl) AS q UNION ALL SELECT a FROM sh
+) AS r ORDER BY 1;
+-- EXPECTED:
+0, 1, 2, 3, 4, 5, 6
+
+-- TEST: union-global-flag-7
+-- SQL:
+DROP TABLE IF EXISTS gla;
+CREATE TABLE gla (a INT PRIMARY KEY, arr INT[]) DISTRIBUTED GLOBALLY;
+INSERT INTO gla VALUES (1, ARRAY[10, 20]), (3, ARRAY[30]);
+
+-- TEST: union-global-flag-8
+-- SQL:
+SELECT * FROM (
+    SELECT gl.a, u.value FROM gl JOIN gla ON gla.a = gl.a JOIN unnest(gla.arr) u ON true
+    UNION ALL SELECT a, b FROM sh
+) AS q ORDER BY 1, 2;
+-- EXPECTED:
+1, 10, 1, 10, 1, 20, 2, 20, 3, 30, 3, 30, 4, 40, 5, 50, 6, 60
+
+-- TEST: union-global-flag-9
+-- SKIP_FOR: 1rsX1
+-- SQL:
+EXPLAIN (RAW)
+SELECT gl.a, u.value FROM gl JOIN gla ON gla.a = gl.a JOIN unnest(gla.arr) u ON true
+UNION ALL SELECT a, b FROM sh;
+-- EXPECTED:
+╭──────────────────────────────────────────╮
+│ 1.1. Query (CONST-FILTERED STORAGE, 1/2) │
+╰──────────────────────────────────────────╯
+''
+SELECT * FROM ( SELECT "gl"."a", "u"."VALUE"::int as "value" FROM "gl" INNER JOIN "gla" ON "gla"."a" = "gl"."a" INNER JOIN unnest ("gla"."arr") as "u" ON true::bool ) WHERE true UNION ALL SELECT "sh"."a", "sh"."b" FROM "sh"
+''
+plan:
+    [1] SCAN TABLE gl (~1048576 rows)
+        [1] SEARCH TABLE gla USING PRIMARY KEY (a=?) (~1 row)
+            [1] SCAN TABLE UNNEST AS u (~96 rows)
+    [2] SCAN TABLE sh (~1048576 rows)
+    [0] COMPOUND SUBQUERIES 1 AND 2 (UNION ALL)
+''
+╭──────────────────────────────────────────╮
+│ 1.2. Query (CONST-FILTERED STORAGE, 1/2) │
+╰──────────────────────────────────────────╯
+''
+SELECT * FROM ( SELECT "gl"."a", "u"."VALUE"::int as "value" FROM "gl" INNER JOIN "gla" ON "gla"."a" = "gl"."a" INNER JOIN unnest ("gla"."arr") as "u" ON true::bool ) WHERE false UNION ALL SELECT "sh"."a", "sh"."b" FROM "sh"
+''
+plan:
+    [1] SCAN TABLE gl (~1048576 rows)
+        [1] SEARCH TABLE gla USING PRIMARY KEY (a=?) (~1 row)
+            [1] SCAN TABLE UNNEST AS u (~96 rows)
+    [2] SCAN TABLE sh (~1048576 rows)
+    [0] COMPOUND SUBQUERIES 1 AND 2 (UNION ALL)
+
+-- TEST: union-global-flag-10
+-- SQL:
+DROP TABLE IF EXISTS sha;
+CREATE TABLE sha (a INT PRIMARY KEY, arr INT[]);
+INSERT INTO sha VALUES (2, ARRAY[40]);
+
+-- TEST: union-global-flag-11
+-- SQL:
+SELECT * FROM (SELECT a, arr FROM gla UNION ALL SELECT a, arr FROM sha) AS q ORDER BY 1;
+-- EXPECTED:
+1, [10, 20], 2, [40], 3, [30]
+
+-- TEST: union-global-flag-12
+-- SQL:
+SELECT * FROM (
+    SELECT sum(1 / q.n)
+    FROM (SELECT count(*) AS n FROM gl WHERE a IN (SELECT a FROM sh)) AS q
+    UNION ALL SELECT a FROM sh
+) AS r ORDER BY 1;
+-- EXPECTED:
+0, 1, 2, 3, 4, 5, 6
+
+-- TEST: union-global-flag-13
+-- SQL:
+SELECT * FROM (
+    SELECT q.n
+    FROM (SELECT count(*) AS n FROM gl WHERE a IN (SELECT a FROM sh)) AS q
+    WHERE 3 / q.n > 0
+    UNION ALL SELECT a FROM sh
+) AS r ORDER BY 1;
+-- EXPECTED:
+1, 2, 3, 3, 4, 5, 6
+
+-- TEST: union-global-flag-14
+-- SQL:
+SELECT * FROM (SELECT b FROM gl UNION SELECT a + 10 FROM sh) AS q ORDER BY 1;
+-- EXPECTED:
+1, 2, 11, 12, 13, 14, 15, 16
+
+-- TEST: union-global-flag-15
+-- SQL:
+SELECT * FROM (
+    SELECT count(*) FROM gl WHERE a IN (SELECT a FROM sh)
+    UNION SELECT a + 10 FROM sh
+) AS q ORDER BY 1;
+-- EXPECTED:
+3, 11, 12, 13, 14, 15, 16
+
+-- TEST: union-global-flag-16
+-- SQL:
+SELECT * FROM (
+    SELECT a FROM sh UNION ALL SELECT a FROM gl UNION ALL SELECT b FROM gl
+) AS q ORDER BY 1;
+-- EXPECTED:
+1, 1, 1, 1, 2, 2, 2, 3, 3, 4, 5, 6
+
+-- TEST: union-global-flag-17
+-- SQL:
+DROP TABLE IF EXISTS shi;
+CREATE TABLE shi (a INT PRIMARY KEY);
+INSERT INTO shi SELECT a FROM gl UNION ALL SELECT a + 10 FROM sh;
+
+-- TEST: union-global-flag-18
+-- SQL:
+SELECT a FROM shi ORDER BY 1;
+-- EXPECTED:
+1, 2, 3, 11, 12, 13, 14, 15, 16
+
+-- TEST: union-global-flag-19
+-- SQL:
+DELETE FROM shi;
+INSERT INTO shi
+SELECT count(*) FROM gl WHERE a IN (SELECT a FROM sh) UNION ALL SELECT a + 10 FROM sh;
+
+-- TEST: union-global-flag-20
+-- SQL:
+SELECT a FROM shi ORDER BY 1;
+-- EXPECTED:
+3, 11, 12, 13, 14, 15, 16

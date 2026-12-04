@@ -1419,7 +1419,7 @@ fn mock_dispatch<'p>(
     port: &mut impl Port<'p>,
 ) -> Result<(), SbroadError> {
     let flags = plan.subtree_dispatch_flags_at(top_id)?;
-    let is_single = !flags.has_segmented_tables && !flags.has_customization_opcodes;
+    let is_single = !flags.has_segmented_tables && !flags.has_global_read_flag;
 
     match buckets {
         Buckets::All if is_single => {
@@ -1427,7 +1427,7 @@ fn mock_dispatch<'p>(
             let mp = rmp_serde::to_vec(&DispatchInfo::All(pattern, params)).unwrap();
             port.add_mp(mp.as_slice());
         }
-        Buckets::Any if !flags.has_customization_opcodes => {
+        Buckets::Any => {
             let (pattern, params) = to_sql(plan, top_id);
             let mp = rmp_serde::to_vec(&DispatchInfo::Any(pattern, params)).unwrap();
             port.add_mp(mp.as_slice());
@@ -1466,7 +1466,7 @@ fn custom_plan_dispatch(
     let mut rs_bucket_vec: Vec<(String, Vec<u64>)> =
         runtime.vshard_mock.group(buckets).drain().collect();
     rs_bucket_vec.sort_by_key(|(rs, _)| rs.clone());
-    let (rs_ir, _) = prepare_rs_to_ir_map(&rs_bucket_vec, plan.clone(), top_id).unwrap();
+    let rs_ir = prepare_rs_to_ir_map(&rs_bucket_vec, plan.clone(), top_id).unwrap();
     for (rs, ex_plan) in rs_ir {
         let (pattern, params) = to_sql(&ex_plan, top_id);
         let buckets = rs_bucket_vec

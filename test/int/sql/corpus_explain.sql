@@ -3650,7 +3650,7 @@ FROM
 ''
 motion [policy: full, program: RemoveDuplicates]
   union
-    motion [policy: local, program: SerializeAsEmptyTable(true)]
+    motion [policy: local, program: SerializeAsEmptyTable]
       union
         projection (
           cte0.c0::int -> c0,
@@ -3960,135 +3960,142 @@ SELECT
 FROM
   (
     SELECT
-      "t0"."ag" as "c0",
-      "t5"."ag" as "c1",
-      1::int as "ck",
-      "t4"."al" as "c3",
-      "t0"."cv",
-      "t0"."w" as "a",
-      coalesce ("t5"."ay"::text, "t0"."ay"::text) as "ay",
-      coalesce ("t5"."bg"::text, "t0"."bg"::text) as "bh",
-      "t0"."cw",
-      "t1"."z",
-      coalesce ("t6"."bj"::int, "t0"."bj"::int) as "bj",
-      "t5"."bm" as "c11",
-      coalesce ("t5"."cu"::int, "t0"."cu"::int) as "cu",
-      "t0"."aa",
-      coalesce (
-        "t5"."co"::decimal,
-        "t5"."cm"::decimal,
-        "t0"."ac"::decimal
-      ) as "ac",
-      CASE
-        WHEN not "t5"."co" is null THEN 0::int
-        WHEN not "t5"."cm" is null THEN 1::int
-        ELSE "t0"."ad"
-      END as "ad",
-      coalesce ("t5"."cl"::datetime, "t0"."ab"::datetime) as "ab",
-      CASE
-        WHEN not "t5"."co" is null
-        or not "t5"."cm" is null THEN "t5"."cn"
-        ELSE "t0"."ae"
-      END as "ae",
-      CASE
-        WHEN not "t0"."h" is null THEN true::bool
-        ELSE false::bool
-      END as "c18"
+      *
     FROM
-      "m" as "t0"
-      INNER JOIN "f" as "t1" ON "t1"."cw" = "t0"."cw"
-      LEFT JOIN "w" as "t2" ON "t2"."bs" = "t0"."ag"
-      and "t2"."cv" = 3023424::int
-      and "t2"."al" = 0::int
-      and "t0"."cr" = 0::int
-      and "t2"."cv" = "t0"."cv"
-      LEFT JOIN "w" as "t3" ON "t2"."bt" = "t3"."ag"
-      and "t3"."cv" = 3023424::int
-      and "t3"."cv" = "t0"."cv"
-      LEFT JOIN "w" as "t4" ON "t3"."x" = "t4"."x"
-      and "t4"."cv" = 3023424::int
-      and "t4"."al" = 0::int
-      and "t4"."cv" = "t0"."cv"
-      LEFT JOIN "l" as "t5" ON "t4"."bs" = "t5"."ag"
-      and "t5"."cv" = 3023424::int
-      and "t5"."cv" = "t0"."cv"
-      LEFT JOIN "k" as "t6" ON "t6"."bi" = "t5"."bi"
-    WHERE
-      "t0"."cv" = 3023424::int
-      and "t0"."aw" = 1::int
-      and "t0"."w" = '2024-02-28 0:00:00.0 +00:00:00'::datetime
-      and "t1"."z" = 11::int
-      and "t0"."cr" = 0::int
-      and "t0"."h" is null
-      and "t1"."cj" > 0::int
-  ) as "cte0"
-UNION
-SELECT
-  *
-FROM
-  (
+      (
+        SELECT
+          "t0"."ag" as "c0",
+          "t5"."ag" as "c1",
+          1::int as "ck",
+          "t4"."al" as "c3",
+          "t0"."cv",
+          "t0"."w" as "a",
+          coalesce ("t5"."ay"::text, "t0"."ay"::text) as "ay",
+          coalesce ("t5"."bg"::text, "t0"."bg"::text) as "bh",
+          "t0"."cw",
+          "t1"."z",
+          coalesce ("t6"."bj"::int, "t0"."bj"::int) as "bj",
+          "t5"."bm" as "c11",
+          coalesce ("t5"."cu"::int, "t0"."cu"::int) as "cu",
+          "t0"."aa",
+          coalesce (
+            "t5"."co"::decimal,
+            "t5"."cm"::decimal,
+            "t0"."ac"::decimal
+          ) as "ac",
+          CASE
+            WHEN not "t5"."co" is null THEN 0::int
+            WHEN not "t5"."cm" is null THEN 1::int
+            ELSE "t0"."ad"
+          END as "ad",
+          coalesce ("t5"."cl"::datetime, "t0"."ab"::datetime) as "ab",
+          CASE
+            WHEN not "t5"."co" is null
+            or not "t5"."cm" is null THEN "t5"."cn"
+            ELSE "t0"."ae"
+          END as "ae",
+          CASE
+            WHEN not "t0"."h" is null THEN true::bool
+            ELSE false::bool
+          END as "c18"
+        FROM
+          "m" as "t0"
+          INNER JOIN "f" as "t1" ON "t1"."cw" = "t0"."cw"
+          LEFT JOIN "w" as "t2" ON "t2"."bs" = "t0"."ag"
+          and "t2"."cv" = 3023424::int
+          and "t2"."al" = 0::int
+          and "t0"."cr" = 0::int
+          and "t2"."cv" = "t0"."cv"
+          LEFT JOIN "w" as "t3" ON "t2"."bt" = "t3"."ag"
+          and "t3"."cv" = 3023424::int
+          and "t3"."cv" = "t0"."cv"
+          LEFT JOIN "w" as "t4" ON "t3"."x" = "t4"."x"
+          and "t4"."cv" = 3023424::int
+          and "t4"."al" = 0::int
+          and "t4"."cv" = "t0"."cv"
+          LEFT JOIN "l" as "t5" ON "t4"."bs" = "t5"."ag"
+          and "t5"."cv" = 3023424::int
+          and "t5"."cv" = "t0"."cv"
+          LEFT JOIN "k" as "t6" ON "t6"."bi" = "t5"."bi"
+        WHERE
+          "t0"."cv" = 3023424::int
+          and "t0"."aw" = 1::int
+          and "t0"."w" = '2024-02-28 0:00:00.0 +00:00:00'::datetime
+          and "t1"."z" = 11::int
+          and "t0"."cr" = 0::int
+          and "t0"."h" is null
+          and "t1"."cj" > 0::int
+      ) as "cte0"
+    UNION
     SELECT
-      "t0"."ag" as "c0",
-      "t5"."ag" as "c1",
-      1::int as "ck",
-      "t3"."al" as "c3",
-      "t0"."cv",
-      "t0"."w" as "a",
-      coalesce ("t5"."ay"::text, "t0"."ay"::text) as "ay",
-      coalesce ("t5"."bg"::text, "t0"."bg"::text) as "bh",
-      "t0"."cw",
-      "t1"."z",
-      coalesce ("t6"."bj"::int, "t0"."bj"::int) as "bj",
-      "t5"."bm" as "c11",
-      coalesce ("t5"."cu"::int, "t0"."cu"::int) as "cu",
-      "t0"."aa",
-      coalesce (
-        "t5"."co"::decimal,
-        "t5"."cm"::decimal,
-        "t0"."ac"::decimal
-      ) as "ac",
-      CASE
-        WHEN not "t5"."co" is null THEN 0::int
-        WHEN not "t5"."cm" is null THEN 1::int
-        ELSE "t0"."ad"
-      END as "ad",
-      coalesce ("t5"."cl"::datetime, "t0"."ab"::datetime) as "ab",
-      CASE
-        WHEN not "t5"."co" is null
-        or not "t5"."cm" is null THEN "t5"."cn"
-        ELSE "t0"."ae"
-      END as "ae",
-      CASE
-        WHEN not "t0"."h" is null THEN true::bool
-        ELSE false::bool
-      END as "c18"
+      *
     FROM
-      "m" as "t0"
-      INNER JOIN "f" as "t1" ON "t1"."cw" = "t0"."cw"
-      LEFT JOIN "w" as "t2" ON "t2"."bs" = "t0"."ag"
-      and "t2"."cv" = 3023424::int
-      and "t2"."al" = 0::int
-      and "t0"."cr" = 0::int
-      and "t2"."cv" = "t0"."cv"
-      LEFT JOIN "w" as "t3" ON "t2"."bt" = "t3"."x"
-      and "t3"."cv" = 3023424::int
-      and "t3"."al" <> 0::int
-      and "t3"."db" is null
-      and "t3"."da" is null
-      and "t3"."cv" = "t0"."cv"
-      LEFT JOIN "l" as "t5" ON "t3"."bs" = "t5"."ag"
-      and "t5"."cv" = 3023424::int
-      and "t5"."cv" = "t0"."cv"
-      LEFT JOIN "k" as "t6" ON "t6"."bi" = "t5"."bi"
-    WHERE
-      "t0"."cv" = 3023424::int
-      and "t0"."aw" = 1::int
-      and "t0"."w" = '2024-02-28 0:00:00.0 +00:00:00'::datetime
-      and "t1"."z" = 11::int
-      and "t0"."cr" = 0::int
-      and "t0"."h" is null
-      and "t1"."cj" < 0::int
-  ) as "cte1"
+      (
+        SELECT
+          "t0"."ag" as "c0",
+          "t5"."ag" as "c1",
+          1::int as "ck",
+          "t3"."al" as "c3",
+          "t0"."cv",
+          "t0"."w" as "a",
+          coalesce ("t5"."ay"::text, "t0"."ay"::text) as "ay",
+          coalesce ("t5"."bg"::text, "t0"."bg"::text) as "bh",
+          "t0"."cw",
+          "t1"."z",
+          coalesce ("t6"."bj"::int, "t0"."bj"::int) as "bj",
+          "t5"."bm" as "c11",
+          coalesce ("t5"."cu"::int, "t0"."cu"::int) as "cu",
+          "t0"."aa",
+          coalesce (
+            "t5"."co"::decimal,
+            "t5"."cm"::decimal,
+            "t0"."ac"::decimal
+          ) as "ac",
+          CASE
+            WHEN not "t5"."co" is null THEN 0::int
+            WHEN not "t5"."cm" is null THEN 1::int
+            ELSE "t0"."ad"
+          END as "ad",
+          coalesce ("t5"."cl"::datetime, "t0"."ab"::datetime) as "ab",
+          CASE
+            WHEN not "t5"."co" is null
+            or not "t5"."cm" is null THEN "t5"."cn"
+            ELSE "t0"."ae"
+          END as "ae",
+          CASE
+            WHEN not "t0"."h" is null THEN true::bool
+            ELSE false::bool
+          END as "c18"
+        FROM
+          "m" as "t0"
+          INNER JOIN "f" as "t1" ON "t1"."cw" = "t0"."cw"
+          LEFT JOIN "w" as "t2" ON "t2"."bs" = "t0"."ag"
+          and "t2"."cv" = 3023424::int
+          and "t2"."al" = 0::int
+          and "t0"."cr" = 0::int
+          and "t2"."cv" = "t0"."cv"
+          LEFT JOIN "w" as "t3" ON "t2"."bt" = "t3"."x"
+          and "t3"."cv" = 3023424::int
+          and "t3"."al" <> 0::int
+          and "t3"."db" is null
+          and "t3"."da" is null
+          and "t3"."cv" = "t0"."cv"
+          LEFT JOIN "l" as "t5" ON "t3"."bs" = "t5"."ag"
+          and "t5"."cv" = 3023424::int
+          and "t5"."cv" = "t0"."cv"
+          LEFT JOIN "k" as "t6" ON "t6"."bi" = "t5"."bi"
+        WHERE
+          "t0"."cv" = 3023424::int
+          and "t0"."aw" = 1::int
+          and "t0"."w" = '2024-02-28 0:00:00.0 +00:00:00'::datetime
+          and "t1"."z" = 11::int
+          and "t0"."cr" = 0::int
+          and "t0"."h" is null
+          and "t1"."cj" < 0::int
+      ) as "cte1"
+  )
+WHERE
+  true
 UNION
 SELECT
   *
@@ -4151,19 +4158,6 @@ FROM
   ) as "cte2"
 ''
 plan:
-    [2] SEARCH TABLE m AS t0 
-         USING COVERING INDEX ix_ak 
-         (cv=? AND aw=? AND w=?) 
-         (~7 rows)
-        [2] SEARCH TABLE f AS t1 USING PRIMARY KEY (cw=?) (~1 row)
-            [2] SEARCH TABLE w AS t2 
-                 USING COVERING INDEX ix_bq 
-                 (bs=? AND cv=? AND al=?) 
-                 (~7 rows)
-                [2] SEARCH TABLE w AS t3 USING COVERING INDEX ix_bt (cv=? AND ag=?) (~1 row)
-                    [2] SEARCH TABLE w AS t4 USING COVERING INDEX ix_g (x=? AND cv=? AND al=?) (~7 rows)
-                        [2] SEARCH TABLE l AS t5 USING COVERING INDEX ix_d (cv=? AND ag=?) (~1 row)
-                            [2] SEARCH TABLE k AS t6 USING PRIMARY KEY (bi=?) (~1 row)
     [3] SEARCH TABLE m AS t0 
          USING COVERING INDEX ix_ak 
          (cv=? AND aw=? AND w=?) 
@@ -4173,19 +4167,33 @@ plan:
                  USING COVERING INDEX ix_bq 
                  (bs=? AND cv=? AND al=?) 
                  (~7 rows)
-                [3] SEARCH TABLE w AS t3 USING COVERING INDEX ix_g (x=? AND cv=?) (~6 rows)
-                    [3] SEARCH TABLE l AS t5 USING COVERING INDEX ix_d (cv=? AND ag=?) (~1 row)
-                        [3] SEARCH TABLE k AS t6 USING PRIMARY KEY (bi=?) (~1 row)
-    [1] COMPOUND SUBQUERIES 2 AND 3 USING TEMP B-TREE (UNION)
+                [3] SEARCH TABLE w AS t3 USING COVERING INDEX ix_bt (cv=? AND ag=?) (~1 row)
+                    [3] SEARCH TABLE w AS t4 USING COVERING INDEX ix_g (x=? AND cv=? AND al=?) (~7 rows)
+                        [3] SEARCH TABLE l AS t5 USING COVERING INDEX ix_d (cv=? AND ag=?) (~1 row)
+                            [3] SEARCH TABLE k AS t6 USING PRIMARY KEY (bi=?) (~1 row)
     [4] SEARCH TABLE m AS t0 
          USING COVERING INDEX ix_ak 
          (cv=? AND aw=? AND w=?) 
          (~7 rows)
         [4] SEARCH TABLE f AS t1 USING PRIMARY KEY (cw=?) (~1 row)
-            [4] SEARCH TABLE w AS t2 USING COVERING INDEX ix_br (c=? AND cv=?) (~7 rows)
-                [4] SEARCH TABLE l AS t5 USING COVERING INDEX ix_d (cv=? AND ag=?) (~1 row)
-                    [4] SEARCH TABLE k AS t6 USING PRIMARY KEY (bi=?) (~1 row)
-    [0] COMPOUND SUBQUERIES 1 AND 4 USING TEMP B-TREE (UNION)
+            [4] SEARCH TABLE w AS t2 
+                 USING COVERING INDEX ix_bq 
+                 (bs=? AND cv=? AND al=?) 
+                 (~7 rows)
+                [4] SEARCH TABLE w AS t3 USING COVERING INDEX ix_g (x=? AND cv=?) (~6 rows)
+                    [4] SEARCH TABLE l AS t5 USING COVERING INDEX ix_d (cv=? AND ag=?) (~1 row)
+                        [4] SEARCH TABLE k AS t6 USING PRIMARY KEY (bi=?) (~1 row)
+    [2] COMPOUND SUBQUERIES 3 AND 4 USING TEMP B-TREE (UNION)
+    [1] SCAN SUBQUERY 2 (~1 row)
+    [5] SEARCH TABLE m AS t0 
+         USING COVERING INDEX ix_ak 
+         (cv=? AND aw=? AND w=?) 
+         (~7 rows)
+        [5] SEARCH TABLE f AS t1 USING PRIMARY KEY (cw=?) (~1 row)
+            [5] SEARCH TABLE w AS t2 USING COVERING INDEX ix_br (c=? AND cv=?) (~7 rows)
+                [5] SEARCH TABLE l AS t5 USING COVERING INDEX ix_d (cv=? AND ag=?) (~1 row)
+                    [5] SEARCH TABLE k AS t6 USING PRIMARY KEY (bi=?) (~1 row)
+    [0] COMPOUND SUBQUERIES 1 AND 5 USING TEMP B-TREE (UNION)
 ''
 buckets = [1222]
 ''
@@ -4489,7 +4497,7 @@ subquery $2:
 subquery $3:
   motion [policy: full, program: RemoveDuplicates]
     union
-      motion [policy: local, program: SerializeAsEmptyTable(true)]
+      motion [policy: local, program: SerializeAsEmptyTable]
         union
           projection (
             cte0.bj::int -> bj,
@@ -4529,86 +4537,93 @@ SELECT
 FROM
   (
     SELECT
-      coalesce ("t6"."bj"::int, "t0"."bj"::int) as "bj",
-      "t5"."bm" as "c1",
-      coalesce ("t5"."cu"::int, "t0"."cu"::int) as "cu",
-      CASE
-        WHEN not "t5"."co" is null THEN 0::int
-        WHEN not "t5"."cm" is null THEN 1::int
-        ELSE "t0"."ad"
-      END as "ad",
-      coalesce (
-        "t5"."co"::decimal,
-        "t5"."cm"::decimal,
-        "t0"."ac"::decimal
-      ) as "ac"
+      *
     FROM
-      "m" as "t0"
-      INNER JOIN "f" as "t1" ON "t1"."cw" = "t0"."cw"
-      LEFT JOIN "w" as "t2" ON "t2"."bs" = "t0"."ag"
-      and "t2"."al" = 0::int
-      and "t0"."cr" = 0::int
-      and "t2"."cv" = "t0"."cv"
-      LEFT JOIN "w" as "t3" ON "t2"."bt" = "t3"."ag"
-      and "t3"."cv" = "t2"."cv"
-      LEFT JOIN "w" as "t4" ON "t3"."x" = "t4"."x"
-      and "t4"."cv" = "t3"."cv"
-      and "t4"."al" = 0::int
-      LEFT JOIN "l" as "t5" ON "t4"."bs" = "t5"."ag"
-      and "t5"."cv" = "t4"."cv"
-      LEFT JOIN "k" as "t6" ON "t6"."bi" = "t5"."bi"
-    WHERE
-      "t0"."cv" = 3023424::int
-      and "t0"."aw" = 1::int
-      and "t0"."w" = '2024-02-28 0:00:00.0 +00:00:00'::datetime
-      and "t1"."z" = 11::int
-      and "t0"."cr" = 0::int
-      and not (not "t0"."h" is null)
-      and "t1"."cj" > 0::int
-  ) as "cte0"
-UNION
-SELECT
-  *
-FROM
-  (
+      (
+        SELECT
+          coalesce ("t6"."bj"::int, "t0"."bj"::int) as "bj",
+          "t5"."bm" as "c1",
+          coalesce ("t5"."cu"::int, "t0"."cu"::int) as "cu",
+          CASE
+            WHEN not "t5"."co" is null THEN 0::int
+            WHEN not "t5"."cm" is null THEN 1::int
+            ELSE "t0"."ad"
+          END as "ad",
+          coalesce (
+            "t5"."co"::decimal,
+            "t5"."cm"::decimal,
+            "t0"."ac"::decimal
+          ) as "ac"
+        FROM
+          "m" as "t0"
+          INNER JOIN "f" as "t1" ON "t1"."cw" = "t0"."cw"
+          LEFT JOIN "w" as "t2" ON "t2"."bs" = "t0"."ag"
+          and "t2"."al" = 0::int
+          and "t0"."cr" = 0::int
+          and "t2"."cv" = "t0"."cv"
+          LEFT JOIN "w" as "t3" ON "t2"."bt" = "t3"."ag"
+          and "t3"."cv" = "t2"."cv"
+          LEFT JOIN "w" as "t4" ON "t3"."x" = "t4"."x"
+          and "t4"."cv" = "t3"."cv"
+          and "t4"."al" = 0::int
+          LEFT JOIN "l" as "t5" ON "t4"."bs" = "t5"."ag"
+          and "t5"."cv" = "t4"."cv"
+          LEFT JOIN "k" as "t6" ON "t6"."bi" = "t5"."bi"
+        WHERE
+          "t0"."cv" = 3023424::int
+          and "t0"."aw" = 1::int
+          and "t0"."w" = '2024-02-28 0:00:00.0 +00:00:00'::datetime
+          and "t1"."z" = 11::int
+          and "t0"."cr" = 0::int
+          and not (not "t0"."h" is null)
+          and "t1"."cj" > 0::int
+      ) as "cte0"
+    UNION
     SELECT
-      coalesce ("t6"."bj"::int, "t0"."bj"::int) as "bj",
-      "t5"."bm" as "c1",
-      coalesce ("t5"."cu"::int, "t0"."cu"::int) as "cu",
-      CASE
-        WHEN not "t5"."co" is null THEN 0::int
-        WHEN not "t5"."cm" is null THEN 1::int
-        ELSE "t0"."ad"
-      END as "ad",
-      coalesce (
-        "t5"."co"::decimal,
-        "t5"."cm"::decimal,
-        "t0"."ac"::decimal
-      ) as "ac"
+      *
     FROM
-      "m" as "t0"
-      INNER JOIN "f" as "t1" ON "t1"."cw" = "t0"."cw"
-      LEFT JOIN "w" as "t2" ON "t2"."bs" = "t0"."ag"
-      and "t2"."cv" = "t0"."cv"
-      and "t2"."al" = 0::int
-      and "t0"."cr" = 0::int
-      LEFT JOIN "w" as "t3" ON "t2"."x" = "t3"."x"
-      and "t3"."cv" = "t2"."cv"
-      and "t3"."al" <> 0::int
-      and "t3"."db" is null
-      and "t3"."da" is null
-      LEFT JOIN "l" as "t5" ON "t3"."bs" = "t5"."ag"
-      and "t5"."cv" = "t3"."cv"
-      LEFT JOIN "k" as "t6" ON "t6"."bi" = "t5"."bi"
-    WHERE
-      "t0"."cv" = 3023424::int
-      and "t0"."aw" = 1::int
-      and "t0"."w" = '2024-02-28 0:00:00.0 +00:00:00'::datetime
-      and "t1"."z" = 11::int
-      and "t0"."cr" = 0::int
-      and not (not "t0"."h" is null)
-      and "t1"."cj" < 0::int
-  ) as "cte1"
+      (
+        SELECT
+          coalesce ("t6"."bj"::int, "t0"."bj"::int) as "bj",
+          "t5"."bm" as "c1",
+          coalesce ("t5"."cu"::int, "t0"."cu"::int) as "cu",
+          CASE
+            WHEN not "t5"."co" is null THEN 0::int
+            WHEN not "t5"."cm" is null THEN 1::int
+            ELSE "t0"."ad"
+          END as "ad",
+          coalesce (
+            "t5"."co"::decimal,
+            "t5"."cm"::decimal,
+            "t0"."ac"::decimal
+          ) as "ac"
+        FROM
+          "m" as "t0"
+          INNER JOIN "f" as "t1" ON "t1"."cw" = "t0"."cw"
+          LEFT JOIN "w" as "t2" ON "t2"."bs" = "t0"."ag"
+          and "t2"."cv" = "t0"."cv"
+          and "t2"."al" = 0::int
+          and "t0"."cr" = 0::int
+          LEFT JOIN "w" as "t3" ON "t2"."x" = "t3"."x"
+          and "t3"."cv" = "t2"."cv"
+          and "t3"."al" <> 0::int
+          and "t3"."db" is null
+          and "t3"."da" is null
+          LEFT JOIN "l" as "t5" ON "t3"."bs" = "t5"."ag"
+          and "t5"."cv" = "t3"."cv"
+          LEFT JOIN "k" as "t6" ON "t6"."bi" = "t5"."bi"
+        WHERE
+          "t0"."cv" = 3023424::int
+          and "t0"."aw" = 1::int
+          and "t0"."w" = '2024-02-28 0:00:00.0 +00:00:00'::datetime
+          and "t1"."z" = 11::int
+          and "t0"."cr" = 0::int
+          and not (not "t0"."h" is null)
+          and "t1"."cj" < 0::int
+      ) as "cte1"
+  )
+WHERE
+  true
 UNION
 SELECT
   *
@@ -4648,19 +4663,6 @@ FROM
   ) as "cte2"
 ''
 plan:
-    [2] SEARCH TABLE m AS t0 
-         USING COVERING INDEX ix_ak 
-         (cv=? AND aw=? AND w=?) 
-         (~7 rows)
-        [2] SEARCH TABLE f AS t1 USING PRIMARY KEY (cw=?) (~1 row)
-            [2] SEARCH TABLE w AS t2 
-                 USING COVERING INDEX ix_bq 
-                 (bs=? AND cv=? AND al=?) 
-                 (~7 rows)
-                [2] SEARCH TABLE w AS t3 USING COVERING INDEX ix_bt (cv=? AND ag=?) (~1 row)
-                    [2] SEARCH TABLE w AS t4 USING COVERING INDEX ix_g (x=? AND cv=? AND al=?) (~8 rows)
-                        [2] SEARCH TABLE l AS t5 USING COVERING INDEX ix_d (cv=? AND ag=?) (~1 row)
-                            [2] SEARCH TABLE k AS t6 USING PRIMARY KEY (bi=?) (~1 row)
     [3] SEARCH TABLE m AS t0 
          USING COVERING INDEX ix_ak 
          (cv=? AND aw=? AND w=?) 
@@ -4670,19 +4672,33 @@ plan:
                  USING COVERING INDEX ix_bq 
                  (bs=? AND cv=? AND al=?) 
                  (~7 rows)
-                [3] SEARCH TABLE w AS t3 USING COVERING INDEX ix_g (x=? AND cv=?) (~7 rows)
-                    [3] SEARCH TABLE l AS t5 USING COVERING INDEX ix_d (cv=? AND ag=?) (~1 row)
-                        [3] SEARCH TABLE k AS t6 USING PRIMARY KEY (bi=?) (~1 row)
-    [1] COMPOUND SUBQUERIES 2 AND 3 USING TEMP B-TREE (UNION)
+                [3] SEARCH TABLE w AS t3 USING COVERING INDEX ix_bt (cv=? AND ag=?) (~1 row)
+                    [3] SEARCH TABLE w AS t4 USING COVERING INDEX ix_g (x=? AND cv=? AND al=?) (~8 rows)
+                        [3] SEARCH TABLE l AS t5 USING COVERING INDEX ix_d (cv=? AND ag=?) (~1 row)
+                            [3] SEARCH TABLE k AS t6 USING PRIMARY KEY (bi=?) (~1 row)
     [4] SEARCH TABLE m AS t0 
          USING COVERING INDEX ix_ak 
          (cv=? AND aw=? AND w=?) 
          (~7 rows)
         [4] SEARCH TABLE f AS t1 USING PRIMARY KEY (cw=?) (~1 row)
-            [4] SEARCH TABLE w AS t2 USING COVERING INDEX ix_br (c=? AND cv=?) (~8 rows)
-                [4] SEARCH TABLE l AS t5 USING COVERING INDEX ix_d (cv=? AND ag=?) (~1 row)
-                    [4] SEARCH TABLE k AS t6 USING PRIMARY KEY (bi=?) (~1 row)
-    [0] COMPOUND SUBQUERIES 1 AND 4 USING TEMP B-TREE (UNION)
+            [4] SEARCH TABLE w AS t2 
+                 USING COVERING INDEX ix_bq 
+                 (bs=? AND cv=? AND al=?) 
+                 (~7 rows)
+                [4] SEARCH TABLE w AS t3 USING COVERING INDEX ix_g (x=? AND cv=?) (~7 rows)
+                    [4] SEARCH TABLE l AS t5 USING COVERING INDEX ix_d (cv=? AND ag=?) (~1 row)
+                        [4] SEARCH TABLE k AS t6 USING PRIMARY KEY (bi=?) (~1 row)
+    [2] COMPOUND SUBQUERIES 3 AND 4 USING TEMP B-TREE (UNION)
+    [1] SCAN SUBQUERY 2 (~1 row)
+    [5] SEARCH TABLE m AS t0 
+         USING COVERING INDEX ix_ak 
+         (cv=? AND aw=? AND w=?) 
+         (~7 rows)
+        [5] SEARCH TABLE f AS t1 USING PRIMARY KEY (cw=?) (~1 row)
+            [5] SEARCH TABLE w AS t2 USING COVERING INDEX ix_br (c=? AND cv=?) (~8 rows)
+                [5] SEARCH TABLE l AS t5 USING COVERING INDEX ix_d (cv=? AND ag=?) (~1 row)
+                    [5] SEARCH TABLE k AS t6 USING PRIMARY KEY (bi=?) (~1 row)
+    [0] COMPOUND SUBQUERIES 1 AND 5 USING TEMP B-TREE (UNION)
 ''
 buckets = [1222]
 ''

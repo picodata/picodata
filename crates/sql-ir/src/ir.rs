@@ -974,15 +974,8 @@ pub struct SubtreeHash {
     pub sql_parameter_count: usize,
 }
 
-/// The execution overlays that select one shape of a subtree: the state of
-/// the motions that the subtree can reach.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct ShapeVariant {
-    /// Motions rendered as leaves.
-    pub leaf_motions: Vec<NodeId>,
-    /// Motions with a `SerializeAsEmptyTable` opcode and its effective state.
-    pub serialize_as_empty: Vec<(NodeId, bool)>,
-}
+/// The motions rendered as leaves: they select one shape of a subtree.
+pub type ShapeVariant = Vec<NodeId>;
 
 /// The effective SQL subtree of a statement top in one [`ShapeVariant`].
 #[derive(Debug)]
@@ -996,9 +989,9 @@ pub struct SubtreeShape {
     pub constant_ids: Vec<NodeId>,
     /// Motions among `node_ids`.
     pub motion_ids: Vec<NodeId>,
-    /// Whether a motion of the subtree has an enabled
-    /// `SerializeAsEmptyTable` opcode.
-    pub has_customization_opcodes: bool,
+    /// Whether a motion of the subtree reads its child only on the
+    /// replicaset that a flag parameter selects.
+    pub has_global_read_flag: bool,
     /// Whether the subtree can produce a row even when it reads nothing.
     /// Always `false` for a DML top: with no bucket its stage has no row to
     /// write.

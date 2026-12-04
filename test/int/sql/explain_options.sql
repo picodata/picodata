@@ -809,7 +809,7 @@ explain (raw, forward) select a from t where a = 1 and c = '2' union select id::
 │ 1. Query (CONST-FILTERED STORAGE, 1/1) │
 ╰────────────────────────────────────────╯
 ''
-SELECT "t"."a" FROM "t" WHERE "t"."a" = 1::int and "t"."c" = '2'::text UNION SELECT "_pico_table"."id"::int as "col_1" FROM "_pico_table"
+SELECT "t"."a" FROM "t" WHERE "t"."a" = 1::int and "t"."c" = '2'::text UNION SELECT * FROM ( SELECT "_pico_table"."id"::int as "col_1" FROM "_pico_table" ) WHERE true
 ''
 plan:
     [1] SEARCH TABLE t USING PRIMARY KEY (c=? AND a=?) (~1 row)

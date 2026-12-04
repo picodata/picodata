@@ -25,7 +25,7 @@ fn build_explain_query_location(
 ) -> ExplainQueryLocation {
     let is_dyn_filtered = motion_info.has_segment_motion;
 
-    if let Some(as_empty) = motion_info.has_serialize_as_empty_opcode {
+    if let Some(skips_global_part) = motion_info.skips_global_part {
         return match buckets {
             Buckets::Any => ExplainQueryLocation::Router,
             Buckets::Filtered(BucketSet::Exact(set)) if set.is_empty() => {
@@ -33,7 +33,7 @@ fn build_explain_query_location(
             }
             Buckets::Filtered(_) | Buckets::All => {
                 let replicasets_num = get_tier_replicasets_num(tier);
-                if !as_empty {
+                if !skips_global_part {
                     if is_dyn_filtered {
                         ExplainQueryLocation::DynFiltered {
                             fraction: Some((1, replicasets_num)),

@@ -466,8 +466,8 @@ pub trait Sharding {
 /// Execution of a plan on the buckets of a tier.
 pub trait Vshard: Sharding {
     /// Execute a query on a given buckets. `custom` asks for a plan for
-    /// each replicaset: the subtree has segmented virtual tables or
-    /// customization opcodes. `buckets` is never an empty exact set:
+    /// each replicaset: the subtree has segmented virtual tables or a global
+    /// part that one replicaset reads. `buckets` is never an empty exact set:
     /// `dispatch_routed` handles it before this call.
     ///
     /// # Errors

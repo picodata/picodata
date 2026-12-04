@@ -2926,7 +2926,7 @@ fn a_consumer_check_never_enters_a_shared_cte() {
           join on (t.a::int = c.b::int)
             scan t
             scan cte c($0)
-      motion [policy: local, program: SerializeAsEmptyTable(true)]
+      motion [policy: local, program: SerializeAsEmptyTable]
         projection (c.b::int -> b)
           scan cte c($0)
     subquery $0:
@@ -3166,7 +3166,7 @@ fn false_stays_within_its_domain() {
           join on (t.a::int = c.b::int)
             scan t
             scan cte c($0)
-      motion [policy: local, program: SerializeAsEmptyTable(true)]
+      motion [policy: local, program: SerializeAsEmptyTable]
         projection (c.b::int -> b)
           scan cte c($0)
     subquery $0:

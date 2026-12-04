@@ -258,10 +258,7 @@ impl AstCore {
     /// it:
     /// - `EXPLAIN` and the parse-only paths dispatch nothing at all;
     /// - the stage holding the duplicate may be pruned by bucket discovery,
-    ///   as in `... JOIN t ON true WHERE false`;
-    /// - a global branch of a set operator is serialized as an empty table
-    ///   (`SerializeAsEmptyTable`) on every replicaset but one, which leaves
-    ///   those statements with no FROM items for that branch.
+    ///   as in `... JOIN t ON true WHERE false`.
     fn check_table_names(&self) -> Result<(), SbroadError> {
         let mut stack = vec![self.get_top()?];
         while let Some(id) = stack.pop() {

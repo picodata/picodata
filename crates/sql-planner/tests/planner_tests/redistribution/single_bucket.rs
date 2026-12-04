@@ -886,7 +886,7 @@ fn subquery_under_windows_gathered_on_the_router_keeps_motion() {
          FROM t5 WHERE a = 1 UNION ALL SELECT b, b, 0 FROM t5 WHERE a = 2"
     ), @r"
     union all
-      motion [policy: local, program: SerializeAsEmptyTable(true)]
+      motion [policy: local, program: SerializeAsEmptyTable]
         projection (b::int, ROW($0) -> c, row_number() over (order by (b::int asc) ) -> rn)
           motion [policy: full, program: ReshardIfNeeded]
             projection (t5.bucket_id::int -> bucket_id, t5.b::int -> b)

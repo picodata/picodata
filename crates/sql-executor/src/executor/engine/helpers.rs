@@ -1248,7 +1248,6 @@ pub fn dispatch_impl<'p>(
     plan.prepare_bucket_filter_for_dispatch(top_id, buckets)?;
     let dispatch_result = dispatch_routed(plan, top_id, buckets, &tier_runtime, port);
     plan.clear_bucket_filter();
-    plan.clear_serialize_as_empty_overlay();
     dispatch_result
 }
 
@@ -1368,23 +1367,22 @@ fn dispatch_routed<'p>(
     if has_zero_limit_clause(plan, top_id)? {
         return empty_plan_write_for_top(port, plan, top_id);
     }
-    let flags = plan.subtree_dispatch_flags_at(top_id)?;
     match buckets {
-        Buckets::Any if flags.has_customization_opcodes => Err(SbroadError::Invalid(
-            Entity::SubTree,
-            Some("plan customization is needed only when executing on multiple replicasets".into()),
-        )),
         Buckets::Any => runtime.exec_ir_on_any_node(plan, top_id, buckets, port),
         // No bucket matches, so no row exists anywhere in the cluster.
         Buckets::Filtered(BucketSet::Exact(bucket_ids)) if bucket_ids.is_empty() => {
-            if flags.emits_row_from_empty_input {
+            if plan
+                .subtree_dispatch_flags_at(top_id)?
+                .emits_row_from_empty_input
+            {
                 runtime.exec_ir_on_any_node(plan, top_id, buckets, port)
             } else {
                 empty_plan_write_for_top(port, plan, top_id)
             }
         }
         Buckets::All | Buckets::Filtered(_) => {
-            let custom = flags.has_segmented_tables || flags.has_customization_opcodes;
+            let flags = plan.subtree_dispatch_flags_at(top_id)?;
+            let custom = flags.has_segmented_tables || flags.has_global_read_flag;
             runtime.exec_ir_on_buckets(plan, top_id, buckets, custom, port)
         }
     }
@@ -1445,8 +1443,6 @@ pub fn materialize_values(
     let columns = vtable_columns(exec_plan.get_ir_plan(), values_id)?;
 
     let mut port = runtime.new_port();
-    // The dispatch mode is fixed, so settle the SQL shape before hashing it.
-    exec_plan.normalize_for_dispatch(values_id, &Buckets::Any)?;
     exec_plan.set_plan_id(values_id)?;
     dispatch_impl(runtime, exec_plan, values_id, &Buckets::Any, &mut port)?;
 
@@ -1465,12 +1461,6 @@ pub fn materialize_values(
         })?;
     }
     unify_vtable_types(&mut vtable)?;
-
-    // The caller unlinks the motion above VALUES, which hides this subtree from
-    // execution, but the raw serialize-as-empty traversals still walk into it.
-    // Only subqueries put motions there, and rows of constants have none: they
-    // skip the stub, which would copy the whole shared arena.
-    let _ = exec_plan.get_mut_ir_plan().replace_with_stub(values_id);
 
     Ok(vtable)
 }
@@ -1550,8 +1540,6 @@ pub fn materialize_motion(
         !top_node.is_dml(),
         "materialize motion can be called only for DQL queries"
     );
-    // The buckets are already known.
-    plan.normalize_for_dispatch(top_id, buckets)?;
     plan.set_plan_id(top_id)?;
 
     // We should get a motion alias name before dispatching the subtree.

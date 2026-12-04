@@ -2,9 +2,7 @@ use super::*;
 use crate::backend::sql::ir::block_pattern_key;
 use crate::backend::sql::tree::{OrderedSyntaxNodes, SyntaxPlan};
 use crate::executor::engine::helpers::table_name;
-use crate::executor::engine::helpers::vshard::{
-    disable_serialize_as_empty_for_subtree, prepare_single_node_plan, prepare_single_rs_ir_plan,
-};
+use crate::executor::engine::helpers::vshard::{prepare_rs_to_ir_map, prepare_single_rs_ir_plan};
 use crate::executor::engine::mock::TEMPLATE;
 use crate::executor::engine::mock::{DispatchInfo, PortMocked, RouterRuntimeMock};
 use crate::executor::vtable::VirtualTableMap;
@@ -24,6 +22,7 @@ use insta::{assert_snapshot, assert_yaml_snapshot};
 use pretty_assertions::assert_eq;
 use smol_str::SmolStr;
 use sql_explain::explain::explain_logical;
+use sql_explain::explain::utils::format_query;
 use std::borrow::Cow;
 use std::rc::Rc;
 
@@ -204,7 +203,7 @@ fn subtree_dispatch_flags_track_segmented_vtables() {
         .subtree_dispatch_flags_at(top_id)
         .unwrap();
     assert!(!flags.has_segmented_tables);
-    assert!(!flags.has_customization_opcodes);
+    assert!(!flags.has_global_read_flag);
 
     let mut virtual_table = virtual_table_23(None);
     reshard_vtable(&query, motion_id, &mut virtual_table);
@@ -216,7 +215,7 @@ fn subtree_dispatch_flags_track_segmented_vtables() {
 
     let flags = exec_plan.subtree_dispatch_flags_at(top_id).unwrap();
     assert!(flags.has_segmented_tables);
-    assert!(!flags.has_customization_opcodes);
+    assert!(!flags.has_global_read_flag);
 
     let motion_child_id = exec_plan
         .get_ir_plan()
@@ -233,7 +232,7 @@ fn subtree_dispatch_flags_track_segmented_vtables() {
 }
 
 #[test]
-fn subtree_dispatch_flags_find_customization_opcodes() {
+fn subtree_dispatch_flags_find_global_read_flag() {
     let plan = sql_to_optimized_ir(
         r#"select "a", "b" from "global_t"
         union all
@@ -245,7 +244,7 @@ fn subtree_dispatch_flags_find_customization_opcodes() {
 
     let flags = exec_plan.subtree_dispatch_flags_at(top_id).unwrap();
     assert!(!flags.has_segmented_tables);
-    assert!(flags.has_customization_opcodes);
+    assert!(flags.has_global_read_flag);
 }
 
 /// A DML stage that reads no bucket has no row to write, even with an
@@ -729,6 +728,118 @@ fn global_table_scan() {
     "#);
 }
 
+/// The local SQL of `sql` on two replicasets, a clause a line: both get the
+/// same text.
+fn global_part_sql(sql: &str) -> String {
+    let mut coordinator = RouterRuntimeMock::new();
+    coordinator.set_vshard_mock(2);
+    let mut query = ExecutingQuery::from_text_and_params(&coordinator, sql, vec![]).unwrap();
+    let mut port = PortMocked::new();
+    query.dispatch(&mut port).unwrap();
+    let info = port.decode();
+    let [DispatchInfo::Filtered(sends)] = info.as_slice() else {
+        panic!("Expected a single dispatch with custom plan");
+    };
+    let (text, ..) = &sends[0];
+    assert!(sends.iter().all(|(other, ..)| other == text));
+    format_query(text, &[] as &[&str], true)
+}
+
+#[test]
+fn global_aggregate_is_behind_limit() {
+    // Tarantool flattens the wrapper into an aggregate and tests the flag
+    // after the aggregation, so every replicaset would compute it. The LIMIT
+    // keeps the aggregate a co-routine that a false flag never starts.
+    let sql = global_part_sql(r#"SELECT count(*) FROM "global_t" UNION ALL SELECT "e" FROM "t2""#);
+    assert_snapshot!(sql, @r#"
+    SELECT
+      *
+    FROM
+      (
+        SELECT
+          *
+        FROM
+          (
+            SELECT
+              count (*) as "col_1"
+            FROM
+              "global_t"
+          )
+        LIMIT
+          9223372036854775807
+      )
+    WHERE
+      $1
+    UNION ALL
+    SELECT
+      "t2"."e"
+    FROM
+      "t2"
+    "#);
+
+    // An aggregate below a plain projection is flattened into it as well.
+    let sql = global_part_sql(
+        r#"SELECT "q"."n" FROM (SELECT count(*) AS "n" FROM "global_t") AS "q"
+        WHERE 1 / "q"."n" > 0
+        UNION ALL SELECT "e" FROM "t2""#,
+    );
+    assert_snapshot!(sql, @r#"
+    SELECT
+      *
+    FROM
+      (
+        SELECT
+          *
+        FROM
+          (
+            SELECT
+              "q"."n"
+            FROM
+              (
+                SELECT
+                  count (*) as "n"
+                FROM
+                  "global_t"
+              ) as "q"
+            WHERE
+              $1::int / "q"."n" > $2::int
+          )
+        LIMIT
+          9223372036854775807
+      )
+    WHERE
+      $3
+    UNION ALL
+    SELECT
+      "t2"."e"
+    FROM
+      "t2"
+    "#);
+
+    // A window is not flattened: the flag is tested before it.
+    let sql = global_part_sql(
+        r#"SELECT count(*) OVER () FROM "global_t" UNION ALL SELECT "e" FROM "t2""#,
+    );
+    assert_snapshot!(sql, @r#"
+    SELECT
+      *
+    FROM
+      (
+        SELECT
+          count (*) OVER () as "col_1"
+        FROM
+          "global_t"
+      )
+    WHERE
+      $1
+    UNION ALL
+    SELECT
+      "t2"."e"
+    FROM
+      "t2"
+    "#);
+}
+
 #[test]
 fn global_union_all() {
     let sql = r#"SELECT "a", "b" from "global_t" union all select "e", "f" from "t2""#;
@@ -745,25 +856,27 @@ fn global_union_all() {
     };
     assert_eq!(2, filtered.len());
 
-    let (sql, _, rs, _) = filtered.get(0).unwrap();
+    let (sql, params, rs, _) = filtered.get(0).unwrap();
     assert_eq!(
         sql,
-        r#" select null::int as "a",null::int as "b" where false UNION ALL SELECT "t2"."e", "t2"."f" FROM "t2""#
+        r#"SELECT * FROM (SELECT "global_t"."a", "global_t"."b" FROM "global_t" ) WHERE $1 UNION ALL SELECT "t2"."e", "t2"."f" FROM "t2""#
     );
+    assert_eq!(params.last(), Some(&Value::Boolean(false)));
     assert_eq!(rs, "replicaset_0");
 
-    let (sql, _, rs, _) = filtered.get(1).unwrap();
+    let (sql, params, rs, _) = filtered.get(1).unwrap();
     assert_eq!(
         sql,
-        r#"SELECT "global_t"."a", "global_t"."b" FROM "global_t" UNION ALL SELECT "t2"."e", "t2"."f" FROM "t2""#
+        r#"SELECT * FROM (SELECT "global_t"."a", "global_t"."b" FROM "global_t" ) WHERE $1 UNION ALL SELECT "t2"."e", "t2"."f" FROM "t2""#
     );
+    assert_eq!(params.last(), Some(&Value::Boolean(true)));
     assert_eq!(rs, "replicaset_1");
 }
 
 #[test]
 fn global_union_all2() {
-    // check that we don't send virtual table to replicasets, where
-    // global child is not materialized.
+    // Only the last replicaset reads the global child, the others get a
+    // false flag for it.
     let sql = r#"SELECT "a", "b" from "global_t" where "b"
     in (select "e" from "t2")
     union all select "e", "f" from "t2""#;
@@ -791,25 +904,28 @@ fn global_union_all2() {
     };
     assert_eq!(3, filtered.len());
 
-    let (sql, _, rs, _) = filtered.get(0).unwrap();
+    let (sql, params, rs, _) = filtered.get(0).unwrap();
     assert_eq!(
         sql,
-        r#" select null::int as "a",null::int as "b" where false UNION ALL SELECT "t2"."e", "t2"."f" FROM "t2""#,
+        r#"SELECT * FROM (SELECT "global_t"."a", "global_t"."b" FROM "global_t" WHERE "global_t"."b" in (SELECT "COL_1" FROM "_tmp_0_0136") ) WHERE $1 UNION ALL SELECT "t2"."e", "t2"."f" FROM "t2""#
     );
+    assert_eq!(params.last(), Some(&Value::Boolean(false)));
     assert_eq!(rs, "replicaset_0");
 
-    let (sql, _, rs, _) = filtered.get(1).unwrap();
+    let (sql, params, rs, _) = filtered.get(1).unwrap();
     assert_eq!(
         sql,
-        r#" select null::int as "a",null::int as "b" where false UNION ALL SELECT "t2"."e", "t2"."f" FROM "t2""#,
+        r#"SELECT * FROM (SELECT "global_t"."a", "global_t"."b" FROM "global_t" WHERE "global_t"."b" in (SELECT "COL_1" FROM "_tmp_0_0136") ) WHERE $1 UNION ALL SELECT "t2"."e", "t2"."f" FROM "t2""#
     );
+    assert_eq!(params.last(), Some(&Value::Boolean(false)));
     assert_eq!(rs, "replicaset_1");
 
-    let (sql, _, rs, _) = filtered.get(2).unwrap();
+    let (sql, params, rs, _) = filtered.get(2).unwrap();
     assert_eq!(
         sql,
-        r#"SELECT "global_t"."a", "global_t"."b" FROM "global_t" WHERE "global_t"."b" in (SELECT "COL_1" FROM "_tmp_0_0136") UNION ALL SELECT "t2"."e", "t2"."f" FROM "t2""#,
+        r#"SELECT * FROM (SELECT "global_t"."a", "global_t"."b" FROM "global_t" WHERE "global_t"."b" in (SELECT "COL_1" FROM "_tmp_0_0136") ) WHERE $1 UNION ALL SELECT "t2"."e", "t2"."f" FROM "t2""#
     );
+    assert_eq!(params.last(), Some(&Value::Boolean(true)));
     assert_eq!(rs, "replicaset_2");
 }
 
@@ -892,18 +1008,20 @@ fn global_union_all4() {
     };
     assert_eq!(2, filtered.len());
 
-    let (sql, _, rs, _) = filtered.first().unwrap();
+    let (sql, params, rs, _) = filtered.first().unwrap();
     assert_eq!(
         sql,
-        r#" select null::int as "b" where false UNION ALL SELECT * FROM (select null::int as "a" where false UNION ALL SELECT "t2"."f" FROM "t2") as "unnamed_subquery""#,
+        r#"SELECT * FROM (SELECT "global_t"."b" FROM "global_t" ) WHERE $1 UNION ALL SELECT * FROM (SELECT * FROM (SELECT "global_t"."a" FROM "global_t" ) WHERE $1 UNION ALL SELECT "t2"."f" FROM "t2") as "unnamed_subquery""#
     );
+    assert_eq!(params.last(), Some(&Value::Boolean(false)));
     assert_eq!(rs, "replicaset_0");
 
-    let (sql, _, rs, _) = filtered.get(1).unwrap();
+    let (sql, params, rs, _) = filtered.get(1).unwrap();
     assert_eq!(
         sql,
-        r#"SELECT "global_t"."b" FROM "global_t" UNION ALL SELECT * FROM (SELECT "global_t"."a" FROM "global_t" UNION ALL SELECT "t2"."f" FROM "t2") as "unnamed_subquery""#,
+        r#"SELECT * FROM (SELECT "global_t"."b" FROM "global_t" ) WHERE $1 UNION ALL SELECT * FROM (SELECT * FROM (SELECT "global_t"."a" FROM "global_t" ) WHERE $1 UNION ALL SELECT "t2"."f" FROM "t2") as "unnamed_subquery""#
     );
+    assert_eq!(params.last(), Some(&Value::Boolean(true)));
     assert_eq!(rs, "replicaset_1");
 }
 
@@ -2063,138 +2181,57 @@ fn serialize_as_empty_exec_plan() -> (ExecutionPlan, NodeId) {
 }
 
 #[test]
-fn normalize_for_dispatch_is_free_without_opcodes() {
-    let plan = sql_to_optimized_ir(r#"select sum("a") from "t5""#, vec![]);
-    let top_id = plan.get_top().unwrap();
-    let mut exec_plan = ExecutionPlan::new(plan);
-
+fn global_part_is_read_on_one_replicaset() {
+    let (mut exec_plan, top_id) = serialize_as_empty_exec_plan();
     exec_plan.set_plan_id(top_id).unwrap();
-    let before = exec_plan.get_plan_id().unwrap();
-    exec_plan
-        .normalize_for_dispatch(top_id, &Buckets::Any)
-        .unwrap();
-
+    let groups = [("rs1".to_string(), vec![1]), ("rs2".to_string(), vec![2])];
+    let plans = prepare_rs_to_ir_map(&groups, exec_plan, top_id).unwrap();
+    let flag = |rs: &str| {
+        let params = plans[rs]
+            .local_sql_params(top_id, Snapshot::Oldest)
+            .unwrap();
+        params.params().last().cloned()
+    };
+    assert_eq!(flag("rs1"), Some(Value::Boolean(false)));
+    assert_eq!(flag("rs2"), Some(Value::Boolean(true)));
     assert_eq!(
-        before,
-        exec_plan.get_plan_id().unwrap(),
-        "a plan without customization opcodes must not be re-hashed"
+        plans["rs1"].get_plan_id().unwrap(),
+        plans["rs2"].get_plan_id().unwrap()
     );
 }
 
 #[test]
-fn normalize_for_dispatch_disables_sae_at_any() {
-    let (mut exec_plan, top_id) = serialize_as_empty_exec_plan();
-    assert!(
-        exec_plan
-            .subtree_dispatch_flags_at(top_id)
-            .unwrap()
-            .has_customization_opcodes
-    );
-
-    exec_plan.set_plan_id(top_id).unwrap();
+fn global_only_vtables_go_without_rows() {
+    let sql = r#"SELECT "a", "b" FROM "global_t" WHERE "b" IN (SELECT "e" FROM "t2")
+    UNION ALL SELECT "e", "f" FROM "t2""#;
+    let coordinator = RouterRuntimeMock::new();
+    let mut query = ExecutingQuery::from_text_and_params(&coordinator, sql, vec![]).unwrap();
+    let motion_id = query.get_motion_id(0, 0);
+    let mut vtable = VirtualTable::new();
+    vtable.add_column(vcolumn_integer_user_non_null());
+    vtable.add_tuple(vec![Value::Integer(1)]);
+    let exec_plan = query.get_mut_exec_plan();
     exec_plan
-        .normalize_for_dispatch(top_id, &Buckets::Any)
+        .set_motion_vtable(&motion_id, vtable, &coordinator)
         .unwrap();
-
-    assert!(
-        !exec_plan
-            .subtree_dispatch_flags_at(top_id)
-            .unwrap()
-            .has_customization_opcodes,
-        "a single node makes the per-replicaset customization useless"
-    );
-    // Normalization only invalidates the id, the caller re-hashes.
-    assert!(exec_plan.get_plan_id().is_err());
-}
-
-#[test]
-fn normalize_for_dispatch_is_noop_for_multiple_replicasets() {
-    let (mut exec_plan, top_id) = serialize_as_empty_exec_plan();
-
+    let top_id = exec_plan.get_ir_plan().get_top().unwrap();
     exec_plan.set_plan_id(top_id).unwrap();
-    let before = exec_plan.get_plan_id().unwrap();
-    exec_plan
-        .normalize_for_dispatch(top_id, &Buckets::All)
-        .unwrap();
 
-    assert!(
-        exec_plan
-            .subtree_dispatch_flags_at(top_id)
-            .unwrap()
-            .has_customization_opcodes,
-        "the per-replicaset customization must survive a multi-replicaset dispatch"
+    let groups = [("rs1".to_string(), vec![1]), ("rs2".to_string(), vec![2])];
+    let plans = prepare_rs_to_ir_map(&groups, exec_plan.clone(), top_id).unwrap();
+    let rows = |rs: &str| plans[rs].get_vtables()[&motion_id].get_tuples().len();
+    assert_eq!(rows("rs1"), 0);
+    assert_eq!(rows("rs2"), 1);
+    assert_eq!(
+        plans["rs1"].get_plan_id().unwrap(),
+        plans["rs2"].get_plan_id().unwrap()
     );
-    assert_eq!(before, exec_plan.get_plan_id().unwrap());
-}
-
-#[test]
-fn normalize_then_hash_matches_hash_then_normalize() {
-    let (mut old_order, top_id) = serialize_as_empty_exec_plan();
-    old_order.set_plan_id(top_id).unwrap();
-    disable_serialize_as_empty_for_subtree(&mut old_order, top_id).unwrap();
-    let old_plan_id = old_order.set_plan_id(top_id).unwrap();
-
-    let (mut new_order, _) = serialize_as_empty_exec_plan();
-    new_order
-        .normalize_for_dispatch(top_id, &Buckets::Any)
-        .unwrap();
-    let new_plan_id = new_order.set_plan_id(top_id).unwrap();
-
-    assert_eq!(old_plan_id, new_plan_id);
-}
-
-/// A virtual table with one row in bucket 1 and one in bucket 2.
-fn two_bucket_vtable() -> Rc<VirtualTable> {
-    let mut vtable = virtual_table_23(None);
-    vtable.get_mut_bucket_index().insert(1, vec![0]);
-    vtable.get_mut_bucket_index().insert(2, vec![1]);
-    Rc::new(vtable)
-}
-
-#[test]
-fn single_node_plan_is_shared() {
-    let plan = sql_to_optimized_ir(r#"select "a" from "t5""#, vec![]);
-    let top_id = plan.get_top().unwrap();
-    let mut exec_plan = ExecutionPlan::new(plan);
-    exec_plan.set_vtables(VirtualTableMap::from_iter([(top_id, two_bucket_vtable())]));
-
-    let all = prepare_single_node_plan(&exec_plan, top_id).unwrap();
-    assert!(
-        matches!(all, Cow::Borrowed(_)),
-        "all the buckets need no filter"
-    );
-
-    let one = prepare_single_rs_ir_plan(&exec_plan, &[1], top_id).unwrap();
-    assert_eq!(1, one.get_vtables()[&top_id].get_tuples().len());
-}
-
-#[test]
-fn single_node_plan_disables_sae() {
-    let vtable = two_bucket_vtable();
-    let (mut expected, top_id) = serialize_as_empty_exec_plan();
-    expected.set_vtables(VirtualTableMap::from_iter([(top_id, Rc::clone(&vtable))]));
-    disable_serialize_as_empty_for_subtree(&mut expected, top_id).unwrap();
-    expected.set_plan_id(top_id).unwrap();
-
-    let (mut exec_plan, _) = serialize_as_empty_exec_plan();
-    exec_plan.set_vtables(VirtualTableMap::from_iter([(top_id, Rc::clone(&vtable))]));
-    let plan = prepare_single_node_plan(&exec_plan, top_id).unwrap();
-
-    assert!(
-        !plan
-            .subtree_dispatch_flags_at(top_id)
-            .unwrap()
-            .has_customization_opcodes
-    );
-    assert_eq!(expected.get_plan_id().unwrap(), plan.get_plan_id().unwrap());
-    assert!(Rc::ptr_eq(&vtable, &plan.get_vtables()[&top_id]));
 }
 
 /// Whether a replicaset of `bucket_ids` borrows the plan, not a copy,
 /// for virtual tables of two rows with these bucket indexes.
 fn single_rs_plan_is_shared(indexes: &[&[(u64, &[usize])]], bucket_ids: &[u64]) -> bool {
     let plan = sql_to_optimized_ir(r#"select "a" from "t5""#, vec![]);
-    let top_id = plan.get_top().unwrap();
     let mut exec_plan = ExecutionPlan::new(plan);
     let mut vtables = VirtualTableMap::default();
     for (i, index) in indexes.iter().enumerate() {
@@ -2207,7 +2244,7 @@ fn single_rs_plan_is_shared(indexes: &[&[(u64, &[usize])]], bucket_ids: &[u64]) 
         vtables.insert(NodeId::new32(i as u32), Rc::new(vtable));
     }
     exec_plan.set_vtables(vtables);
-    let plan = prepare_single_rs_ir_plan(&exec_plan, bucket_ids, top_id).unwrap();
+    let plan = prepare_single_rs_ir_plan(&exec_plan, bucket_ids).unwrap();
     matches!(plan, Cow::Borrowed(_))
 }
 
@@ -2233,33 +2270,6 @@ fn single_rs_plan_is_shared_only_when_the_filter_keeps_all() {
         &[&[(1, &[0, 1])], &[(2, &[0, 1])]],
         &[1]
     ));
-}
-
-#[test]
-fn serialize_as_empty_overlay_is_cleared_after_dispatch() {
-    let sql = r#"SELECT 1 UNION ALL SELECT "a" FROM "t5" WHERE "a" = 1 AND "a" = 2"#;
-    let coordinator = RouterRuntimeMock::new();
-    let mut query = ExecutingQuery::from_text_and_params(&coordinator, sql, vec![]).unwrap();
-    let top_id = query.get_exec_plan().get_ir_plan().get_top().unwrap();
-    assert!(
-        query
-            .get_exec_plan()
-            .subtree_dispatch_flags_at(top_id)
-            .unwrap()
-            .has_customization_opcodes
-    );
-
-    let mut port = PortMocked::new();
-    query.dispatch(&mut port).unwrap();
-
-    assert!(
-        query
-            .get_exec_plan()
-            .subtree_dispatch_flags_at(top_id)
-            .unwrap()
-            .has_customization_opcodes,
-        "the serialize-as-empty overlay must not outlive its dispatch"
-    );
 }
 
 /// The Motion input SQL includes the folded check, and its consumer uses

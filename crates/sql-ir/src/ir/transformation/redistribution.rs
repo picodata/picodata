@@ -201,20 +201,13 @@ pub enum MotionOpcode {
     AddMissingRowsForLeftJoin {
         motion_id: NodeId,
     },
-    /// When set to `true` this opcode serializes motion subtree to sql that produces
-    /// empty table.
-    ///
-    /// Relevant only for Local motion policy. Must be initialized to `true` by planner,
-    /// executor guarantees to render only one replicaset with effective `false` value.
-    /// For all replicasets that keep effective `true` value, executor skips sub-trees
-    /// below the given motion nodes during local SQL generation.
-    ///
-    /// Note: currently this opcode is only used for execution of union all having global
-    /// child and sharded child.
-    ///
-    /// Note: the effective `false` value is stored outside of IR as an execution-plan
-    /// overlay, so per-replicaset customization does not mutate the plan.
-    SerializeAsEmptyTable(bool),
+    /// Marks the global child of a UNION or UNION ALL with a sharded child:
+    /// only one replicaset reads it. The local SQL wraps the child as
+    /// `SELECT * FROM (<child>) WHERE $N`, where the flag `$N` is true on that
+    /// replicaset and false on the others; a child with an aggregate also gets
+    /// a LIMIT inside, see `SyntaxPlan::add_motion`. Relevant only for Local
+    /// motion policy.
+    SerializeAsEmptyTable,
     RemoveDuplicates,
 }
 
@@ -244,8 +237,8 @@ impl Display for MotionOpcode {
             Self::ReshardIfNeeded => {
                 write!(f, "ReshardIfNeeded")
             }
-            Self::SerializeAsEmptyTable(flag) => {
-                write!(f, "SerializeAsEmptyTable({flag})")
+            Self::SerializeAsEmptyTable => {
+                write!(f, "SerializeAsEmptyTable")
             }
         }
     }
@@ -3034,7 +3027,7 @@ impl Plan {
             map.upsert_child(
                 read_id,
                 MotionPolicy::Local,
-                Program(vec![MotionOpcode::SerializeAsEmptyTable(true)]),
+                Program(vec![MotionOpcode::SerializeAsEmptyTable]),
             );
         }
 
