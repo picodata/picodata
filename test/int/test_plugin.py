@@ -1652,8 +1652,14 @@ def test_on_leader_change(cluster: Cluster):
 
     plugin_ref = PluginReflection.default(i1, i2, i3)
 
-    masters = [i for i in cluster.instances if not i.eval("return box.info.ro")]
-    assert masters[0] == i1
+    # The replication reconfiguration on the join of i3 may depose the master
+    # for a moment, until it promotes itself again. Wait for that before
+    # enabling the plugin, so that it doesn't count as a leader change.
+    def check_master():
+        masters = [i for i in cluster.instances if not i.eval("return box.info.ro")]
+        assert masters == [i1]
+
+    Retriable().call(check_master)
 
     install_and_enable_plugin(i1, _PLUGIN, _PLUGIN_SERVICES)
     plugin_ref = plugin_ref.install(True).enable(True)
