@@ -1138,20 +1138,22 @@ fn update_pico_info_uptime() {
 
 #[inline(always)]
 fn my_replicaset() -> &'static str {
-    let mut replicaset = "unknown";
-    if let Ok(node) = node::global() {
-        replicaset = node.catalog_cache.my_replicaset_name();
-    }
-    replicaset
+    my_names().map_or("unknown", |(_, replicaset)| replicaset)
 }
 
 #[inline(always)]
 fn my_tier() -> &'static str {
-    let mut tier = "unknown";
-    if let Ok(node) = node::global() {
-        tier = node.catalog_cache.my_tier_name();
-    }
-    tier
+    my_names().map_or("unknown", |(tier, _)| tier)
+}
+
+/// The tier and the replicaset of this instance, once the instance knows them.
+/// Reads the cells: their getters in the catalog cache panic before that.
+pub(crate) fn my_names() -> Option<(&'static str, &'static str)> {
+    let cache = &node::global().ok()?.catalog_cache;
+    Some((
+        cache.my_tier_name.get()?.as_str(),
+        cache.my_replicaset_name.get()?.as_str(),
+    ))
 }
 
 #[inline(always)]

@@ -747,9 +747,7 @@ pub fn dispatch_bound_statement<'p>(
         metadata,
     );
 
-    let node = node::global()?;
-    let tier = node.catalog_cache.my_tier_name();
-    let replicaset_name = node.catalog_cache.my_replicaset_name();
+    let (tier, replicaset_name) = metrics::my_names().unwrap_or(("unknown", "unknown"));
 
     if result.is_err() {
         metrics::record_sql_query_errors_total(tier, replicaset_name);
