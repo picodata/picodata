@@ -1290,6 +1290,76 @@ SELECT a FROM c7;
 -- EXPECTED:
 5
 
+-- TEST: cte-join-doubling-on-literal-key
+-- SQL:
+WITH c0 AS (SELECT a FROM sb_t WHERE a = 5
+            UNION ALL SELECT a FROM sb_t2 WHERE a = 5 AND b < 0),
+     c1 AS (SELECT x.a FROM c0 x JOIN c0 y ON x.a = y.a),
+     c2 AS (SELECT x.a FROM c1 x JOIN c1 y ON x.a = y.a),
+     c3 AS (SELECT x.a FROM c2 x JOIN c2 y ON x.a = y.a),
+     c4 AS (SELECT x.a FROM c3 x JOIN c3 y ON x.a = y.a),
+     c5 AS (SELECT x.a FROM c4 x JOIN c4 y ON x.a = y.a),
+     c6 AS (SELECT x.a FROM c5 x JOIN c5 y ON x.a = y.a),
+     c7 AS (SELECT x.a FROM c6 x JOIN c6 y ON x.a = y.a)
+SELECT a FROM c7;
+-- EXPECTED:
+5
+
+-- TEST: reused-ctes-exceed-storage-join-limit-together
+-- SQL:
+WITH c AS (SELECT x0.a FROM sb_t x0
+           JOIN sb_t x1 ON x1.a = x0.a JOIN sb_t x2 ON x2.a = x0.a JOIN sb_t x3 ON x3.a = x0.a
+           JOIN sb_t x4 ON x4.a = x0.a JOIN sb_t x5 ON x5.a = x0.a JOIN sb_t x6 ON x6.a = x0.a
+           JOIN sb_t x7 ON x7.a = x0.a JOIN sb_t x8 ON x8.a = x0.a JOIN sb_t x9 ON x9.a = x0.a
+           JOIN sb_t x10 ON x10.a = x0.a JOIN sb_t x11 ON x11.a = x0.a JOIN sb_t x12 ON x12.a = x0.a
+           JOIN sb_t x13 ON x13.a = x0.a JOIN sb_t x14 ON x14.a = x0.a JOIN sb_t x15 ON x15.a = x0.a
+           WHERE x0.a = 5)
+SELECT s.a FROM c s JOIN c t ON s.a = t.a JOIN c u ON s.a = u.a JOIN c v ON s.a = v.a
+JOIN sb_t w ON s.a = w.a;
+-- EXPECTED:
+5
+
+-- TEST: aggregate-over-full-storage-join-in-join
+-- SQL:
+WITH c AS (SELECT x0.a FROM sb_t x0
+           JOIN sb_t x1 ON x1.a = x0.a JOIN sb_t x2 ON x2.a = x0.a JOIN sb_t x3 ON x3.a = x0.a
+           JOIN sb_t x4 ON x4.a = x0.a JOIN sb_t x5 ON x5.a = x0.a JOIN sb_t x6 ON x6.a = x0.a
+           JOIN sb_t x7 ON x7.a = x0.a JOIN sb_t x8 ON x8.a = x0.a JOIN sb_t x9 ON x9.a = x0.a
+           JOIN sb_t x10 ON x10.a = x0.a JOIN sb_t x11 ON x11.a = x0.a JOIN sb_t x12 ON x12.a = x0.a
+           JOIN sb_t x13 ON x13.a = x0.a JOIN sb_t x14 ON x14.a = x0.a JOIN sb_t x15 ON x15.a = x0.a
+           WHERE x0.a = 5)
+SELECT g.a, g.n FROM (
+    SELECT s.a, count(*) AS n
+    FROM c s JOIN c t ON s.a = t.a JOIN c u ON s.a = u.a JOIN c v ON s.a = v.a
+    GROUP BY s.a
+) g JOIN sb_t w ON g.a = w.a;
+-- EXPECTED:
+5, 1
+
+-- TEST: left-join-right-input-is-not-flattened
+-- SQL:
+WITH c AS (SELECT x0.a FROM sb_t x0
+           JOIN sb_t x1 ON x1.a = x0.a JOIN sb_t x2 ON x2.a = x0.a JOIN sb_t x3 ON x3.a = x0.a
+           JOIN sb_t x4 ON x4.a = x0.a JOIN sb_t x5 ON x5.a = x0.a JOIN sb_t x6 ON x6.a = x0.a
+           JOIN sb_t x7 ON x7.a = x0.a JOIN sb_t x8 ON x8.a = x0.a JOIN sb_t x9 ON x9.a = x0.a
+           JOIN sb_t x10 ON x10.a = x0.a JOIN sb_t x11 ON x11.a = x0.a JOIN sb_t x12 ON x12.a = x0.a
+           JOIN sb_t x13 ON x13.a = x0.a JOIN sb_t x14 ON x14.a = x0.a JOIN sb_t x15 ON x15.a = x0.a
+           WHERE x0.a = 5)
+SELECT w.a FROM sb_t w LEFT JOIN (
+    SELECT s.a
+    FROM c s JOIN c t ON s.a = t.a JOIN c u ON s.a = u.a JOIN c v ON s.a = v.a
+) q ON w.a = q.a WHERE w.a = 5;
+-- EXPECTED:
+5
+
+-- TEST: nested-reused-cte-materialized-once
+-- SQL:
+WITH x AS (SELECT a FROM sb_t WHERE a = 5),
+     y AS (SELECT a FROM x UNION ALL SELECT a FROM x)
+SELECT a FROM y UNION ALL SELECT a FROM y;
+-- EXPECTED:
+5, 5, 5, 5
+
 -- TEST: shared-bucket-id-union-all-of-counts
 -- SQL:
 SELECT count(*) FROM sb_t WHERE bucket_id = $1 UNION ALL SELECT count(*) FROM sb_t2 WHERE bucket_id = $1;

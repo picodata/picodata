@@ -130,15 +130,156 @@ fn same_bucket_joins_keep_motions_for_reused_join_ctes() {
 }
 
 #[test]
-fn same_bucket_join_materializes_reused_union_cte_once() {
+fn same_bucket_join_moves_reused_union_cte_once() {
     let plan = explain(
         "WITH c AS (SELECT a FROM t5 WHERE a = 5 \
                     UNION ALL SELECT a FROM t3_2 WHERE a = 5) \
          SELECT x.a FROM c x JOIN c y ON true",
     );
-    let (main, cte) = plan.split_once("\nsubquery ").unwrap();
-    assert!(!main.contains("motion ["), "{plan}");
-    assert_eq!(cte.matches("motion [policy: full").count(), 1, "{plan}");
+    assert_eq!(plan.matches("motion [").count(), 1, "{plan}");
+}
+
+/// A reused CTE stays in place while its body prints no CTE twice: the
+/// storage reads each copy in one stage.
+#[test]
+fn small_reused_ctes_stay_in_place() {
+    let arms = vec!["SELECT a FROM c"; 11].join(" UNION ALL ");
+    for query in [
+        "WITH c AS (SELECT a FROM t5 WHERE a = 5 UNION ALL SELECT a FROM t3_2 WHERE a = 5) \
+         SELECT a FROM c UNION ALL SELECT a FROM c"
+            .to_string(),
+        "WITH c AS (SELECT t5.a FROM t5 JOIN t3_2 ON t5.a = t3_2.a WHERE t5.a = 5) \
+         SELECT x.a FROM c x JOIN c y ON x.a = y.a"
+            .to_string(),
+        "WITH c AS (SELECT a FROM t5 WHERE a = 5 AND b IN (SELECT b FROM t3_2 WHERE a = 5)) \
+         SELECT a FROM c UNION ALL SELECT a FROM c"
+            .to_string(),
+        format!(
+            "WITH c AS (SELECT t5.a FROM t5 JOIN t3_2 ON t5.a = t3_2.a \
+             JOIN t5 z ON z.a = t5.a WHERE t5.a = 5) {arms}"
+        ),
+        // `f` prints `base` once, so its copies print no copies of copies.
+        "WITH base AS (SELECT a FROM t5 WHERE a = 5), f AS (SELECT a FROM base WHERE a > 0) \
+         SELECT a FROM base UNION ALL SELECT a FROM f UNION ALL SELECT a FROM f"
+            .to_string(),
+    ] {
+        let plan = explain(&query);
+        assert!(!plan.contains("motion ["), "{query}\n{plan}");
+    }
+}
+
+/// `y` prints `x` twice and is itself printed twice, so it is materialized
+/// once: otherwise every level of such nesting would double the copies.
+#[test]
+fn nested_reuse_materializes_outer_cte() {
+    let plan = explain(
+        "WITH x AS (SELECT a FROM t5 WHERE a = 5), \
+         y AS (SELECT a FROM x UNION ALL SELECT a FROM x) \
+         SELECT a FROM y UNION ALL SELECT a FROM y",
+    );
+    assert_eq!(plan.matches("motion [").count(), 1, "{plan}");
+    let (in_place, y) = plan.split_once("subquery $1:").unwrap();
+    assert!(!in_place.contains("motion ["), "{plan}");
+    assert!(y.trim_start().starts_with("motion ["), "{plan}");
+}
+
+/// Each CTE joins two copies of the previous one on the sharding key. c1
+/// prints c0 twice and is read twice, so it is materialized. The CTEs above
+/// it read its motion and follow the rules for global CTEs.
+#[test]
+fn doubling_ctes_materialize_first_nested_copy() {
+    let mut ctes = vec![String::from(
+        "c0 AS (SELECT a FROM t5 WHERE a = 5 UNION ALL SELECT a FROM t3_2 WHERE a = 5)",
+    )];
+    for level in 1..=6 {
+        let prev = level - 1;
+        ctes.push(format!(
+            "c{level} AS (SELECT x.a FROM c{prev} x JOIN c{prev} y ON x.a = y.a)"
+        ));
+    }
+    let plan = explain(&format!("WITH {} SELECT a FROM c6", ctes.join(", ")));
+    let (in_place, c1) = plan.split_once("subquery $1:").unwrap();
+    assert!(!in_place.contains("motion ["), "{plan}");
+    assert!(c1.trim_start().starts_with("motion ["), "{plan}");
+}
+
+/// A join of `tables` copies of `t5` on the sharding key of `x0 = 5`.
+fn join_of(tables: usize) -> String {
+    let joins: String = (1..tables)
+        .map(|i| format!(" JOIN t5 x{i} ON x{i}.a = x0.a"))
+        .collect();
+    format!("SELECT x0.a FROM t5 x0{joins} WHERE x0.a = 5")
+}
+
+/// Two reused CTEs of 16 tables each: four copies fill one storage join.
+fn with_full_join() -> String {
+    let body = join_of(16);
+    format!("WITH ca AS ({body}), cb AS ({body})")
+}
+const FULL_JOIN_FROM: &str = "FROM ca s JOIN ca t ON s.a = t.a \
+    JOIN cb u ON s.a = u.a JOIN cb v ON s.a = v.a";
+
+#[test]
+fn reused_ctes_can_fill_one_storage_join() {
+    let with = with_full_join();
+    let join = format!("SELECT s.a {FULL_JOIN_FROM}");
+
+    let at_limit = explain(&format!("{with} {join}"));
+    assert!(!at_limit.contains("motion ["), "{at_limit}");
+
+    let wide_left = explain(&format!("{with} {join} JOIN t5 w ON s.a = w.a"));
+    assert!(wide_left.contains("motion ["), "{wide_left}");
+
+    let wide_right = explain(&format!(
+        "{with} SELECT w.a FROM t5 w JOIN ({join}) q ON w.a = q.a"
+    ));
+    assert_eq!(wide_right.matches("motion [").count(), 1, "{wide_right}");
+}
+
+/// A query without CTEs is checked too: 65 tables in one join get a motion
+/// instead of failing on the storage.
+#[test]
+fn wide_join_without_ctes_gets_motion() {
+    let at_limit = explain(&join_of(64));
+    assert!(!at_limit.contains("motion ["), "{at_limit}");
+    let wide = explain(&join_of(65));
+    assert!(wide.contains("motion ["), "{wide}");
+}
+
+/// Tarantool never flattens the right input of a left join, so a wide right
+/// input adds one table. A left join of a global input runs as an inner one,
+/// which flattens its right input.
+#[test]
+fn left_join_right_input_is_one_table() {
+    let with = with_full_join();
+    let join = format!("SELECT s.a {FULL_JOIN_FROM}");
+
+    let sharded = explain(&format!(
+        "{with} SELECT w.a FROM t5 w LEFT JOIN ({join}) q ON w.a = q.a WHERE w.a = 5"
+    ));
+    assert!(!sharded.contains("motion ["), "{sharded}");
+
+    let global = explain(&format!(
+        "{with} SELECT g.a FROM global_t g LEFT JOIN ({join}) q ON g.a = q.a"
+    ));
+    assert_eq!(global.matches("motion [").count(), 1, "{global}");
+}
+
+/// Tarantool does not flatten an aggregate subquery into a join, so its
+/// tables do not count towards the width of the outer join.
+#[test]
+fn aggregate_input_of_join_reads_one_table() {
+    let with = with_full_join();
+    for aggregate in [
+        "SELECT s.a FROM_JOIN GROUP BY s.a",
+        "SELECT s.a, count(*) AS n FROM_JOIN GROUP BY s.a",
+        "SELECT s.a, count(*) AS n FROM_JOIN GROUP BY s.a HAVING count(*) > 0",
+    ] {
+        let aggregate = aggregate.replace("FROM_JOIN", FULL_JOIN_FROM);
+        let query = format!("{with} SELECT r.a FROM ({aggregate}) g JOIN t3_2 r ON g.a = r.a");
+        let plan = explain(&query);
+        assert!(!plan.contains("motion ["), "{query}\n{plan}");
+    }
 }
 
 #[test]

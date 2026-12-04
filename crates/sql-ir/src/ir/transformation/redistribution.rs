@@ -46,6 +46,17 @@ pub(crate) mod groupby;
 pub(crate) mod left_join;
 
 const CTE_CAPACITY: usize = 8;
+/// Tarantool uses a 64-bit mask for the inputs of a join in `where.c`.
+const MAX_JOIN_TABLES: usize = 64;
+
+/// Tables the right input adds to a join. Tarantool never flattens the right
+/// input of an outer join (`flattenSubquery` in `select.c`).
+fn joined_inner_width(kind: &JoinKind, inner_width: usize) -> usize {
+    match kind {
+        JoinKind::LeftOuter => 1,
+        JoinKind::Inner => inner_width,
+    }
+}
 
 #[derive(Debug)]
 pub(crate) enum JoinChild {
@@ -338,6 +349,12 @@ struct MotionsCache {
     /// Whether a union will still expose a one-stage scalar aggregate on the
     /// storages after the strategy returned by `resolve_union_conflicts` is applied.
     union_aggregates: AHashMap<NodeId, bool>,
+    /// Copies of each CTE in the storage SQL of a CTE body left in place,
+    /// see `inlined_cte_copies`. A motion inserted into the body later only
+    /// removes copies.
+    cte_copies: AHashMap<NodeId, AHashMap<NodeId, usize>>,
+    /// Upper bounds on the tables of joins after their motions are added.
+    join_widths: AHashMap<NodeId, usize>,
     /// Facts routes and single-node decisions, see `bucket::facts_route`.
     facts_proof: FactsProof,
     /// A node of each bind value, see `Plan::facts_bound_node`. Built on the
@@ -1938,6 +1955,53 @@ impl Plan {
         Ok(strategy)
     }
 
+    /// Count the tables this input can contribute when Tarantool flattens
+    /// subqueries into a join. Compound, aggregate, DISTINCT and window
+    /// SELECTs, LIMIT and standalone SELECTs keep their own FROM clauses.
+    /// Expression subqueries also have their own FROM clauses, so only follow
+    /// the relational child here.
+    fn join_input_width(
+        &self,
+        mut id: NodeId,
+        join_widths: &AHashMap<NodeId, usize>,
+    ) -> Result<usize, SbroadError> {
+        loop {
+            let rel = self.get_relation_node(id)?;
+            match rel {
+                Relational::Join(_) => return Ok(join_widths[&id]),
+                Relational::Projection(Projection {
+                    is_distinct: true, ..
+                }) => return Ok(1),
+                Relational::Projection(Projection { windows, .. }) if !windows.is_empty() => {
+                    return Ok(1);
+                }
+                // Tarantool marks such a SELECT as an aggregate, and never
+                // flattens an aggregate subquery into a join.
+                Relational::Projection(Projection {
+                    group_by,
+                    having,
+                    output,
+                    ..
+                }) if group_by.is_some()
+                    || having.is_some()
+                    || self.contains_aggregates(*output, true)? =>
+                {
+                    return Ok(1);
+                }
+                Relational::ScanCte(_)
+                | Relational::ScanSubQuery(_)
+                | Relational::Projection(_)
+                | Relational::Selection(_)
+                | Relational::OrderBy(_) => {
+                    id = children_then_subqueries(rel)
+                        .next()
+                        .expect("relational child");
+                }
+                _ => return Ok(1),
+            }
+        }
+    }
+
     /// Derive the motion policy for the inner child and sub-queries in the join node.
     ///
     /// # Errors
@@ -1951,12 +2015,64 @@ impl Plan {
         cache: &mut MotionsCache,
         state: &mut PlanningState,
     ) -> Result<(), SbroadError> {
+        let Relational::Join(Join {
+            left: outer,
+            right: inner,
+            ..
+        }) = self.get_relation_node(rel_id)?
+        else {
+            unreachable!("Relation should be Join")
+        };
+        let (outer, inner) = (*outer, *inner);
+        let outer_width = self.join_input_width(outer, &cache.join_widths)?;
+        let inner_width = self.join_input_width(inner, &cache.join_widths)?;
+        let joined_inner_width = joined_inner_width(join_kind, inner_width);
+        let is_wide = outer_width + joined_inner_width > MAX_JOIN_TABLES;
+
+        // A left input which already fills the join leaves no room for even
+        // one virtual table. Gather the join on the router in this case.
+        // Also do this for a wide right input when the global-left strategy
+        // would materialize only the left input and turn the join into an
+        // inner one, which flattens the right input.
+        if outer_width >= MAX_JOIN_TABLES
+            || (inner_width >= MAX_JOIN_TABLES
+                && matches!(join_kind, JoinKind::LeftOuter)
+                && matches!(self.rel_distr_ref(outer)?, Distribution::Global))
+        {
+            let mut strategy = Strategy::new(rel_id);
+            for (input, width) in [(outer, outer_width), (inner, inner_width)] {
+                // A lateral table function is global and must still run
+                // in the same query as its left input.
+                if width >= MAX_JOIN_TABLES
+                    || !matches!(self.rel_distr_ref(input)?, Distribution::Global)
+                {
+                    strategy.upsert_child(input, MotionPolicy::Full, Program::default());
+                }
+            }
+            for &sq in self.get_relation_subqueries(rel_id)? {
+                strategy.upsert_child(sq, MotionPolicy::Full, Program::default());
+            }
+            return self.insert_motion_nodes(strategy, state);
+        }
+
         // If one of the children has Distribution::Single, then we can't compute Distribution of
         // Rows in condition, because in case of Single it depends on join condition, and computing
         // distribution of Row in condition makes no sense, so we handle the single distribution separately
-        if let Some(strategy) =
+        if let Some(mut strategy) =
             self.calculate_strategy_for_single_distribution(rel_id, join_kind, state)?
         {
+            if is_wide {
+                let width_after_motion = |id, width| match strategy.children_policy.get(&id) {
+                    Some((MotionPolicy::None, _)) | None => width,
+                    Some(_) => 1,
+                };
+                if width_after_motion(outer, outer_width)
+                    + width_after_motion(inner, joined_inner_width)
+                    > MAX_JOIN_TABLES
+                {
+                    strategy.upsert_child(inner, MotionPolicy::Full, Program::default());
+                }
+            }
             self.insert_motion_nodes(strategy, state)?;
             return Ok(());
         }
@@ -1971,22 +2087,17 @@ impl Plan {
             return Ok(());
         }
 
-        let Relational::Join(Join {
-            left: outer,
-            right: inner,
-            ..
-        }) = self.get_relation_node(rel_id)?
-        else {
-            unreachable!("Relation should be Join")
-        };
-        let (outer, inner) = (*outer, *inner);
         let has_global_child = matches!(
             (self.rel_distr_ref(outer)?, self.rel_distr_ref(inner)?),
             (Distribution::Global, _) | (_, Distribution::Global)
         );
 
-        let facts_policy = self.motion_policy_for_inner_via_facts(rel_id, state)?;
-        if matches!(facts_policy, MotionPolicy::Full | MotionPolicy::Segment(_))
+        let mut facts_policy = self.motion_policy_for_inner_via_facts(rel_id, state)?;
+        if is_wide && matches!(facts_policy, MotionPolicy::None) {
+            facts_policy = MotionPolicy::Full;
+        }
+        if !is_wide
+            && matches!(facts_policy, MotionPolicy::Full | MotionPolicy::Segment(_))
             && matches!(join_kind, JoinKind::Inner)
             && self.get_relation_subqueries(rel_id)?.is_empty()
             && self.keep_join_inputs_on_one_bucket(rel_id, outer, inner, cache, state)?
@@ -2760,6 +2871,11 @@ impl Plan {
     ) -> Result<NodeId, SbroadError> {
         let (new_top_id, old_new) = SubtreeCloner::clone_subtree_with_map(self, top_id)?;
         cache.facts_proof.copy_to_clone(&old_new);
+        for (old, new) in old_new {
+            if let Some(&width) = cache.join_widths.get(&old) {
+                cache.join_widths.insert(new, width);
+            }
+        }
         Ok(new_top_id)
     }
 
@@ -3305,7 +3421,7 @@ impl Plan {
                 RelOwned::Join(Join {
                     condition, kind, ..
                 }) => {
-                    self.resolve_join_conflicts(
+                    self.add_motions_for_join(
                         id,
                         condition,
                         &kind,
@@ -3313,7 +3429,6 @@ impl Plan {
                         &mut cache,
                         state,
                     )?;
-                    self.try_dist_from_subqueries(id)?;
                 }
                 RelOwned::Delete { .. } => {
                     let strategy = self.resolve_delete_conflicts(id)?;
@@ -3508,6 +3623,30 @@ impl Plan {
         self.insert_motion_nodes(strategy, state)?;
         self.adjust_sqs_of_rel_node(id, &correct_rel_ids, state)?;
 
+        self.try_dist_from_subqueries(id)
+    }
+
+    fn add_motions_for_join(
+        &mut self,
+        id: NodeId,
+        condition: NodeId,
+        kind: &JoinKind,
+        gathered_by_windows: &AHashSet<NodeId>,
+        cache: &mut MotionsCache,
+        state: &mut PlanningState,
+    ) -> Result<(), SbroadError> {
+        self.resolve_join_conflicts(id, condition, kind, gathered_by_windows, cache, state)?;
+        // The global-left strategy may have turned a left join into an inner one.
+        let Relational::Join(Join {
+            left, right, kind, ..
+        }) = self.get_relation_node(id)?
+        else {
+            unreachable!("Relation should be Join")
+        };
+        let left = self.join_input_width(*left, &cache.join_widths)?;
+        let right = self.join_input_width(*right, &cache.join_widths)?;
+        let width = left + joined_inner_width(kind, right);
+        cache.join_widths.insert(id, width);
         self.try_dist_from_subqueries(id)
     }
 
@@ -3751,24 +3890,39 @@ impl Plan {
         Ok(())
     }
 
-    /// Inlining a reused CTE can copy joins or set operations into each use.
-    /// Walk to the first branch in the SQL fragment, stopping at motions that
-    /// materialize their input in another stage.
-    fn cte_body_has_multiple_inputs(&self, mut id: NodeId) -> Result<bool, SbroadError> {
-        loop {
+    /// Copies of each CTE that the storage SQL of a fragment prints, with
+    /// the copies inside other CTEs. Motions and materialized CTEs are read
+    /// as tables.
+    fn inlined_cte_copies(
+        &self,
+        id: NodeId,
+        cache: &MotionsCache,
+    ) -> Result<AHashMap<NodeId, usize>, SbroadError> {
+        let mut copies: AHashMap<NodeId, usize> = AHashMap::new();
+        let mut add = |cte: NodeId, count: usize| {
+            let total = copies.entry(cte).or_insert(0);
+            *total = total.saturating_add(count);
+        };
+        let mut stack = vec![id];
+        while let Some(id) = stack.pop() {
             let rel = self.get_relation_node(id)?;
             if rel.is_non_local_motion() {
-                return Ok(false);
+                continue;
             }
-            let mut inputs = children_then_subqueries(rel);
-            let Some(child) = inputs.next() else {
-                return Ok(false);
+            let Relational::ScanCte(ScanCte { child, .. }) = rel else {
+                stack.extend(children_then_subqueries(rel));
+                continue;
             };
-            if inputs.next().is_some() {
-                return Ok(true);
+            if self.get_relation_node(*child)?.is_non_local_motion() {
+                continue;
             }
-            id = child;
+            add(*child, 1);
+            match cache.cte_copies.get(child) {
+                Some(inner) => inner.iter().for_each(|(&cte, &count)| add(cte, count)),
+                None => stack.push(*child),
+            }
         }
+        Ok(copies)
     }
 
     fn add_motions_for_scan_cte(
@@ -3792,12 +3946,20 @@ impl Plan {
             let body_id = self.get_first_rel_child(id)?;
             let is_single_node = self.is_single_node_subtree(body_id, cache, state)?;
             let is_reused = cte_ref_counts.get(&child).copied().unwrap_or(0) > 1;
-            // A single-node proof bounds routing. Repeated expansion can still
-            // exceed the storage SQL limits. Global CTEs also need the VALUES
-            // and reuse checks in resolve_cte_conflicts.
+            if !cache.cte_copies.contains_key(&body_id) {
+                let copies = self.inlined_cte_copies(body_id, cache)?;
+                cache.cte_copies.insert(body_id, copies);
+            }
+            // The storage SQL prints a CTE left in place in each reference.
+            // Copies of a body that prints some CTE twice would double that
+            // CTE at every level of nesting, so such a reused CTE is
+            // materialized once.
+            let expands_cte_twice = cache.cte_copies[&body_id].values().any(|&count| count > 1);
+            // Global CTEs also need the VALUES and reuse checks in
+            // resolve_cte_conflicts.
             if !is_single_node
                 || matches!(self.rel_distr_ref(body_id)?, Distribution::Global)
-                || (is_reused && self.cte_body_has_multiple_inputs(body_id)?)
+                || (is_reused && expands_cte_twice)
             {
                 let strategy = self.resolve_cte_conflicts(id, is_reused)?;
                 self.insert_motion_nodes(strategy, state)?;
