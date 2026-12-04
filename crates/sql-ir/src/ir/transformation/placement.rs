@@ -24,6 +24,9 @@ use crate::ir::tree::traversal::REL_CAPACITY;
 use crate::ir::value::Value;
 use crate::ir::Plan;
 use ahash::{AHashMap, AHashSet};
+
+/// The columns and subqueries a clause reads, as its [`RestrictInfo`] tells.
+pub(super) type Reads<'r> = (&'r [Slot], &'r [NodeId]);
 use smallvec::{smallvec, SmallVec};
 use std::collections::hash_map::Entry;
 
@@ -333,7 +336,7 @@ impl Plan {
         let mut derived = derived;
         self.merge_clauses(&mut derived);
         let filter = self.and_of(derived.iter().map(RestrictInfo::clause).collect())?;
-        self.remember_in_lists(filter, derived.iter().map(RestrictInfo::clause))?;
+        self.remember_in_lists_of(filter, &derived)?;
         let new_sel = self.add_select(child, filter)?;
         // `add_select` starts with no subqueries: the filter's own come next.
         self.sync_condition_subqueries(new_sel, filter, &derived)?;
@@ -470,11 +473,10 @@ impl Plan {
             // New `AND` nodes only: a kept conjunct may be shared.
             self.and_of(clauses.iter().map(RestrictInfo::clause).collect())?
         };
-        let conjuncts: SmallVec<[NodeId; 8]> = clauses.iter().map(RestrictInfo::clause).collect();
+        self.remember_in_lists_of(condition, &clauses)?;
         if let Some(restrictions) = state.restrictions.as_mut() {
             restrictions.set(owner, clauses);
         }
-        self.remember_in_lists(condition, conjuncts)?;
         Ok(condition)
     }
 
@@ -594,13 +596,39 @@ impl Plan {
         condition: NodeId,
         conjuncts: impl IntoIterator<Item = NodeId>,
     ) -> Result<(), SbroadError> {
+        self.remember_in_lists_with(condition, conjuncts.into_iter().map(|id| (id, None)))
+    }
+
+    /// [`Self::remember_in_lists`] of conjuncts whose infos tell what they
+    /// read: an expanded `IN` is not walked again to compare with its list.
+    ///
+    /// # Errors
+    /// - Reading an expression or building the `AND` fails.
+    pub(super) fn remember_in_lists_of(
+        &mut self,
+        condition: NodeId,
+        infos: &[RestrictInfo],
+    ) -> Result<(), SbroadError> {
+        self.remember_in_lists_with(
+            condition,
+            infos
+                .iter()
+                .map(|info| (info.clause(), Some((info.slots(), info.subqueries())))),
+        )
+    }
+
+    fn remember_in_lists_with<'r>(
+        &mut self,
+        condition: NodeId,
+        conjuncts: impl IntoIterator<Item = (NodeId, Option<Reads<'r>>)>,
+    ) -> Result<(), SbroadError> {
         if *self.undo.get_oldest(&condition) != condition {
             return Ok(());
         }
         let mut origins: SmallVec<[NodeId; 8]> = SmallVec::new();
         let mut changed = false;
-        for conjunct in conjuncts {
-            let origin = self.in_origin(conjunct)?;
+        for (conjunct, reads) in conjuncts {
+            let origin = self.in_origin(conjunct, reads)?;
             changed |= origin != conjunct;
             origins.push(origin);
         }
@@ -615,12 +643,16 @@ impl Plan {
     /// the user wrote it: at the top, under `AND`, `OR`, `NOT`, `IS TRUE`,
     /// `IS FALSE` or `IS NULL`, as `x IN (..) OR y = 1` or `NOT (x IN (..))`.
     /// Nodes on the way to a list are new; `clause` itself is returned when
-    /// it has none.
+    /// it has none. `reads`, if known, are what `clause` reads.
     ///
     /// # Errors
     /// - Reading the clause or building the new nodes fails.
-    pub(super) fn in_origin(&mut self, clause: NodeId) -> Result<NodeId, SbroadError> {
-        if let Some(origin) = self.in_list_origin(clause)? {
+    pub(super) fn in_origin(
+        &mut self,
+        clause: NodeId,
+        reads: Option<Reads<'_>>,
+    ) -> Result<NodeId, SbroadError> {
+        if let Some(origin) = self.in_list_origin(clause, reads)? {
             return Ok(origin);
         }
         if self.in_skeleton_children(clause)?.is_empty() {
@@ -631,7 +663,7 @@ impl Plan {
         let mut stack = vec![(clause, false)];
         while let Some((id, children_done)) = stack.pop() {
             if !children_done {
-                if let Some(origin) = self.in_list_origin(id)? {
+                if let Some(origin) = self.in_list_origin(id, None)? {
                     origins.insert(id, origin);
                     continue;
                 }
@@ -698,18 +730,38 @@ impl Plan {
     /// the undo log only if it reads nothing the clause does not: an `IN`
     /// whose expansion constant folding has cut may reference columns the
     /// clause no longer does. Such an `IN` is rebuilt from the current
-    /// expansion instead.
+    /// expansion instead. `reads`, if known, are what `clause` reads.
     ///
     /// # Errors
     /// - Reading the old form fails.
-    pub(super) fn in_list_origin(&mut self, clause: NodeId) -> Result<Option<NodeId>, SbroadError> {
+    pub(super) fn in_list_origin(
+        &mut self,
+        clause: NodeId,
+        reads: Option<Reads<'_>>,
+    ) -> Result<Option<NodeId>, SbroadError> {
         if !self.is_in_expansion(clause)? {
             return Ok(None);
         }
         let oldest = *self.undo.get_oldest(&clause);
         // Only what they read is compared: no walk down the source chains.
         let (old_slots, old_subqueries) = self.clause_reads(oldest)?;
-        let (new_slots, new_subqueries) = self.clause_reads(clause)?;
+        let walked;
+        let (new_slots, new_subqueries): Reads<'_> = match reads {
+            Some(reads) => reads,
+            None => {
+                walked = self.clause_reads(clause)?;
+                (&walked.0, &walked.1)
+            }
+        };
+        debug_assert!(
+            reads.is_none_or(|(slots, subqueries)| {
+                let (walk_slots, walk_subqueries) = self.clause_reads(clause).expect("a clause");
+                walk_slots.iter().all(|s| slots.contains(s))
+                    && slots.iter().all(|s| walk_slots.contains(s))
+                    && walk_subqueries.iter().all(|sq| subqueries.contains(sq))
+            }),
+            "placement: the infos of {clause:?} read other columns than the clause"
+        );
         let reads_more = old_slots.iter().any(|s| !new_slots.contains(s))
             || old_subqueries.iter().any(|sq| !new_subqueries.contains(sq));
         if !reads_more {
