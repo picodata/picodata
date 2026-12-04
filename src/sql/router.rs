@@ -171,13 +171,23 @@ fn cached_view_plan(view: &ViewDef) -> Result<Option<Rc<Plan>>, SbroadError> {
     })
 }
 
+/// The names of the columns of the view, in the order of its `format`.
+fn view_column_names(view: &ViewDef) -> Vec<SmolStr> {
+    view.format
+        .iter()
+        .map(|field| SmolStr::from(field.name.as_str()))
+        .collect()
+}
+
 /// Builds the plan of the view query and records the schema versions of
 /// everything it depends on, so that the cache can see when it goes stale.
 /// The versions of the tables and indexes are recorded by the same code as
 /// for any other plan, see [`sql::record_schema_versions`].
 fn build_view_plan(view: &ViewDef, metadata: &RouterMetadata) -> Result<Plan, SbroadError> {
-    let mut plan =
-        frontend::sql::build_view_plan(&view.name, &view.query, &view.columns, metadata)?;
+    // The view names its columns as `format` says. This is how the explicit
+    // names of `CREATE VIEW` get to the columns they rename.
+    let columns = view_column_names(view);
+    let mut plan = frontend::sql::build_view_plan(&view.name, &view.query, &columns, metadata)?;
 
     let router = RouterRuntime::new();
     sql::record_schema_versions(&mut plan, &router)?;

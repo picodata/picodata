@@ -42,16 +42,20 @@ pub type ViewId = u32;
 pub struct ViewDef {
     pub id: ViewId,
     pub name: SmolStr,
-    /// Explicit names of the view columns. Empty when the view uses the
-    /// column names of its query.
-    pub columns: Vec<SmolStr>,
     /// The columns of the view with their types, as they were when the view
     /// was created. The entry is the same as the `format` of a table in
     /// `_pico_table`, so the information views can read both the same way.
     ///
-    /// The list is for display only: the query is planned anew on every use,
-    /// so the columns of the view are always those of the query, and a column
-    /// added to a table behind the view does not appear here.
+    /// A name is the name that `CREATE VIEW` gives to the column where the
+    /// statement names it, and the name of the query column otherwise. On
+    /// every use of the view, the planner gives these names to the output
+    /// columns of the query of the view by position, see `build_view_plan`.
+    /// The positions hold: the query lists its columns (CREATE VIEW rejects
+    /// `*`), so a column added to a table does not reach the view, and the
+    /// columns of a table or a view behind it are read by name.
+    ///
+    /// The types are for display: the query is planned anew on every use, so
+    /// the types of the view are always those of the query.
     pub format: Vec<Field>,
     /// The text of the query that defines the view.
     pub query: SmolStr,
@@ -63,9 +67,9 @@ pub struct ViewDef {
 
 impl ViewDef {
     /// Index (0-based) of field "operable" in the `_pico_view` table format.
-    pub const FIELD_OPERABLE: usize = 5;
+    pub const FIELD_OPERABLE: usize = 4;
     /// Index (0-based) of field "schema_version" in the `_pico_view` table format.
-    pub const FIELD_SCHEMA_VERSION: usize = 6;
+    pub const FIELD_SCHEMA_VERSION: usize = 5;
 
     /// Format of the `_pico_view` global table.
     #[inline(always)]
@@ -73,7 +77,6 @@ impl ViewDef {
         vec![
             Field::from(("id", FieldType::Unsigned)).is_nullable(false),
             Field::from(("name", FieldType::String)).is_nullable(false),
-            Field::from(("columns", FieldType::Array(TypedArray::String))).is_nullable(false),
             // The entries are msgpack maps, as in the `format` of `_pico_table`.
             Field::from(("format", FieldType::Array(TypedArray::Any))).is_nullable(false),
             Field::from(("query", FieldType::String)).is_nullable(false),
@@ -89,7 +92,6 @@ impl ViewDef {
         Self {
             id: 3,
             name: "v".into(),
-            columns: vec!["a".into(), "b".into()],
             format: vec![
                 Field::from(("a", FieldType::Integer)).is_nullable(true),
                 Field::from(("b", FieldType::String)).is_nullable(true),
@@ -160,7 +162,6 @@ impl PicoView {
         CREATE TABLE _pico_view (
             id              UNSIGNED  NOT NULL,
             name            TEXT      NOT NULL,
-            columns         TEXT[]    NOT NULL,
             format          ANY[]     NOT NULL,
             query           TEXT      NOT NULL,
             operable        BOOLEAN   NOT NULL,

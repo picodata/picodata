@@ -1727,10 +1727,10 @@ fn view_ddl_is_allowed(governor_op_id: Option<u64>) -> bool {
 /// entries are the same as the `format` of a table, so the information views
 /// can read both the same way.
 ///
-/// The list says what the columns were when the view was created. It is for
-/// display: the query is planned anew on every use, so the columns of the
-/// view are always those of the query, and a column added to a table behind
-/// the view does not appear here.
+/// On every use of the view, the planner gives the names of the list to the
+/// output columns of its query by position, see `build_view_plan`. The types
+/// say what the columns were when the view was created. They are for display:
+/// the query is planned anew on every use.
 fn view_format(plan: &IrPlan) -> Result<Vec<tarantool::space::Field>, SbroadError> {
     let top = plan.get_top()?;
     plan.columns_of(top)?
@@ -1978,6 +1978,9 @@ fn ddl_ir_node_to_op_or_result(
             // shows queries. Text that the formatter would change stays as
             // it is.
             let query = SmolStr::from(format_query(query, &[] as &[String], false));
+            // The names of `format` rename the columns of the query by
+            // position on each use, so the query must list its columns.
+            sql::frontend::sql::check_view_query_lists_columns(name, &query)?;
 
             // The query is planned here only to check it: the plan is built
             // again from the text each time the view is used. As in
@@ -1994,7 +1997,6 @@ fn ddl_ir_node_to_op_or_result(
             let ddl = OpDdl::CreateView {
                 id: storage.pico_view.next_id()?,
                 name: name.clone(),
-                columns: columns.clone(),
                 format: view_format(&plan)?,
                 query,
                 owner: current_user,

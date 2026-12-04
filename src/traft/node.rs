@@ -2724,7 +2724,6 @@ impl NodeImpl {
             Ddl::CreateView {
                 id,
                 name,
-                columns,
                 format,
                 query,
                 owner,
@@ -2732,7 +2731,6 @@ impl NodeImpl {
                 let view_def = ViewDef {
                     id,
                     name,
-                    columns,
                     format,
                     query,
                     operable: false,

@@ -35,8 +35,8 @@ def test_create_and_query_view(cluster: Cluster):
     # `format` holds the columns of the view with their types, as the `format`
     # of a table in `_pico_table` does. Every column of a view counts as
     # nullable: the plan tracks the nullability of no expression.
-    [[id, name, columns, format, query, operable, schema_version, owner]] = view_rows(i1)
-    assert [id, name, columns, query, operable] == [1, "v", [], "SELECT a, b FROM t WHERE a > 1", True]
+    [[id, name, format, query, operable, schema_version, owner]] = view_rows(i1)
+    assert [id, name, query, operable] == [1, "v", "SELECT a, b FROM t WHERE a > 1", True]
     assert format == [
         {"name": "a", "field_type": "integer", "is_nullable": True},
         {"name": "b", "field_type": "string", "is_nullable": True},
@@ -63,8 +63,8 @@ def test_create_and_query_view(cluster: Cluster):
     result = i1.sql("SELECT * FROM v", strip_metadata=False)
     assert [column["name"] for column in result["metadata"]] == ["a", "b"]
 
-    # The names of a view rename the columns of `*` as well.
-    i1.sql("CREATE VIEW named (x, y) AS SELECT * FROM t")
+    # The names of a view rename the columns of its query.
+    i1.sql("CREATE VIEW named (x, y) AS SELECT a, b FROM t")
     assert i1.sql("SELECT * FROM named WHERE x = 1") == [[1, "one"]]
     assert i1.sql("SELECT y FROM named WHERE x > 1 ORDER BY y") == [["three"], ["two"]]
     i1.sql("DROP VIEW named")
@@ -128,14 +128,58 @@ def test_view_column_names_and_bodies(cluster: Cluster):
     result = i1.sql('SELECT "Y", x FROM named WHERE x = 1', strip_metadata=False)
     assert result["metadata"] == [{"name": "Y", "type": "string"}, {"name": "x", "type": "int"}]
     assert result["rows"] == [["one", 1]]
-    assert view_rows(i1)[0][2] == ["x", "Y"]
+    # `format` keeps the names of all the columns of the view: the explicit
+    # one and the one that comes from the query.
+    assert [column["name"] for column in view_rows(i1)[0][2]] == ["x", "Y"]
+
+    # A view can name only its first columns. The names come from `format`
+    # each time the view is planned.
+    i1.sql("CREATE VIEW part (x) AS SELECT a, b FROM t")
+    result = i1.sql("SELECT b, x FROM part WHERE x = 1", strip_metadata=False)
+    assert result["metadata"] == [{"name": "b", "type": "string"}, {"name": "x", "type": "int"}]
+    assert result["rows"] == [["one", 1]]
+    [[part_format]] = i1.sql("SELECT format FROM _pico_view WHERE name = 'part'", sudo=True)
+    assert [column["name"] for column in part_format] == ["x", "b"]
+
+    # A view without a column list takes the names of its query. The planner
+    # gives the names of `format` to the columns of each view: the names the
+    # query gives itself rename nothing, so a body with LIMIT, a set
+    # operation or VALUES gets no extra subquery.
+    i1.sql("CREATE VIEW limited AS SELECT a, b FROM t LIMIT 2")
+    result = i1.sql("SELECT * FROM limited", strip_metadata=False)
+    assert [column["name"] for column in result["metadata"]] == ["a", "b"]
+    assert len(result["rows"]) == 2
+    explain = "\n".join(i1.sql("EXPLAIN (LOGICAL) SELECT * FROM limited"))
+    assert explain.count("scan limited") == 1, explain
+    i1.sql("CREATE VIEW united AS SELECT a FROM t UNION SELECT a FROM g")
+    result = i1.sql("SELECT * FROM united", strip_metadata=False)
+    assert [column["name"] for column in result["metadata"]] == ["a"]
+    assert sorted(result["rows"]) == [[1], [2], [3]]
+    i1.sql("CREATE VIEW vals AS VALUES (1, 'x'), (2, 'y')")
+    result = i1.sql("SELECT * FROM vals ORDER BY 1", strip_metadata=False)
+    assert [column["name"] for column in result["metadata"]] == ["COLUMN_1", "COLUMN_2"]
+    assert result["rows"] == [[1, "x"], [2, "y"]]
+    # A column of an expression without an alias has a generated name, which
+    # `format` keeps.
+    i1.sql("CREATE VIEW computed AS SELECT a + 1, b FROM t WHERE a = 1")
+    result = i1.sql("SELECT * FROM computed", strip_metadata=False)
+    assert [column["name"] for column in result["metadata"]] == ["col_1", "b"]
+    assert result["rows"] == [[2, "one"]]
+    # A quoted name with a space and a name that is not in ASCII stay as
+    # they are.
+    i1.sql('CREATE TABLE q ("my col" INT PRIMARY KEY, "Коля" INT) DISTRIBUTED BY ("my col")')
+    i1.sql("INSERT INTO q VALUES (1, 10)")
+    i1.sql('CREATE VIEW odd AS SELECT "my col", "Коля" FROM q')
+    result = i1.sql('SELECT "Коля" FROM odd', strip_metadata=False)
+    assert [column["name"] for column in result["metadata"]] == ["Коля"]
+    assert result["rows"] == [[10]]
 
     # The query may be a set operation, a VALUES or a query with a CTE.
     i1.sql("CREATE VIEW u (a) AS SELECT a FROM t UNION ALL SELECT a FROM g")
     assert i1.sql("SELECT a FROM u ORDER BY a") == [[1], [1], [2], [3], [3]]
     i1.sql("CREATE VIEW consts (p, q) AS VALUES (1, 'x'), (2, 'y')")
     assert i1.sql("SELECT q FROM consts WHERE p = 2") == [["y"]]
-    i1.sql("CREATE VIEW with_cte AS WITH c AS (SELECT a FROM t WHERE a < 3) SELECT * FROM c")
+    i1.sql("CREATE VIEW with_cte AS WITH c AS (SELECT a FROM t WHERE a < 3) SELECT a FROM c")
     assert i1.sql("SELECT * FROM with_cte ORDER BY a") == [[1], [2]]
 
     # Views nest, and a view may use a subquery.
@@ -145,7 +189,7 @@ def test_view_column_names_and_bodies(cluster: Cluster):
     assert i1.sql("SELECT n FROM deeper") == [[2]]
 
     # A view may call functions and table functions.
-    i1.sql("CREATE VIEW arr AS SELECT * FROM unnest(ARRAY[1, 2, 3])")
+    i1.sql("CREATE VIEW arr AS SELECT value FROM unnest(ARRAY[1, 2, 3])")
     assert i1.sql("SELECT * FROM arr") == [[1], [2], [3]]
     i1.sql("CREATE VIEW funcs AS SELECT upper(b) AS u, trim(b) AS r FROM t WHERE b LIKE 't%'")
     assert i1.sql("SELECT lower(u), r FROM funcs ORDER BY r") == [["three", "three"], ["two", "two"]]
@@ -237,7 +281,18 @@ def test_view_names_and_existence_checks(cluster: Cluster):
 
     # The query of a view is checked when the view is created.
     with pytest.raises(TarantoolError, match='table with name "nope" not found'):
-        i1.sql("CREATE VIEW bad AS SELECT * FROM nope")
+        i1.sql("CREATE VIEW bad AS SELECT a FROM nope")
+    # The names of a view rename the columns of its query by position each
+    # time the query is planned anew, so the query lists its columns: `*`
+    # would take a column added to a table later.
+    for query in [
+        "SELECT * FROM t",
+        "SELECT t.* FROM t",
+        "SELECT a FROM (SELECT * FROM t)",
+        "SELECT a FROM t WHERE EXISTS (SELECT * FROM g)",
+    ]:
+        with pytest.raises(TarantoolError, match=r'the query of view "bad" must list its columns instead of \*'):
+            i1.sql(f"CREATE VIEW bad AS {query}")
     with pytest.raises(TarantoolError, match='the query of view "bad" must not have parameters'):
         i1.sql("CREATE VIEW bad AS SELECT a FROM t WHERE a = $1")
     with pytest.raises(TarantoolError, match="expected 1 columns in view, got 2"):
@@ -283,60 +338,97 @@ def test_view_follows_schema_changes(cluster: Cluster):
     create_tables(i1)
 
     # Run every query twice: the second run takes the plan from the cache,
-    # which must notice the schema change behind the view.
+    # which must notice the new definition of the view.
     def select(instance: Instance, sql: str):
         first = instance.sql(sql)
         assert instance.sql(sql) == first
         return first
 
-    i1.sql("CREATE VIEW v AS SELECT * FROM t")
+    i1.sql("CREATE VIEW v AS SELECT a, b FROM t")
     i1.sql("CREATE VIEW total AS SELECT count(*) AS n FROM v")
-    i1.sql("CREATE VIEW named (x, y) AS SELECT * FROM t")
+    i1.sql("CREATE VIEW named (x, y) AS SELECT a, b FROM t")
+    i1.sql("CREATE VIEW over_v AS SELECT a, b FROM v")
     assert select(i1, "SELECT * FROM v WHERE a = 1") == [[1, "one"]]
     assert select(i2, "SELECT * FROM v WHERE a = 1") == [[1, "one"]]
     assert select(i1, "SELECT n FROM total") == [[3]]
 
-    # A new column of the table reaches the view.
+    # A new column of the table does not reach the view: its query lists
+    # the columns.
     i1.sql("ALTER TABLE t ADD COLUMN c INT")
-    assert select(i1, "SELECT * FROM v WHERE a = 1") == [[1, "one", None]]
-    assert select(i2, "SELECT * FROM v WHERE a = 1") == [[1, "one", None]]
-    # The names of the view name the first columns, the new column keeps
-    # its name.
+    assert select(i1, "SELECT * FROM v WHERE a = 1") == [[1, "one"]]
+    assert select(i2, "SELECT * FROM v WHERE a = 1") == [[1, "one"]]
     result = i1.sql("SELECT * FROM named WHERE x = 1", strip_metadata=False)
-    assert [column["name"] for column in result["metadata"]] == ["x", "y", "c"]
-    assert result["rows"] == [[1, "one", None]]
+    assert [column["name"] for column in result["metadata"]] == ["x", "y"]
+    assert result["rows"] == [[1, "one"]]
 
     # A new query of the view reaches the queries that use the view, and
     # the views that use the view.
     i1.sql("DROP VIEW v")
-    i1.sql("CREATE VIEW v AS SELECT * FROM t WHERE a > 1")
+    i1.sql("CREATE VIEW v AS SELECT a, b FROM t WHERE a > 1")
     assert select(i1, "SELECT * FROM v WHERE a = 1") == []
     assert select(i2, "SELECT * FROM v WHERE a = 1") == []
     assert select(i1, "SELECT n FROM total") == [[2]]
     assert select(i2, "SELECT n FROM total") == [[2]]
 
-    # A view whose table is gone fails until the table is back. The error
-    # names the view that fails.
-    i1.sql("DROP TABLE t")
-    error = 'cannot plan the query of view "v": table with name "t" not found'
-    with pytest.raises(TarantoolError, match=error):
-        i1.sql("SELECT * FROM v")
-    with pytest.raises(TarantoolError, match=error):
-        i1.sql("SELECT n FROM total")
-    with pytest.raises(TarantoolError, match='"v" is a view, not a table'):
-        i1.sql("INSERT INTO v VALUES (1, 'one')")
-    i1.sql("CREATE TABLE t (a INT PRIMARY KEY) DISTRIBUTED GLOBALLY")
-    i1.sql("INSERT INTO t VALUES (5), (6)")
-    assert select(i1, "SELECT * FROM v ORDER BY a") == [[5], [6]]
-    assert select(i2, "SELECT n FROM total") == [[2]]
+    # A view reads the columns of a view behind it by name: the view behind
+    # it created again with its columns in another order changes nothing.
+    i1.sql("DROP VIEW v")
+    i1.sql("CREATE VIEW v AS SELECT b, a FROM t WHERE a > 1")
+    result = i1.sql("SELECT * FROM over_v WHERE a = 2", strip_metadata=False)
+    assert [column["name"] for column in result["metadata"]] == ["a", "b"]
+    assert result["rows"] == [[2, "two"]]
 
     # A view cannot be made to reference itself through another view: the
     # view it references is planned when the view is created.
-    i1.sql("CREATE VIEW v1 AS SELECT a FROM t")
+    i1.sql("CREATE VIEW v1 AS SELECT a FROM g")
     i1.sql("CREATE VIEW v2 AS SELECT a FROM v1")
     i1.sql("DROP VIEW v1")
     with pytest.raises(TarantoolError, match='table with name "v1" not found'):
         i1.sql("CREATE VIEW v1 AS SELECT a FROM v2")
+    # A table behind a view is not renamed or dropped: only system
+    # migrations create views. A view after such a change is in
+    # test/known_defects/sql/test_view_table_changes.py.
+
+
+def test_view_works_again_when_its_table_is_back(cluster: Cluster):
+    i1, i2 = cluster.deploy(instance_count=2)
+    allow_view_ddl(i1, i2)
+    create_tables(i1)
+    i1.sql("CREATE VIEW v AS SELECT a, b FROM t WHERE a > 1")
+    i1.sql("CREATE VIEW total AS SELECT count(*) AS n FROM v")
+    cluster.raft_wait_index(i1.raft_get_index())
+
+    # Run every query twice: the second run takes the plan from the cache.
+    def select(instance: Instance, sql: str):
+        first = instance.sql(sql)
+        assert instance.sql(sql) == first
+        return first
+
+    for instance in (i1, i2):
+        assert select(instance, "SELECT * FROM v ORDER BY a") == [[2, "two"], [3, "three"]]
+        assert select(instance, "SELECT n FROM total") == [[2]]
+
+    # While the table of a view is gone, the error names the view that
+    # fails, also for a query that reads a view of the view.
+    i1.sql("DROP TABLE t")
+    cluster.raft_wait_index(i1.raft_get_index())
+    error = 'cannot plan the query of view "v": table with name "t" not found'
+    for instance in (i1, i2):
+        for _ in range(2):
+            with pytest.raises(TarantoolError, match=error):
+                instance.sql("SELECT * FROM v")
+            with pytest.raises(TarantoolError, match=error):
+                instance.sql("SELECT n FROM total")
+    with pytest.raises(TarantoolError, match='"v" is a view, not a table'):
+        i1.sql("INSERT INTO v VALUES (1, 'one')")
+
+    # The table is back with the same columns: the views work again.
+    i1.sql("CREATE TABLE t (a INT PRIMARY KEY, b TEXT NOT NULL) DISTRIBUTED BY (a)")
+    i1.sql("INSERT INTO t VALUES (2, 'two'), (3, 'three')")
+    cluster.raft_wait_index(i1.raft_get_index())
+    for instance in (i1, i2):
+        assert select(instance, "SELECT * FROM v ORDER BY a") == [[2, "two"], [3, "three"]]
+        assert select(instance, "SELECT n FROM total") == [[2]]
 
 
 def test_cached_view_follows_views_it_references(cluster: Cluster):
@@ -453,7 +545,7 @@ def upgrade_catalog(cluster: Cluster, instance: Instance):
     ops = [
         """
         CREATE TABLE _pico_view (
-            id UNSIGNED NOT NULL, name TEXT NOT NULL, columns TEXT[] NOT NULL,
+            id UNSIGNED NOT NULL, name TEXT NOT NULL,
             format ANY[] NOT NULL, query TEXT NOT NULL, operable BOOLEAN NOT NULL,
             schema_version UNSIGNED NOT NULL, owner UNSIGNED NOT NULL,
             PRIMARY KEY (id)

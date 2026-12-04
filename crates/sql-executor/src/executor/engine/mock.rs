@@ -31,7 +31,7 @@ use crate::ir::Plan;
 use crate::utils::MutexLike;
 use rand::random;
 use serde::{Deserialize, Serialize};
-use sql_frontend::frontend::sql::build_view_plan;
+use sql_frontend::frontend::sql::{build_view_plan, check_view_query_lists_columns};
 use std::io::{Result as IoResult, Write};
 use std::rc::Rc;
 use tarantool::space::SpaceId;
@@ -1225,6 +1225,8 @@ impl RouterConfigurationMock {
     /// Adds the view `name` defined by `query` with the explicit column
     /// names `columns` (empty for the names of the query columns).
     pub fn with_view(mut self, name: &str, query: &str, columns: &[&str]) -> Self {
+        // As CREATE VIEW does.
+        check_view_query_lists_columns(name, query).expect("the query of a view lists its columns");
         let columns = columns.iter().map(|c| c.to_smolstr()).collect();
         self.views
             .insert(name.to_smolstr(), (query.to_smolstr(), columns));

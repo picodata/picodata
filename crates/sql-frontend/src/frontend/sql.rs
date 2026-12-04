@@ -66,12 +66,43 @@ pub fn transform_into_plan(
     transform_into_plan_old(query, param_types, metadata)
 }
 
+/// Checks that the query of the view `name` lists its columns: `*` and `t.*`
+/// are rejected anywhere in it, in subqueries and CTEs too. `count(*)` is
+/// not a list of columns and stays.
+///
+/// The planner gives the names of a view to the output columns of its query
+/// by position, and plans the query anew on each use. A `*` takes the columns
+/// that a table has at that time: a column added to the table would shift the
+/// names, and a table or a view created again with its columns in another
+/// order would swap them. A listed column is read by its name.
+///
+/// # Errors
+/// - The query cannot be parsed.
+/// - The query has `*` or `t.*` in a select list.
+pub fn check_view_query_lists_columns(name: &str, query: &str) -> Result<(), SbroadError> {
+    use ast::{ParseTree, Rule};
+
+    let pairs = sql_ast_new_grammar::parse_limited::<ParseTree, Rule>(Rule::Command, query)
+        .map_err(|msg| SbroadError::ParsingError(Entity::Rule, msg.into()))?;
+    if pairs.flatten().any(|pair| pair.as_rule() == Rule::Asterisk) {
+        return Err(SbroadError::Invalid(
+            Entity::View,
+            Some(format_smolstr!(
+                "the query of view {} must list its columns instead of *",
+                to_user(name)
+            )),
+        ));
+    }
+    Ok(())
+}
+
 /// Builds the plan of the query that defines a view.
 ///
 /// `query` is the text of the view body as the user wrote it after `AS`, and
-/// `columns` is the optional list of explicit column names. The query must be
-/// a `SELECT` or `VALUES` without parameters. The plan is not optimized: it is
-/// inlined into other queries (see [`Plan::import_plan_as_sub_query`]) which
+/// `columns` is the optional list of explicit column names. The names that
+/// the query already gives to its first columns rename nothing. The query must
+/// be a `SELECT` or `VALUES` without parameters. The plan is not optimized: it
+/// is inlined into other queries (see [`Plan::import_plan_as_sub_query`]) which
 /// are optimized as a whole.
 ///
 /// # Errors
@@ -111,6 +142,15 @@ pub fn build_view_plan(
     }
 
     let top_id = plan.get_top()?;
+    // The router gives a view all the names of its `format` on each use. The
+    // names the query gives itself rename nothing: the plan on use stays the
+    // plan that CREATE VIEW checked, without a subquery over LIMIT, a set
+    // operation or VALUES.
+    let columns = if plan.get_relational_aliases(top_id)?.starts_with(columns) {
+        &[][..]
+    } else {
+        columns
+    };
     let top_id =
         plan.transform_output_columns(top_id, name.into(), columns.to_vec(), Entity::View)?;
     plan.set_top(top_id)?;

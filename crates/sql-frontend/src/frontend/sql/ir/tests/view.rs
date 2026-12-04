@@ -3,7 +3,7 @@
 //! the plan of a view from its query text each time.
 
 use crate::errors::{Entity, SbroadError};
-use crate::frontend::sql::{build_view_plan, transform_into_plan};
+use crate::frontend::sql::{build_view_plan, check_view_query_lists_columns, transform_into_plan};
 use crate::ir::node::{ddl::Ddl, CreateView, DropView};
 use crate::ir::Plan;
 use pretty_assertions::assert_eq;
@@ -25,7 +25,7 @@ fn metadata() -> RouterConfigurationMock {
         )
         .with_view(
             "with_cte",
-            r#"WITH c AS (SELECT "a" FROM "t") SELECT * FROM c"#,
+            r#"WITH c AS (SELECT "a" FROM "t") SELECT "a" FROM c"#,
             &[],
         )
         .with_view(
@@ -158,13 +158,11 @@ fn view_over_a_union_and_over_values() {
     insta::assert_snapshot!(explain_logical(&plan).unwrap(), @"
     projection (union_view.a::int -> a)
       scan union_view
-        projection (union_view.a::int -> a)
-          scan union_view
-            union all
-              projection (t.a::int -> a)
-                scan t
-              projection (t.a::int -> a)
-                scan t
+        union all
+          projection (t.a::int -> a)
+            scan t
+          projection (t.a::int -> a)
+            scan t
     ");
 
     let plan = optimized(r#"explain (logical) SELECT p FROM values_view"#);
@@ -177,6 +175,55 @@ fn view_over_a_union_and_over_values() {
               values
                 value ROW(1::int, 2::int)
     "#);
+}
+
+/// The router gives a view all the names of its `format` on each use. The
+/// names the query gives itself rename nothing: the plan is the one that
+/// CREATE VIEW checked with the list of the statement.
+#[test]
+fn view_plan_with_the_names_of_its_format() {
+    let plan_with = |query: &str, columns: &[&str]| {
+        let metadata = RouterConfigurationMock::new().with_view("v", query, columns);
+        let sql = "explain (logical) SELECT * FROM v";
+        let mut plan = transform_into_plan(sql, &[], &metadata).unwrap();
+        plan.bind_params(vec![], Default::default()).unwrap();
+        plan.optimize().unwrap();
+        explain_logical(&plan).unwrap()
+    };
+    for (query, names) in [
+        (r#"SELECT "a", "b" FROM "t" LIMIT 1"#, ["a", "b"]),
+        (r#"SELECT "a", "b" FROM "t" ORDER BY "a""#, ["a", "b"]),
+        ("VALUES (1, 2)", ["COLUMN_1", "COLUMN_2"]),
+    ] {
+        assert_eq!(plan_with(query, &[]), plan_with(query, &names), "{query}");
+        assert_eq!(
+            plan_with(query, &[]),
+            plan_with(query, &names[..1]),
+            "{query}"
+        );
+    }
+    let explain = |columns: &[&str]| plan_with(r#"SELECT "a", "b" FROM "t" LIMIT 1"#, columns);
+    insta::assert_snapshot!(explain(&["a", "b"]), @"
+    projection (v.a::int -> a, v.b::int -> b)
+      scan v
+        limit 1
+          motion [policy: full, program: ReshardIfNeeded]
+            limit 1
+              projection (t.a::int -> a, t.b::int -> b)
+                scan t
+    ");
+    assert_eq!(explain(&["x"]), explain(&["x", "b"]));
+    insta::assert_snapshot!(explain(&["x", "b"]), @"
+    projection (v.x::int -> x, v.b::int -> b)
+      scan v
+        projection (v.a::int -> x, v.b::int -> b)
+          scan v
+            limit 1
+              motion [policy: full, program: ReshardIfNeeded]
+                limit 1
+                  projection (t.a::int -> a, t.b::int -> b)
+                    scan t
+    ");
 }
 
 #[test]
@@ -327,6 +374,50 @@ fn drop_view_is_parsed() {
     assert_eq!(timeout.us, 2_000_000);
 }
 
+/// The query of a view lists its columns: `*` and `t.*` are rejected in
+/// any select list of it. `count(*)`, a product and a string stay.
+#[test]
+fn view_query_lists_its_columns() {
+    let error = || {
+        SbroadError::Invalid(
+            Entity::View,
+            Some(r#"the query of view "v" must list its columns instead of *"#.into()),
+        )
+    };
+    for query in [
+        r#"SELECT * FROM "t""#,
+        r#"SELECT "t".* FROM "t""#,
+        r#"SELECT "a", * FROM "t""#,
+        r#"SELECT "a" FROM (SELECT * FROM "t")"#,
+        r#"WITH c AS (SELECT * FROM "t") SELECT "a" FROM c"#,
+        r#"SELECT "a" FROM "t" UNION ALL SELECT * FROM "global_t""#,
+        r#"SELECT "a" FROM "t" WHERE EXISTS (SELECT * FROM "t")"#,
+        r#"SELECT "a" FROM "t" WHERE "a" IN (SELECT * FROM "global_t")"#,
+        r#"SELECT DISTINCT * FROM "t""#,
+        r#"SELECT x.*, y."a" FROM "global_t" AS x JOIN "t" AS y ON true"#,
+        r#"VALUES ((SELECT * FROM "t"))"#,
+    ] {
+        assert_eq!(
+            check_view_query_lists_columns("v", query),
+            Err(error()),
+            "{query}"
+        );
+    }
+    for query in [
+        r#"SELECT count(*) AS n FROM "t""#,
+        r#"SELECT "a" * 2 AS d, '*' AS s FROM "t""#,
+        r#"SELECT count(*) OVER () AS n FROM "t""#,
+        r#"SELECT count(DISTINCT "a") AS n FROM "t""#,
+        r#"VALUES (1, 2)"#,
+    ] {
+        assert_eq!(
+            check_view_query_lists_columns("v", query),
+            Ok(()),
+            "{query}"
+        );
+    }
+}
+
 #[test]
 fn view_query_is_checked() {
     let metadata = metadata();
@@ -391,7 +482,7 @@ fn view_query_is_checked() {
 #[test]
 fn view_with_function_calls() {
     let metadata = RouterConfigurationMock::new()
-        .with_view("arr", "SELECT * FROM unnest(ARRAY[1, 2, 3])", &[])
+        .with_view("arr", "SELECT value FROM unnest(ARRAY[1, 2, 3])", &[])
         .with_view(
             "funcs",
             r#"SELECT lower("b"::text) AS l, trim("b"::text) AS r FROM "t" WHERE "b"::text LIKE 'x%'"#,
