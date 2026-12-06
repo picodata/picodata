@@ -6,7 +6,6 @@ use ahash::{AHashMap, AHashSet};
 use itertools::Itertools;
 use smol_str::{format_smolstr, SmolStr};
 use tarantool::time::Instant;
-use uuid::fmt::Hyphenated;
 use uuid::Uuid;
 
 use crate::errors::{Entity, SbroadError};
@@ -52,9 +51,6 @@ pub(crate) fn reads_global_once(program: &Program) -> bool {
 #[derive(Debug, Default, Clone)]
 pub struct ExecutionPlan {
     request_id: Uuid,
-    /// Text form of `request_id`, formatted on first use. A fixed buffer
-    /// keeps the clone of the plan free of allocations.
-    request_id_text: OnceCell<[u8; Hyphenated::LENGTH]>,
     /// IR plan contains motions.
     pub(crate) plan: Rc<Plan>,
     /// Virtual tables for `Motion` nodes.
@@ -349,7 +345,6 @@ impl ExecutionPlan {
     pub fn from_shared_plan(plan: Rc<Plan>) -> Self {
         ExecutionPlan {
             request_id: Uuid::new_v4(),
-            request_id_text: OnceCell::new(),
             plan,
             vtables: VirtualTableMap::default(),
             plan_id: None,
@@ -385,20 +380,9 @@ impl ExecutionPlan {
         self.deadline = Some(deadline);
     }
 
+    /// Returns the request id. `RequestIdText` formats it for a packet.
     #[must_use]
-    pub fn get_request_id(&self) -> &str {
-        let text = self.request_id_text.get_or_init(|| {
-            let mut buf = [0; Hyphenated::LENGTH];
-            self.request_id.hyphenated().encode_lower(&mut buf);
-            buf
-        });
-        // SAFETY: `encode_lower` writes only ASCII hex digits and hyphens.
-        unsafe { std::str::from_utf8_unchecked(text) }
-    }
-
-    /// Returns the request id without formatting it as text.
-    #[must_use]
-    pub fn get_request_uuid(&self) -> Uuid {
+    pub fn get_request_id(&self) -> Uuid {
         self.request_id
     }
 

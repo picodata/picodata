@@ -34,6 +34,7 @@ use crate::{
 use smol_str::{format_smolstr, SmolStr, ToSmolStr};
 use std::{rc::Rc, sync::OnceLock};
 
+use super::protocol::RequestIdText;
 use super::{BlockExecData, BlockQuery, BlockRuntimeHook, Router, Vshard};
 use crate::executor::Port;
 use crate::ir::node::Node;
@@ -1279,7 +1280,7 @@ pub fn dispatch_block<'p>(
         }
     };
 
-    let request_id = plan.get_request_id().to_owned();
+    let request_id = RequestIdText::new(plan.get_request_id());
 
     let metadata = block
         .return_columns
@@ -1345,7 +1346,7 @@ pub fn dispatch_block<'p>(
         plan.must_write_result_metadata(),
         exec_block,
         buckets,
-        &request_id,
+        request_id.as_str(),
         global_txn_tables,
         plan.deadline(),
         port,

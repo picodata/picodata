@@ -71,11 +71,11 @@ pub(crate) fn with_sql_runtime_limit<T>(
     })
 }
 
-/// Returns the runtime owner key of a local execution plan without
-/// parsing its request id from text.
+/// Returns the runtime owner key of a local execution plan: its request id
+/// converted from `uuid` 1 of the plan to `uuid` 0.8 of picodata.
 #[inline(always)]
 pub(crate) fn plan_owner_key(plan: &ExecutionPlan) -> Uuid {
-    Uuid::from_bytes(*plan.get_request_uuid().as_bytes())
+    Uuid::from_bytes(*plan.get_request_id().as_bytes())
 }
 
 #[inline(always)]

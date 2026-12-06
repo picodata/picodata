@@ -5,6 +5,7 @@ use crate::executor::engine::helpers::table_name;
 use crate::executor::engine::helpers::vshard::{prepare_rs_to_ir_map, prepare_single_rs_ir_plan};
 use crate::executor::engine::mock::TEMPLATE;
 use crate::executor::engine::mock::{DispatchInfo, PortMocked, RouterRuntimeMock};
+use crate::executor::engine::protocol::RequestIdText;
 use crate::executor::vtable::VirtualTableMap;
 use crate::ir::node::block::BlockOwned;
 use crate::ir::node::relational::Relational;
@@ -79,8 +80,9 @@ fn execution_plan_clone_shares_ir_until_mutation() {
 #[test]
 fn request_id_text_is_the_hyphenated_uuid() {
     let plan = ExecutionPlan::new(Plan::default());
-    assert_eq!(plan.get_request_id(), plan.get_request_uuid().to_string());
-    assert_eq!(plan.clone().get_request_id(), plan.get_request_id());
+    let id = plan.get_request_id();
+    assert_eq!(RequestIdText::new(id).as_str(), id.to_string());
+    assert_eq!(plan.clone().get_request_id(), id);
 }
 
 #[test]
