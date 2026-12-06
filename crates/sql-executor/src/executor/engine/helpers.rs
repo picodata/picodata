@@ -48,7 +48,7 @@ use crate::{
     ir::{
         bucket::{BucketSet, Buckets},
         relation::{Column, ColumnRole},
-        transformation::redistribution::MotionKey,
+        transformation::redistribution::{MotionKey, MotionPolicy},
         value::Value,
         Plan,
     },
@@ -281,46 +281,58 @@ pub fn init_insert_tuple_builder(
     columns: &[Column],
     insert_id: NodeId,
 ) -> Result<TupleBuilderPattern, SbroadError> {
-    let insert_columns = plan.insert_columns(insert_id)?;
-    // Revert map of { pos_in_child_node -> pos_in_relation }
-    // into map of { pos_in_relation -> pos_in_child_node }.
-    let columns_map: AHashMap<usize, usize> = insert_columns
-        .iter()
-        .enumerate()
-        .map(|(pos, id)| (*id, pos))
-        .collect::<AHashMap<_, _>>();
     let relation = plan.dml_node_table(insert_id)?;
     let mut commands = Vec::with_capacity(relation.columns.len());
-    for (pos, table_col) in relation.columns.iter().enumerate() {
+    for table_col in &relation.columns {
         if table_col.role == ColumnRole::Sharding {
-            let motion_key = plan.insert_motion_key(insert_id)?;
-            commands.push(TupleBuilderCommand::CalculateBucketId(motion_key));
-        } else if columns_map.contains_key(&pos) {
-            // It is safe to unwrap here because we have checked that
-            // the column is present in the tuple.
-            let tuple_pos = columns_map[&pos];
-            let vtable_type = &columns
-                .get(tuple_pos)
-                .ok_or_else(|| {
-                    SbroadError::UnexpectedNumberOfValues(format_smolstr!(
-                        "invalid index in virtual table: {tuple_pos}"
-                    ))
-                })?
-                .r#type;
-            let rel_type = &table_col.r#type;
-            if vtable_type == rel_type {
-                commands.push(TupleBuilderCommand::TakePosition(tuple_pos));
-            } else {
-                commands.push(TupleBuilderCommand::TakeAndCastPosition(
-                    tuple_pos, *rel_type,
-                ));
-            }
+            commands.push(TupleBuilderCommand::CalculateBucketId(
+                insert_child_motion_key(plan, insert_id)?,
+            ));
         } else {
             // FIXME: support default values other then NULL (issue #442).
             commands.push(TupleBuilderCommand::SetValue(Column::default_value()));
         }
     }
+    // Position `i` holds the table position of child column `i`. The
+    // frontend rejects `bucket_id` and repeated columns in the INSERT list.
+    for (tuple_pos, pos) in plan.insert_columns(insert_id)?.iter().enumerate() {
+        let (Some(command), Some(table_col)) = (commands.get_mut(*pos), relation.columns.get(*pos))
+        else {
+            return Err(SbroadError::UnexpectedNumberOfValues(format_smolstr!(
+                "invalid position in insert table: {pos}"
+            )));
+        };
+        debug_assert!(table_col.role != ColumnRole::Sharding);
+        let vtable_type = &columns
+            .get(tuple_pos)
+            .ok_or_else(|| {
+                SbroadError::UnexpectedNumberOfValues(format_smolstr!(
+                    "invalid index in virtual table: {tuple_pos}"
+                ))
+            })?
+            .r#type;
+        let rel_type = &table_col.r#type;
+        *command = if vtable_type == rel_type {
+            TupleBuilderCommand::TakePosition(tuple_pos)
+        } else {
+            TupleBuilderCommand::TakeAndCastPosition(tuple_pos, *rel_type)
+        };
+    }
     Ok(commands)
+}
+
+/// The motion key of an INSERT. The planner puts it into the policy of the
+/// motion under the INSERT, so take it from there; compute it only when
+/// the child is not such a motion.
+fn insert_child_motion_key(plan: &Plan, insert_id: NodeId) -> Result<MotionKey, SbroadError> {
+    if let Relational::Motion(Motion {
+        policy: MotionPolicy::Segment(key) | MotionPolicy::LocalSegment(key),
+        ..
+    }) = plan.get_relation_node(plan.dml_child_id(insert_id)?)?
+    {
+        return Ok(key.clone());
+    }
+    plan.insert_motion_key(insert_id)
 }
 
 /// Convert vtable tuple to tuple
