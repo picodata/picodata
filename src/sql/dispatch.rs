@@ -29,8 +29,8 @@ use sql::executor::engine::helpers::{
 };
 use sql::executor::engine::protocol::{
     build_dql_protocol_for_top, DeleteCoreData, DqlProtocol, ExecutionCacheMissData,
-    FilteredDeleteData, InsertCoreData, LocalInsertData, LocalUpdateData, SharedUpdateData,
-    TupleInsertData, UpdateCoreData,
+    FilteredDeleteData, InsertCoreData, LocalInsertData, LocalUpdateData, RequestIdText,
+    SharedUpdateData, TupleInsertData, UpdateCoreData,
 };
 use sql::executor::engine::BlockExecData;
 use sql::executor::ir::{ExecutionPlan, QueryType};
@@ -136,8 +136,8 @@ impl QueryMetaStorage {
         return Ok(rc_value.clone());
     }
 
-    fn put(&self, plan: DqlProtocol) -> Result<CacheGuard, SbroadError> {
-        let key = MetaKey::new(plan.request_id(), plan.plan_id());
+    fn put(&self, plan: DqlProtocol, request_id: &str) -> Result<CacheGuard, SbroadError> {
+        let key = MetaKey::new(request_id, plan.plan_id());
         let mut metadata = self.query_meta.lock();
         let handle = match metadata.entry(key.clone()) {
             Entry::Vacant(e) => {
@@ -189,8 +189,7 @@ fn local_sender_id() -> SqlResult<u64> {
         .map(|node| node.raft_id)
 }
 
-fn encode_dql_tuple(dql: &DqlProtocol) -> SqlResult<Tuple> {
-    let request_id = dql.request_id();
+fn encode_dql_tuple(dql: &DqlProtocol, request_id: &str) -> SqlResult<Tuple> {
     let packet = dql.packet();
     encode_tuple_with_reservation(
         |bc| packet.encode(bc, request_id),
@@ -198,12 +197,12 @@ fn encode_dql_tuple(dql: &DqlProtocol) -> SqlResult<Tuple> {
     )
 }
 
-fn put_query_meta(plan: Option<DqlProtocol>) -> SqlResult<Option<CacheGuard>> {
+fn put_query_meta(plan: Option<DqlProtocol>, request_id: &str) -> SqlResult<Option<CacheGuard>> {
     let Some(plan) = plan else {
         return Ok(None);
     };
     let query_meta_storage = QueryMetaStorage::new();
-    Ok(Some(query_meta_storage.put(plan)?))
+    Ok(Some(query_meta_storage.put(plan, request_id)?))
 }
 
 enum DmlRequest {
@@ -244,7 +243,9 @@ enum DmlRequest {
 }
 
 impl DmlRequest {
-    fn into_message(self) -> SqlResult<(Tuple, Option<DqlProtocol>)> {
+    /// Encodes the request for other instances. `request_id` is the text of
+    /// the request id of the plan.
+    fn into_message(self, request_id: &str) -> SqlResult<(Tuple, Option<DqlProtocol>)> {
         match self {
             Self::DeleteFiltered {
                 core,
@@ -253,7 +254,6 @@ impl DmlRequest {
                 plan,
             } => {
                 let data = FilteredDeleteData::new(core, types, pattern, &plan);
-                let request_id = data.request_id();
                 let packet = data.packet();
                 let tuple = encode_tuple_with_reservation(
                     |bc| packet.encode(bc, request_id),
@@ -273,8 +273,8 @@ impl DmlRequest {
                     options,
                 };
                 let tuple = encode_tuple_with_reservation(
-                    |bc| packet.encode(bc, &core.request_id),
-                    |tb| packet.encode(tb, &core.request_id),
+                    |bc| packet.encode(bc, request_id),
+                    |tb| packet.encode(tb, request_id),
                 )?;
                 Ok((tuple, None))
             }
@@ -284,7 +284,6 @@ impl DmlRequest {
                 pattern,
             } => {
                 let data = TupleInsertData::new(core, vtable, pattern);
-                let request_id = data.request_id();
                 let packet = data.packet();
                 let tuple = encode_tuple_with_reservation(
                     |bc| packet.encode(bc, request_id),
@@ -299,7 +298,6 @@ impl DmlRequest {
                 plan,
             } => {
                 let data = LocalInsertData::new(core, types, pattern, &plan);
-                let request_id = data.request_id();
                 let packet = data.packet();
                 let tuple = encode_tuple_with_reservation(
                     |bc| packet.encode(bc, request_id),
@@ -314,7 +312,6 @@ impl DmlRequest {
                 pattern,
             } => {
                 let data = SharedUpdateData::new(core, delete_tuple_len, vtable, pattern);
-                let request_id = data.request_id();
                 let packet = data.packet();
                 let tuple = encode_tuple_with_reservation(
                     |bc| packet.encode(bc, request_id),
@@ -329,7 +326,6 @@ impl DmlRequest {
                 plan,
             } => {
                 let data = LocalUpdateData::new(core, types, pattern, &plan);
-                let request_id = data.request_id();
                 let packet = data.packet();
                 let tuple = encode_tuple_with_reservation(
                     |bc| packet.encode(bc, request_id),
@@ -542,12 +538,15 @@ fn dql_requests(
     custom: bool,
 ) -> SqlResult<(Targets, CacheGuard)> {
     let sender_id = local_sender_id()?;
+    // The plans of all the replicasets are copies with the same request id.
+    let request_id = RequestIdText::new(ex_plan.get_request_id());
+    let request_id = request_id.as_str();
     if !custom {
         // The copy is cheap: the IR and the virtual tables are shared through `Rc`.
         let data_source = build_dql_protocol_for_top(ex_plan.clone(), top_id, sender_id)
             .map_err(|e| SbroadError::DispatchError(e.to_smolstr()))?;
-        let tuple = encode_dql_tuple(&data_source)?;
-        let guard = QueryMetaStorage::new().put(data_source)?;
+        let tuple = encode_dql_tuple(&data_source, request_id)?;
+        let guard = QueryMetaStorage::new().put(data_source, request_id)?;
 
         crate::error_injection!(block "BLOCK_SQL_DISPATCH_AFTER_PUT_META");
 
@@ -559,7 +558,7 @@ fn dql_requests(
     let mut exec_plan = None;
     for (rs, ex_plan) in rs_plan {
         let data_source = build_dql_protocol_for_top(ex_plan, top_id, sender_id)?;
-        tuples.insert(rs, encode_dql_tuple(&data_source)?);
+        tuples.insert(rs, encode_dql_tuple(&data_source, request_id)?);
         exec_plan = Some(data_source);
     }
     let Some(exec_plan) = exec_plan else {
@@ -567,7 +566,7 @@ fn dql_requests(
             "Custom plan must have at least one replicaset"
         )));
     };
-    let guard = QueryMetaStorage::new().put(exec_plan)?;
+    let guard = QueryMetaStorage::new().put(exec_plan, request_id)?;
     Ok((Targets::PerReplicaset(tuples), guard))
 }
 
@@ -577,11 +576,15 @@ fn dml_requests(
     groups: RsBuckets,
     custom: bool,
 ) -> SqlResult<(Targets, Option<CacheGuard>)> {
+    // The plans of all the replicasets are copies with the same request id.
+    let request_id = RequestIdText::new(ex_plan.get_request_id());
+    let request_id = request_id.as_str();
     if !custom {
-        let (tuple, plan) = build_dml_request(Cow::Borrowed(ex_plan), top_id)?.into_message()?;
+        let request = build_dml_request(Cow::Borrowed(ex_plan), top_id)?;
+        let (tuple, plan) = request.into_message(request_id)?;
         return Ok((
             Targets::Shared(tuple, replicasets_of(groups)),
-            put_query_meta(plan)?,
+            put_query_meta(plan, request_id)?,
         ));
     }
 
@@ -589,11 +592,15 @@ fn dml_requests(
     let mut tuples = HashMap::with_capacity(rs_plan.len());
     let mut plan = None;
     for (rs, ex_plan) in rs_plan {
-        let (tuple, rs_plan) = build_dml_request(Cow::Owned(ex_plan), top_id)?.into_message()?;
+        let request = build_dml_request(Cow::Owned(ex_plan), top_id)?;
+        let (tuple, rs_plan) = request.into_message(request_id)?;
         tuples.insert(rs, tuple);
         plan = rs_plan;
     }
-    Ok((Targets::PerReplicaset(tuples), put_query_meta(plan)?))
+    Ok((
+        Targets::PerReplicaset(tuples),
+        put_query_meta(plan, request_id)?,
+    ))
 }
 
 /// Sends the requests and checks that all the responses are of the
@@ -1238,7 +1245,6 @@ fn build_dml_request(ex_plan: Cow<ExecutionPlan>, top_id: NodeId) -> SqlResult<D
             let (table_id, table_version) = get_table_info(plan, relation)?;
 
             let core = DeleteCoreData {
-                request_id: SmolStr::new(ex_plan.get_request_id()),
                 space_id: table_id,
                 space_version: table_version,
             };
@@ -1282,7 +1288,6 @@ fn build_dml_request(ex_plan: Cow<ExecutionPlan>, top_id: NodeId) -> SqlResult<D
         }) => {
             let (table_id, table_version) = get_table_info(plan, relation)?;
             let core = InsertCoreData {
-                request_id: SmolStr::new(ex_plan.get_request_id()),
                 space_id: table_id,
                 space_version: table_version,
                 conflict_policy: conflict_strategy.try_into()?,
@@ -1319,7 +1324,6 @@ fn build_dml_request(ex_plan: Cow<ExecutionPlan>, top_id: NodeId) -> SqlResult<D
             let (table_id, table_version) = get_table_info(plan, relation)?;
 
             let core = UpdateCoreData {
-                request_id: SmolStr::new(ex_plan.get_request_id()),
                 space_id: table_id,
                 space_version: table_version,
                 update_type: strategy.into(),

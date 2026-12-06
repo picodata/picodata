@@ -26,6 +26,8 @@ use std::ops::Not;
 use std::rc::Rc;
 use std::slice;
 use tarantool::msgpack::{self, Context, Encode};
+use uuid::fmt::Hyphenated;
+use uuid::Uuid;
 
 /// Adapter for a slice to satisfy protocol trait MsgpackEncode
 pub struct ArrayMsgpackEncoder<'e, V>
@@ -157,11 +159,6 @@ impl DqlProtocol {
         msgpack::encode(&self.params)
     }
 
-    /// Returns the id of the request that the plan belongs to.
-    pub fn request_id(&self) -> &str {
-        self.plan.get_request_id()
-    }
-
     /// Returns schema versions of the tables that the statement reads.
     pub fn table_schema_info(&self) -> Versions<'_, u32> {
         Versions(self.plan.get_ir_plan().table_version_map.iter())
@@ -187,8 +184,25 @@ impl DqlProtocol {
     }
 }
 
+/// The text form of a request id, as the packets carry it. The dispatch
+/// formats it once for all the packets of a statement; a local execution
+/// does not format it.
+pub struct RequestIdText([u8; Hyphenated::LENGTH]);
+
+impl RequestIdText {
+    pub fn new(id: Uuid) -> Self {
+        let mut buf = [0; Hyphenated::LENGTH];
+        id.hyphenated().encode_lower(&mut buf);
+        Self(buf)
+    }
+
+    pub fn as_str(&self) -> &str {
+        // SAFETY: `encode_lower` writes only ASCII hex digits and hyphens.
+        unsafe { std::str::from_utf8_unchecked(&self.0) }
+    }
+}
+
 pub struct DeleteCoreData {
-    pub request_id: SmolStr,
     pub space_id: u32,
     pub space_version: u64,
 }
@@ -215,10 +229,6 @@ impl<'a> FilteredDeleteData<'a> {
             pattern,
             dql_data,
         }
-    }
-
-    pub fn request_id(&self) -> &str {
-        &self.core.request_id
     }
 
     /// The protocol message for this delete. It borrows the data, so the
@@ -259,7 +269,6 @@ impl Iterator for ColumnTypes<'_> {
 impl ExactSizeIterator for ColumnTypes<'_> {}
 
 pub struct InsertCoreData {
-    pub request_id: SmolStr,
     pub space_id: u32,
     pub space_version: u64,
     pub conflict_policy: ConflictPolicy,
@@ -282,10 +291,6 @@ impl TupleInsertData {
             vtable,
             pattern,
         }
-    }
-
-    pub fn request_id(&self) -> &str {
-        &self.core.request_id
     }
 
     /// The protocol message for this insert. It borrows the data, so the
@@ -425,10 +430,6 @@ impl<'a> LocalInsertData<'a> {
         }
     }
 
-    pub fn request_id(&self) -> &str {
-        &self.core.request_id
-    }
-
     /// The protocol message for this insert. It borrows the data, so the
     /// message can be encoded more than one time.
     pub fn packet(&self) -> InsertMaterializedProtocolPacket<'_> {
@@ -450,7 +451,6 @@ pub type InsertMaterializedProtocolPacket<'a> = InsertMaterializedPacket<
 >;
 
 pub struct UpdateCoreData {
-    pub request_id: SmolStr,
     pub space_id: u32,
     pub space_version: u64,
     pub update_type: UpdateType,
@@ -496,10 +496,6 @@ impl SharedUpdateData {
             vtable,
             pattern,
         }
-    }
-
-    pub fn request_id(&self) -> &str {
-        &self.core.request_id
     }
 
     /// The protocol message for this update. It borrows the data, so the
@@ -606,10 +602,6 @@ impl<'a> LocalUpdateData<'a> {
             pattern,
             dql_data,
         }
-    }
-
-    pub fn request_id(&self) -> &str {
-        &self.core.request_id
     }
 
     /// The protocol message for this update. It borrows the data, so the

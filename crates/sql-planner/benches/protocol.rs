@@ -48,10 +48,14 @@ use sql_protocol::dml::RawDmlPacket;
 use sql_protocol::dql::DecodedDqlPacket;
 use sql_protocol::msgpack::ByteCounter;
 
+/// The request id text of the packets, as the dispatch formats it.
+const REQUEST_ID: &str = "6f1c2c3e-8d4b-4f1a-9a57-3b2e6c1d0f42";
+
 /// A router with the table of `benchmark/batched-inserts` as `t`, and
 /// tables `s` and `u` with the same columns. `bucket_id` follows the
 /// primary key in `t` and `s`, as in a table that `CREATE TABLE` makes,
 /// and `c` in `u`, so that an update can change the sharding key.
+
 fn router() -> RouterRuntimeMock {
     let mut router = RouterRuntimeMock::new();
     for (id, name, sharding_key) in [(1025, "t", "a"), (1026, "s", "a"), (1027, "u", "c")] {
@@ -168,7 +172,6 @@ fn insert_data(count: usize) -> TupleInsertData {
     let pattern = init_insert_tuple_builder(ir, vtable.get_columns(), top).unwrap();
     let table = ir.relations.get(&relation).unwrap();
     let core = InsertCoreData {
-        request_id: SmolStr::new(exec_plan.get_request_id()),
         space_id: table.id,
         space_version: ir.table_version_map[&table.id],
         conflict_policy: (&conflict_strategy).try_into().unwrap(),
@@ -195,7 +198,6 @@ fn insert_local_data(count: usize) -> LocalInsertData<'static> {
     };
     let table = ir.relations.get(relation).unwrap();
     let core = InsertCoreData {
-        request_id: SmolStr::new(exec_plan.get_request_id()),
         space_id: table.id,
         space_version: ir.table_version_map[&table.id],
         conflict_policy: conflict_strategy.try_into().unwrap(),
@@ -210,7 +212,7 @@ fn insert_local_data(count: usize) -> LocalInsertData<'static> {
 /// The router writes into a `TupleBuilder` and then makes a tuple; this
 /// copy is not measured here.
 fn encode_insert(data: &TupleInsertData) -> Vec<u8> {
-    let request_id = data.request_id();
+    let request_id = REQUEST_ID;
     let packet = data.packet();
     let mut counter = ByteCounter::default();
     packet.encode(&mut counter, request_id).unwrap();
@@ -276,7 +278,6 @@ fn delete_core(exec_plan: &ExecutionPlan) -> (DeleteCoreData, Option<NodeId>) {
     };
     let table = ir.relations.get(relation).unwrap();
     let core = DeleteCoreData {
-        request_id: SmolStr::new(exec_plan.get_request_id()),
         space_id: table.id,
         space_version: ir.table_version_map[&table.id],
     };
@@ -303,7 +304,7 @@ fn delete_full_data() -> (SmolStr, DeleteFullPacket) {
         plan_id: exec_plan.get_plan_id().unwrap(),
         options,
     };
-    (core.request_id, packet)
+    (SmolStr::new(REQUEST_ID), packet)
 }
 
 /// A delete with a filter: the subquery comes as a vtable of `count` rows,
@@ -324,7 +325,7 @@ fn delete_filtered_data(count: usize) -> FilteredDeleteData<'static> {
 
 /// The same two passes as in `encode_insert`.
 fn encode_insert_local(data: &LocalInsertData) -> Vec<u8> {
-    let request_id = data.request_id();
+    let request_id = REQUEST_ID;
     let packet = data.packet();
     let mut counter = ByteCounter::default();
     packet.encode(&mut counter, request_id).unwrap();
@@ -349,7 +350,6 @@ fn update_core(exec_plan: &ExecutionPlan) -> (UpdateCoreData, NodeId) {
     };
     let table = ir.relations.get(relation).unwrap();
     let core = UpdateCoreData {
-        request_id: SmolStr::new(exec_plan.get_request_id()),
         space_id: table.id,
         space_version: ir.table_version_map[&table.id],
         update_type: strategy.into(),
@@ -391,7 +391,7 @@ fn update_local_data(count: usize) -> LocalUpdateData<'static> {
 
 /// The same two passes as in `encode_insert`.
 fn encode_update_shared(data: &SharedUpdateData) -> Vec<u8> {
-    let request_id = data.request_id();
+    let request_id = REQUEST_ID;
     let packet = data.packet();
     let mut counter = ByteCounter::default();
     packet.encode(&mut counter, request_id).unwrap();
@@ -402,7 +402,7 @@ fn encode_update_shared(data: &SharedUpdateData) -> Vec<u8> {
 
 /// The same two passes as in `encode_insert`.
 fn encode_update_local(data: &LocalUpdateData) -> Vec<u8> {
-    let request_id = data.request_id();
+    let request_id = REQUEST_ID;
     let packet = data.packet();
     let mut counter = ByteCounter::default();
     packet.encode(&mut counter, request_id).unwrap();
@@ -413,7 +413,7 @@ fn encode_update_local(data: &LocalUpdateData) -> Vec<u8> {
 
 /// The same two passes as in `encode_insert`.
 fn encode_dql(source: &DqlProtocol) -> Vec<u8> {
-    let request_id = source.request_id();
+    let request_id = REQUEST_ID;
     let packet = source.packet();
     let mut counter = ByteCounter::default();
     packet.encode(&mut counter, request_id).unwrap();
@@ -434,7 +434,7 @@ fn encode_delete_full((request_id, packet): &(SmolStr, DeleteFullPacket)) -> Vec
 /// The same two passes as in `encode_insert`.
 fn encode_delete(data: &FilteredDeleteData) -> Vec<u8> {
     let mut counter = ByteCounter::default();
-    let request_id = data.request_id();
+    let request_id = REQUEST_ID;
     let packet = data.packet();
     packet.encode(&mut counter, request_id).unwrap();
     let mut buf = Vec::with_capacity(counter.bytes());
