@@ -17,6 +17,8 @@ mod placement;
 mod push_down_restrictions;
 pub mod redistribution;
 pub mod restriction;
+#[cfg(feature = "enrich_restrictions")]
+mod split_between;
 mod split_columns;
 
 use crate::ir::PlanKind;
@@ -357,6 +359,8 @@ pub enum Stage {
     CastConstants,
     FoldBooleanTree,
     SplitColumns,
+    #[cfg(feature = "enrich_restrictions")]
+    SplitBetween,
     Restrictions,
     EqualityFacts,
     #[cfg(feature = "enrich_restrictions")]
@@ -552,12 +556,20 @@ impl Plan {
         stage!(Stage::CastConstants, plan.cast_constants()?);
         stage!(Stage::FoldBooleanTree, plan.fold_boolean_tree()?);
         stage!(Stage::SplitColumns, plan.split_columns_in_subtree(top_id)?);
+        // The halves of a BETWEEN are conjuncts of their own for the passes
+        // below, which move them apart.
+        #[cfg(feature = "enrich_restrictions")]
+        {
+            stage!(
+                Stage::SplitBetween,
+                plan.split_between_conjuncts_in_subtree(top_id, state)?
+            );
+        }
         // Build per-node restrictions over the raw boolean tree (before DNF blow-up).
-        stage!(Stage::Restrictions, {
-            #[cfg(feature = "enrich_restrictions")]
-            plan.split_between_conjuncts_in_subtree(top_id, state.betweens)?;
+        stage!(
+            Stage::Restrictions,
             plan.analyze_restrictions_in_subtree(top_id, state)?
-        });
+        );
         stage!(
             Stage::EqualityFacts,
             plan.analyze_equality_facts_in_subtree(top_id, state)?
@@ -595,6 +607,16 @@ impl Plan {
     pub fn optimize_subtree(&mut self, top_id: NodeId) -> Result<&mut Self, SbroadError> {
         self.optimize_before(top_id, Stage::End)?;
         Ok(self)
+    }
+
+    /// [`Plan::optimize_subtree`] over a state the caller has filled with what
+    /// it knows of the statement.
+    fn optimize_with_state(
+        &mut self,
+        top_id: NodeId,
+        state: &mut PlanningState,
+    ) -> Result<(), SbroadError> {
+        self.run_passes_before(top_id, Stage::End, state)
     }
 
     pub fn optimize_block(&mut self) -> Result<&mut Self, SbroadError> {
@@ -727,12 +749,12 @@ impl Plan {
             betweens: bool,
         ) -> Result<(), SbroadError> {
             plan.set_top(*query).expect("top node can't be missed");
-            let mut state = PlanningState::default();
-            #[cfg(feature = "enrich_restrictions")]
-            {
-                state.betweens = Some(betweens);
-            }
-            plan.run_passes_before(*query, Stage::End, &mut state)?;
+            let mut state = PlanningState {
+                #[cfg(feature = "enrich_restrictions")]
+                betweens: Some(betweens),
+                ..PlanningState::default()
+            };
+            plan.optimize_with_state(*query, &mut state)?;
             eliminate_motions_in_subtree(plan, *query)?;
             let new_top = plan.get_top().expect("just set");
             *query = new_top;
