@@ -794,7 +794,8 @@ def read_parameter(instance, key):
 )
 def test_upgrade_from_26_1_6_raft_wal_mode(cluster: Cluster, registry: Registry):
     """Upgrading to the release which introduces `raft_wal_mode` seeds the
-    parameter through the catalog upgrade operation, and the new setting
+    parameter through a catalog upgrade operation, which completes once
+    every instance has reported the new version, and the new setting
     works: SET propagates through raft to every instance, RESET restores
     the default."""
 
@@ -818,6 +819,8 @@ def test_upgrade_from_26_1_6_raft_wal_mode(cluster: Cluster, registry: Registry)
     # The old binary has no row for the parameter: it doesn't know it.
     assert read_parameter(leader, "raft_wal_mode") is None
     assert read_parameter(replica, "raft_wal_mode") is None
+    # Nothing is queued before the upgrade.
+    assert leader.sql("SELECT count(*) FROM _pico_governor_queue") == [[0]]
 
     # The ported workspace still carries the released version number
     # (26.1.6), and the governor ignores a binary whose version equals
@@ -842,6 +845,23 @@ def test_upgrade_from_26_1_6_raft_wal_mode(cluster: Cluster, registry: Registry)
         assert read_parameter(replica, "raft_wal_mode") == "write"
 
     Retriable().call(default_applied)
+
+    # The default was seeded by a catalog upgrade operation from the
+    # 26.1.7 block, and the operation completed. The queue keeps the
+    # finished operations, so nothing may be pending or failed in it.
+    [[batch, status]] = leader.sql(
+        "SELECT batch_id, status FROM _pico_governor_queue WHERE op = 'ALTER SYSTEM RESET raft_wal_mode'"
+    )
+    assert (batch, status) == ("26.1.7", "done")
+    assert leader.sql("SELECT DISTINCT status FROM _pico_governor_queue") == [["done"]]
+
+    # The governor updates the cluster version, which starts the catalog
+    # upgrade, only once every instance has reported the new binary, so
+    # the versions in the global table are final by now.
+    [[versions]] = leader.sql("SELECT DISTINCT picodata_version FROM _pico_instance")
+    assert versions == "26.1.7"
+    assert leader.sql("SELECT count(*) FROM _pico_instance") == [[len(cluster.instances)]]
+    assert cluster.version() == Version("26.1.7")
 
     leader.sql("ALTER SYSTEM SET raft_wal_mode = 'sync'")
 
