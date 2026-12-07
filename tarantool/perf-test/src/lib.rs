@@ -1,9 +1,35 @@
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::{future::Future, time::Duration};
 
 use tarantool::{fiber, proc, time::Instant};
 
 const N_ITERS: usize = 10_000;
 const PREHEAT_ITERS: usize = 1_000;
+
+/// Allocations and reallocations made by this library.
+static ALLOCATIONS: AtomicUsize = AtomicUsize::new(0);
+
+struct CountingAllocator;
+
+unsafe impl GlobalAlloc for CountingAllocator {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
+        System.alloc(layout)
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        System.dealloc(ptr, layout)
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
+        System.realloc(ptr, layout, new_size)
+    }
+}
+
+#[global_allocator]
+static GLOBAL: CountingAllocator = CountingAllocator;
 
 #[proc]
 fn l_n_iters() -> usize {
@@ -45,6 +71,67 @@ mod iproto_clients {
                 .unwrap();
         });
         print_stats("netbox", samples);
+    }
+}
+
+mod iproto_protocol {
+    //! The send path of the iproto client without the socket: a round encodes
+    //! a batch of CALL requests and hands them over to the sender, as
+    //! `network::client` does before a write.
+    use super::{harness_iter, print_allocations, print_stats};
+    use std::io::Cursor;
+    use tarantool::network::protocol::{api::Call, Protocol};
+    use tarantool::proc;
+    use tarantool::tuple::TupleBuffer;
+
+    /// Requests per write, about as many as a pipelined SQL dispatch has.
+    const BATCH: usize = 8;
+
+    /// A greeting without auth, so that the protocol is ready after it.
+    fn greeting() -> Vec<u8> {
+        let mut greeting = vec![b' '; 128];
+        greeting[64..108].fill(b'A'); // base64 salt
+        greeting
+    }
+
+    fn bench_send(name: &str, args_len: usize) {
+        let mut protocol = Protocol::new();
+        protocol
+            .process_incoming(&mut Cursor::new(greeting()))
+            .unwrap();
+        assert!(protocol.is_ready());
+
+        // `[bin]` of `args_len` bytes, like the arguments of an SQL request.
+        let mut args = vec![0x91, 0xc6];
+        args.extend_from_slice(&(args_len as u32 - 6).to_be_bytes());
+        args.resize(args_len, 0xab);
+        let args = TupleBuffer::try_from_vec(args).unwrap();
+        let call = Call {
+            fn_name: ".proc_sql_execute",
+            args: &args,
+        };
+
+        let mut data = Vec::new();
+        let mut round = || {
+            for _ in 0..BATCH {
+                protocol.send_request(&call).unwrap();
+            }
+            protocol.swap_outgoing_data(&mut data);
+            std::hint::black_box(&data);
+        };
+        let samples = harness_iter(&mut round);
+        print_stats(name, samples);
+        print_allocations(name, round);
+    }
+
+    #[proc]
+    fn bench_protocol_send_300b() {
+        bench_send("protocol_send_300b_x8", 300);
+    }
+
+    #[proc]
+    fn bench_protocol_send_64kb() {
+        bench_send("protocol_send_64kb_x8", 64 * 1024);
     }
 }
 
@@ -168,6 +255,19 @@ fn harness_iter_async<F: Future>(mut f: impl FnMut() -> F) -> Vec<u128> {
         }
     });
     samples
+}
+
+/// Prints the allocations per call of `f`, which is warmed up already.
+fn print_allocations(fn_name: &str, mut f: impl FnMut()) {
+    let before = ALLOCATIONS.load(Ordering::Relaxed);
+    for _ in 0..N_ITERS {
+        f();
+    }
+    let allocations = ALLOCATIONS.load(Ordering::Relaxed) - before;
+    println!(
+        "{fn_name}: {} allocations per iteration",
+        allocations as f64 / N_ITERS as f64
+    );
 }
 
 fn print_stats(fn_name: &str, samples: Vec<u128>) {
