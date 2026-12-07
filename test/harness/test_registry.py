@@ -273,6 +273,63 @@ def test_next_version_allows_gap_during_collection():
     assert registry.next_version(Version("26.1.1"), skip_on_gap=False) == Version("26.3.0")
 
 
+def test_next_version_skips_when_next_line_is_unreleased():
+    # Right after a series bump the current build is `27.1.0` while the
+    # previous series (`26.3`) has no release yet - only its `.0` marker
+    # and an `-rc` tag, both invisible to the released-versions loop.
+    # Rolling from the last release straight to the current build would
+    # skip the whole `26.3` minor, which is not a supported upgrade path.
+    registry = make_registry(
+        current_version="27.1.0",
+        available_tags=["27.1.0", "26.3.0", "26.3.1-rc1", "26.2.1"],
+    )
+
+    with pytest.raises(
+        pytest.skip.Exception,
+        match=r"Cannot test upgrade from 26\.2\.1 to 27\.1\.0: "
+        r"the intermediate minor version \(26\.3\) is not released yet",
+    ):
+        registry.next_version(Version("26.2.1"))
+
+
+def test_next_version_unreleased_line_during_collection_returns_current():
+    # Companion to the test above for marker evaluation time
+    # (`skip_on_gap=False`): the marker keeps the current version and the
+    # test body re-asks with `skip_on_gap` enabled, skipping there.
+    registry = make_registry(
+        current_version="27.1.0",
+        available_tags=["27.1.0", "26.3.0", "26.3.1-rc1", "26.2.1"],
+    )
+
+    assert registry.next_version(Version("26.2.1"), skip_on_gap=False) == Version("27.1.0")
+
+
+def test_next_version_allows_year_rollover_to_current():
+    # After the last minor of a year the next line is the next major's
+    # first minor: rolling from its last release to the current `.0`
+    # build is the regular yearly upgrade path and must keep working.
+    # No line exists between `26.5` and `27.1` in the raw tags.
+    registry = make_registry(
+        current_version="27.1.0",
+        available_tags=["27.1.0", "26.5.1"],
+    )
+
+    assert registry.next_version(Version("26.5.1")) == Version("27.1.0")
+
+
+def test_next_version_returns_released_candidate_across_abandoned_line():
+    # A line that never shipped anything (bare `.0` marker) does not
+    # block upgrading to the next released version: the year rollover
+    # `25.5.9 -> 26.1.1` crosses the abandoned `25.6.0` marker this way.
+    # Only the current-build candidate must not skip a traced line.
+    registry = make_registry(
+        current_version="27.1.0",
+        available_tags=["27.1.0", "26.3.0", "26.2.1", "26.1.1", "25.6.0", "25.5.9"],
+    )
+
+    assert registry.next_version(Version("25.5.9")) == Version("26.1.1")
+
+
 def test_next_version_returns_current_when_no_newer():
     registry = make_registry(
         current_version="25.5.3",

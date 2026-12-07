@@ -257,6 +257,35 @@ class Registry:
                     "the next minor version is not available"
                 )
 
+            # The current build may stand in for the next version only
+            # when no line lies between the base and it. A line leaves a
+            # trace even before it ships a release: its `.0` marker or
+            # an `-rc` tag is visible in `self._tags`, while the loop
+            # sees released versions only. Upgrading straight to the
+            # current build across such a line would skip a whole minor
+            # (e.g. `26.2.1 -> 27.1.0` right after the series bump, while
+            # `26.3` has no release yet) - not a supported upgrade path.
+            # A released candidate is exempt: releases carry their own
+            # migration chains, so jumping to the next released line is
+            # exactly what the year rollover (`25.5.9 -> 26.1.1`, across
+            # the abandoned `25.6.0` marker) does.
+            if executable.alias == VersionAlias.CURRENT and skip_on_gap:
+                base_line = (base_version.major, base_version.minor)
+                candidate_line = (candidate_version.major, candidate_version.minor)
+                skipped_lines = sorted(
+                    (v.major, v.minor) for v in self._tags if base_line < (v.major, v.minor) < candidate_line
+                )
+                if skipped_lines:
+                    line = skipped_lines[0]
+                    pytest.skip(
+                        f"Cannot test upgrade from {base_version} to {candidate_version}: "
+                        f"the intermediate minor version ({line[0]}.{line[1]}) is not released yet"
+                    )
+            # With `skip_on_gap` disabled (marker evaluation at collection
+            # time, where a skip would affect the whole module) the
+            # candidate is returned as is: the test body re-asks with
+            # `skip_on_gap` enabled and skips there.
+
             return candidate_version
 
         return self.current_version
