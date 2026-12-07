@@ -38,6 +38,7 @@ pub mod stream;
 pub mod tcp;
 pub mod tls;
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::io::Cursor;
 use std::rc::Rc;
@@ -323,35 +324,45 @@ impl AsClient for Client {
         let (tx, rx) = oneshot::channel();
         self.0.borrow_mut().awaiting_response.insert(sync, tx);
         maybe_wake_sender(&self.0.borrow());
-        // Cleanup `awaiting_response` entry in case of `send` future cancelation
-        // at this `.await`.
-        // `send` can be canceled for example with `Timeout`.
-        let res = rx
-            .on_drop(|| {
-                let _ = self.0.borrow_mut().awaiting_response.remove(&sync);
-            })
-            .await
-            .expect("Channel should be open");
-        if let Err(e) = res {
-            return Err(ClientError::ConnectionClosed(e));
+        let received = Cell::new(false);
+        async {
+            let res = rx.await.expect("Channel should be open");
+            received.set(true);
+            if let Err(e) = res {
+                return Err(ClientError::ConnectionClosed(e));
+            }
+
+            let res = self
+                .0
+                .borrow_mut()
+                .protocol
+                .take_response::<R>(sync)
+                .expect("Is present at this point");
+            let response = unwrap_ok_or!(res,
+                Err(error::Error::Remote(response)) => {
+                    return Err(ClientError::ErrorResponse(response));
+                }
+                Err(e) => {
+                    return Err(ClientError::ResponseDecode(e));
+                }
+            );
+
+            Ok(response)
         }
-
-        let res = self
-            .0
-            .borrow_mut()
-            .protocol
-            .take_response::<R>(sync)
-            .expect("Is present at this point");
-        let response = unwrap_ok_or!(res,
-            Err(error::Error::Remote(response)) => {
-                return Err(ClientError::ErrorResponse(response));
+        // Cleanup in case of `send` future cancelation at the `.await` above,
+        // for example with `Timeout`. A response that has already come must
+        // not stay in the protocol; one that comes later is dropped by the
+        // receiver, as nobody waits for it.
+        .on_drop(|| {
+            if received.get() {
+                // The waiter is gone, and the response, if any, is taken.
+                return;
             }
-            Err(e) => {
-                return Err(ClientError::ResponseDecode(e));
-            }
-        );
-
-        Ok(response)
+            let mut client = self.0.borrow_mut();
+            let _ = client.awaiting_response.remove(&sync);
+            client.protocol.drop_response(sync);
+        })
+        .await
     }
 }
 
@@ -511,7 +522,10 @@ async fn receiver(
                     .send(Ok(()))
                     .expect("cannot be closed at this point");
             } else {
+                // The request was cancelled, nobody is going to take the
+                // response.
                 crate::say_warn!("received unwaited message for {sync:?}");
+                client.protocol.drop_response(sync);
             }
         }
 
@@ -818,6 +832,40 @@ mod tests {
         };
 
         assert_eq!(err.error_code(), 420);
+    }
+
+    #[crate::test(tarantool = "crate")]
+    async fn cancelled_request_leaves_no_response() {
+        use crate::fiber::r#async::timeout;
+
+        let client = test_client().await;
+        let responses = || client.0.borrow().protocol.responses_len();
+
+        // The response comes after the request is cancelled.
+        let err = client
+            .eval("require('fiber').sleep(0.1)", &())
+            .timeout(Duration::from_millis(10))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, timeout::Error::Expired));
+        // This one ends later, so its response comes after the first one.
+        client
+            .eval("require('fiber').sleep(0.2)", &())
+            .timeout(Duration::from_secs(3))
+            .await
+            .unwrap();
+        assert_eq!(responses(), 0);
+
+        // The response has come, but the request is dropped before taking it.
+        let mut call = client.eval("return", &());
+        assert!(futures::poll!(call.as_mut()).is_pending());
+        let deadline = fiber::clock().saturating_add(Duration::from_secs(3));
+        while responses() == 0 {
+            assert!(fiber::clock() < deadline);
+            fiber::sleep(Duration::from_millis(1));
+        }
+        drop(call);
+        assert_eq!(responses(), 0);
     }
 
     /// A regression test for https://git.picodata.io/picodata/picodata/tarantool-module/-/merge_requests/302

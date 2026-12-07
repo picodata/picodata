@@ -210,6 +210,12 @@ impl Protocol {
         self.incoming.remove(&sync);
     }
 
+    /// Returns the number of received responses that are not taken yet.
+    #[cfg(feature = "internal_test")]
+    pub(crate) fn responses_len(&self) -> usize {
+        self.incoming.len()
+    }
+
     /// See [`Protocol::process_incoming`].
     pub fn read_size_hint(&self) -> usize {
         if let Some(hint) = self.msg_size_hint {
