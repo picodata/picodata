@@ -117,9 +117,9 @@
 //! - `domain -> dead` (a contradictory class or an unsatisfiable condition
 //!   proves the whole domain empty, see [`EqualityFacts::is_dead`])
 //!
-//! It does not keep provenance, derivation trees, or an explicit list of class
-//! members. The intended consumers only need fast answers to planner questions
-//! such as:
+//! It does not keep provenance or derivation trees, and lists the members only
+//! of a class some fact mentions. The intended consumers only need fast answers
+//! to planner questions such as:
 //!
 //! - "is this sharding-key slot fixed to a constant?"
 //! - "do these two join slots belong to the same class?"
@@ -417,7 +417,9 @@ impl SourceTerm {
 /// class without walking the union-find:
 ///
 /// - `members` — every slot that ended up in this class, sorted by
-///   `(arena_type, offset, pos)` for deterministic iteration;
+///   `(arena_type, offset, pos)` for deterministic iteration; empty for a
+///   class no fact mentions (a column and its passthrough copies): nothing
+///   derives from one, and `slot_classes` already maps its slots;
 /// - `constant` — value pinned to the class, if any.  `None` either when
 ///   no constant atom was ever unioned in, or when `contradictory == true`
 ///   (the class lost its single-value invariant);
@@ -564,7 +566,7 @@ impl Ord for Slot {
     /// Canonical ordering: `(arena_type, offset, pos)`.  Members of an
     /// [`EquivalenceClass`] are sorted by this for deterministic iteration
     /// and so that slots from the same relation form a contiguous run
-    /// (`find_equal_position` relies on this).  Mirrors [`SlotKey::cmp`]
+    /// (enrichment relies on this).  Mirrors [`SlotKey::cmp`]
     /// minus the domain tag, which is internal-only.
     fn cmp(&self, other: &Self) -> Ordering {
         self.rel_id
@@ -1004,7 +1006,8 @@ impl EqualityFacts {
 
     /// Register inserted nodes as passthroughs in the equality facts.
     /// For each `(child_rel, new_rels)` pair, copy the child's domain and output
-    /// classes to every new node and add its slots to the corresponding classes.
+    /// classes to every new node and add its slots to the members of the
+    /// classes that list them (see [`EquivalenceClass`]).
     ///
     /// The enrich pass calls this after inserting all filter and subquery nodes.
     /// This preserves the equalities used by the motion pass to recognize
@@ -1030,6 +1033,9 @@ impl EqualityFacts {
                 let Some(class_id) = class_id else {
                     continue;
                 };
+                if self.classes[class_id.0 as usize].members.is_empty() {
+                    continue;
+                }
                 added
                     .entry(*class_id)
                     .or_default()
@@ -1121,13 +1127,10 @@ impl EqualityFacts {
     /// resulting repeated key (e.g. `Key([q, q])`) is semantically
     /// correct, because hash equality follows from class equality.
     ///
-    /// `EquivalenceClass::members` is sorted by `(arena_type, offset,
-    /// pos)`, so all members with the same `rel_id` form a contiguous
-    /// run and the linear scan is tight.  Loop bounds:
+    /// Scans the classes of the outputs of `inner_rel`, not the members of
+    /// the candidate classes: a class no fact mentions lists none.
     /// `candidate_classes` is 1 plus (scope-group-size - 1) — typically
-    /// 1-3 entries.  Inner loops over class members are also bounded by
-    /// the number of base columns that ever appear in `=` facts together;
-    /// small constants in practice.
+    /// 1-3 entries.
     #[must_use]
     pub fn find_equal_position(
         &self,
@@ -1148,23 +1151,41 @@ impl EqualityFacts {
             }
         }
 
-        let mut best: Option<usize> = None;
-        for class in candidate_classes {
-            let Some(eclass) = self.class(class) else {
-                continue;
-            };
-            for member in eclass.members.iter() {
-                if member.rel_id != inner_rel {
-                    continue;
-                }
-                best = Some(match best {
-                    Some(cur) if cur <= member.pos => cur,
-                    _ => member.pos,
-                });
+        self.slot_classes
+            .get(&inner_rel)?
+            .iter()
+            .position(|class| class.is_some_and(|c| candidate_classes.contains(&c)))
+    }
+}
+
+/// The members of `classes` classes: the slots `slot_classes` maps to each
+/// of the first `fact_classes`, none for the rest. Counted first, so each
+/// list is allocated once at its size; filled with the rels in `Slot` order,
+/// so each comes out sorted. Apart from `freeze`: its frame is near the
+/// stack limit of a debug build.
+fn list_class_members(
+    slot_classes: &AHashMap<NodeId, Vec<Option<ClassId>>>,
+    fact_classes: usize,
+    classes: usize,
+) -> Vec<Vec<Slot>> {
+    let mut counts = vec![0usize; fact_classes];
+    for class_id in slot_classes.values().flatten().flatten() {
+        if let Some(count) = counts.get_mut(class_id.0 as usize) {
+            *count += 1;
+        }
+    }
+    let mut members: Vec<Vec<Slot>> = counts.into_iter().map(Vec::with_capacity).collect();
+    members.resize_with(classes, Vec::new);
+    let mut rels: Vec<(&NodeId, &Vec<Option<ClassId>>)> = slot_classes.iter().collect();
+    rels.sort_unstable_by_key(|(rel, _)| (rel.arena_type(), rel.offset()));
+    for (&rel, rel_classes) in rels {
+        for (pos, class_id) in rel_classes.iter().enumerate() {
+            if let Some(class_id) = class_id.filter(|c| (c.0 as usize) < fact_classes) {
+                members[class_id.0 as usize].push(Slot::new(rel, pos));
             }
         }
-        best
     }
+    members
 }
 
 /// Internal UF node used during scope resolution at freeze time.
@@ -1305,7 +1326,6 @@ impl EqualityFactsBuilder {
         let mut const_conflict: Vec<bool> = Vec::with_capacity(classes);
         let mut class_params: Vec<Vec<BindValue>> = Vec::with_capacity(classes);
         let mut class_bucket_params: Vec<Vec<u16>> = Vec::with_capacity(classes);
-        let mut class_members: Vec<Vec<Slot>> = Vec::with_capacity(classes);
         // The domain every atom of the class agreed on. One per class by
         // construction: constants and params are domain-tagged, slots inherit
         // their rel's domain, and nothing ever unions across the boundary -- a
@@ -1331,7 +1351,6 @@ impl EqualityFactsBuilder {
                 const_conflict.push(false);
                 class_params.push(Vec::new());
                 class_bucket_params.push(Vec::new());
-                class_members.push(Vec::new());
                 class_domain.push(None);
                 id
             });
@@ -1395,7 +1414,6 @@ impl EqualityFactsBuilder {
                         classes.resize(output_idx + 1, None);
                     }
                     classes[output_idx] = Some(class_id);
-                    class_members[class_id.0 as usize].push(Slot::new(rel_id, output_idx));
                 }
             }
         }
@@ -1411,6 +1429,8 @@ impl EqualityFactsBuilder {
             })
             .collect();
 
+        // The classes of the facts; the singletons below list no members.
+        let fact_classes = class_const.len();
         // Preserve the public invariant that every visited output slot has a
         // class, even when no predicate mentions it. Create those singleton
         // classes directly instead of interning the slots in the union-find.
@@ -1437,7 +1457,6 @@ impl EqualityFactsBuilder {
                 const_conflict.push(false);
                 class_params.push(Vec::new());
                 class_bucket_params.push(Vec::new());
-                class_members.push(vec![Slot::new(origin.rel_id, origin.output_idx)]);
                 class_domain.push(Some(domain));
 
                 let classes = canonical_slot_classes.entry(origin.rel_id).or_default();
@@ -1455,20 +1474,17 @@ impl EqualityFactsBuilder {
             AHashMap::with_capacity_and_hasher(self.origins.len(), equality_facts_hash_state());
         for (rel_id, origins) in self.origins {
             let mut classes = Vec::with_capacity(origins.len());
-            for (output_idx, origin) in origins.into_iter().enumerate() {
+            for origin in origins {
                 let class_id = canonical_slot_classes
                     .get(&origin.rel_id)
                     .and_then(|origin_classes| origin_classes.get(origin.output_idx))
                     .and_then(|class_id| *class_id);
                 classes.push(class_id);
-                if let Some(class_id) = class_id {
-                    if rel_id != origin.rel_id || output_idx != origin.output_idx {
-                        class_members[class_id.0 as usize].push(Slot::new(rel_id, output_idx));
-                    }
-                }
             }
             slot_classes.insert(rel_id, classes);
         }
+
+        let class_members = list_class_members(&slot_classes, fact_classes, class_const.len());
 
         let mut dead_domains = vec![false; self.domain_roots.len()];
         for rel in &dead_rels {
@@ -1476,8 +1492,7 @@ impl EqualityFactsBuilder {
                 dead_domains[domain.0] = true;
             }
         }
-        // Materialize the class objects.  Members are sorted by
-        // `(arena_type, offset, pos)` for deterministic iteration
+        // Materialize the class objects.
         let classes: Box<[EquivalenceClass]> = class_const
             .into_iter()
             .zip(const_conflict)
@@ -1487,10 +1502,9 @@ impl EqualityFactsBuilder {
             .zip(class_domain)
             .map(
                 |(
-                    ((((constant, contradictory), mut params), mut bucket_params), mut members),
+                    ((((constant, contradictory), mut params), mut bucket_params), members),
                     domain,
                 )| {
-                    members.sort();
                     params.sort_unstable();
                     bucket_params.sort_unstable();
                     // A class exists only because an atom created it, and every atom
