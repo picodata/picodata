@@ -2680,7 +2680,7 @@ dependencies = [
 
 [[package]]
 name = "picodata"
-version = "26.3.0"
+version = "26.3.1-rc1"
 dependencies = [
  "abi_stable",
  "ahash 0.8.12",
@@ -2807,7 +2807,7 @@ dependencies = [
 
 [[package]]
 name = "picodata-plugin"
-version = "26.3.0"
+version = "26.3.1-rc1"
 dependencies = [
  "abi_stable",
  "log",
@@ -2827,7 +2827,7 @@ dependencies = [
 
 [[package]]
 name = "picodata-plugin-proc-macro"
-version = "26.3.0"
+version = "26.3.1-rc1"
 dependencies = [
  "quote",
  "syn 2.0.117",
@@ -3905,7 +3905,7 @@ dependencies = [
 
 [[package]]
 name = "sql-explain"
-version = "26.3.0"
+version = "26.3.1-rc1"
 dependencies = [
  "ahash 0.8.12",
  "bitflags 2.11.1",
@@ -4007,7 +4007,7 @@ dependencies = [
 
 [[package]]
 name = "sql-protocol"
-version = "26.3.0"
+version = "26.3.1-rc1"
 dependencies = [
  "rmp",
  "rmp-serde",

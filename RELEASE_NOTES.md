@@ -5,6 +5,919 @@ per-MR fragments in `release_notes/unreleased/` at release
 time. See `doc/dev/generating-changelog.md` for the release
 flow.
 
+## [26.3.1-rc1] - 2026-12-07
+
+### Breaking changes
+
+- Removed the deprecated `-a`/`--auth-type` option from `picodata expel`.
+  The authentication method is now always detected automatically.
+- Removed the deprecated `.proc_cas`, `.proc_runtime_info`,
+  `.proc_enable_all_plugins`, and `.proc_update_instance` RPC procedures.
+  Use `.proc_cas_v2`, `.proc_runtime_info_v2`, `.proc_before_online`, and
+  `.proc_update_instance_v2`, respectively.
+- Removed the deprecated SQL function `instance_uuid()`. Use
+  `pico_instance_uuid()` instead.
+- Removed compatibility shims for rolling upgrades from Picodata 25.5.x and
+  for system catalogs older than 25.5.3 ([!3404](https://git.picodata.io/core/picodata/-/merge_requests/3404)).
+
+#### pgproto
+
+- Removed the `pico.pg_*` Lua functions and the `.proc_pg_*` procedures.
+  They gave access to the PostgreSQL protocol statements and portals and
+  were used only by tests. Use a PostgreSQL client instead.
+
+#### sql
+
+- An SQL query that takes too many parser steps fails with `query is too
+  complex to parse`; before, it was parsed however long it took. By
+  default this rejects correct queries longer than about 170 KB of a dense
+  list like `select x, x, ...` or about 700 KB of ordinary SQL: raise
+  `sql_parse_step_max` or set it to `0` for them. A query nested deeper
+  than 90 levels may fail whatever the setting: split it ([!3967](https://git.picodata.io/core/picodata/-/merge_requests/3967)).
+
+### Features
+
+- Switched the `binary_data_decoding` compat option to `'new'`, so MessagePack
+  `BIN` values now decode in Lua as the `varbinary` cdata type instead of a
+  plain Lua string, keeping `BIN` and `STR` distinguishable.
+
+#### acl
+
+- Removed the limit on the number of roles. Before, users and roles
+  together were limited to 128.
+- Raised the limit on the number of users from 128 to 512. Builtin users
+  count against it, roles do not. 27 places are kept for the system
+  users of later versions, so 482 users can be created. When the limit
+  is reached, `CREATE USER` fails with an error.
+
+#### build
+
+- Picodata now uses jemalloc instead of glibc `malloc`. The allocator is
+  linked statically and, on Linux, replaces `malloc` for the whole process,
+  including Tarantool and plugins. On TPC-B this gives about 10% more
+  transactions per second. Build with `--no-default-features` to use the
+  system allocator.
+
+#### cli
+
+- `picodata --version`, `picodata -VV` and the startup log now show the
+  memory allocator in use, including one loaded with `LD_PRELOAD`.
+
+- Added `picodata export`, which writes a logical dump of the cluster
+  schema (tables and indexes) as plain SQL. The interface is modeled after
+  `pg_dump`, and the dump is restored by passing it to `psql`:
+
+  ```
+  picodata export -s 'host=192.168.0.1 port=4327 user=admin' -f schema.sql
+  psql 'host=192.168.0.2 port=4327 user=admin' -f schema.sql
+  ```
+
+  Only the schema can be exported for now, so `-s/--schema-only` is
+  required. Connecting over TLS is not supported yet.
+
+#### config
+
+##### picodata log level can now be changed dynamically
+
+You can change the log level of a picodata instance by using new SQL syntax:
+
+```sql
+ALTER SYSTEM SET LOCAL log_level = 'warn';
+ALTER SYSTEM SET LOCAL log_level TO 'warn'; -- alternative syntax
+```
+
+This command will update the log level of an instance without needing to change the config file or restarting.
+The config change is volatile and will not persist between restarts.
+
+You can also restore the log level configured via the configuration file using this command:
+
+```sql
+ALTER SYSTEM RESET LOCAL log_level;
+ALTER SYSTEM SET LOCAL log_level TO DEFAULT; -- alternative syntax
+```
+
+###### Retrieving current configuration
+
+You can also retrieve the currently effective log level using the new `pico_log_level` SQL function:
+
+```sql
+SELECT pico_log_level();
+
+> 'info'
+```
+
+You can also retrieve the list of all defined log levels and their numerical values (larger numbers are more verbose):
+
+```sql
+SELECT pico_log_level_map();
+
+> {"fatal":0,"system":1,"error":2,"crit":3,"warn":4,"info":5,"verbose":6,"debug":7}
+```
+
+- Added `governor_ddl_rpc_timeout` (default 30s). The governor now applies
+  global schema changes (`CREATE TABLE`, `CREATE INDEX`, `TRUNCATE`) and backups
+  with this dedicated timeout instead of `governor_common_rpc_timeout` (7s). A
+  slow apply, such as creating the first vinyl object on a loaded disk, is no
+  longer cut short and restarted behind an exponential backoff. The timeout is
+  separate from `governor_common_rpc_timeout` so raising it does not affect
+  raft-level unreachability detection.
+
+- Raised the default of `governor_common_rpc_timeout` from 3s to 7s to give
+  ordinary governor RPCs and raft message delivery more headroom before timing
+  out. On upgrade a cluster is moved to 7s only if its stored value is still
+  exactly the old 3s default, so any value tuned to something other than 3s is
+  kept.
+
+#### http
+
+- Added the `jwt_auth_token_lifetime` (default 1800 seconds) and
+  `jwt_refresh_token_lifetime` (default 432000 seconds) parameters, which
+  configure the HTTP API token lifetimes via `ALTER SYSTEM`. The `refresh`
+  token lifetime must be greater than the `auth` token lifetime.
+  The default token lifetimes are now shorter: 30 minutes instead of
+  24 hours for the `auth` token and 120 hours instead of 1 year for the
+  `refresh` token. This strengthens security and is a prerequisite for
+  the upcoming `refresh` token revocation mechanism.
+
+- Added `DELETE /api/v1/session` to revoke a refresh JWT cluster-wide. Revocations
+  persist across restarts and are removed after token expiration plus 60 seconds.
+  The endpoint rejects tokens identified as `auth` with `401` / `invalid token type`,
+  regardless of signature validity or expiration. Other nonempty Bearer tokens
+  receive `204 No Content`, regardless of token validity or user privileges.
+  Existing access tokens expire normally.
+  During a rolling upgrade, refresh keeps working and logout remains a no-op
+  until the revocation table is created by the catalog migration.
+
+#### plugin
+
+- A plugin can write its own events to the instance audit log through `picodata_plugin::audit!`
+  macro or by defining their own specialized one using `picodata_plugin::define_audit!`. To
+  accommodate plugin events, audit log events now include a `subsystem` field: core picodata
+  events set it to `picodata`, while plugin-written events put the plugin name there, allowing
+  developers to keep separate event `title` namespaces
+  ([!3740](https://git.picodata.io/core/picodata/-/merge_requests/3740)).
+
+  ```json lines
+  // picodata event (subsystem="picodata")
+  {"id":"1.0.1","time":"2026-09-29T13:28:01.654+0300","message":"audit log is ready","subsystem":"picodata","title":"init_audit","severity":"low"}
+  // plugin event (subsystem="shavery")
+  {"id":"1.0.15","time":"2026-09-29T13:28:02.792+0300","message":"shaved yak `1`","subsystem":"shavery","title":"shave_yak","severity":"high","name":"1","initiator":"shaver"}
+  ```
+
+- A plugin can validate a WebUI JWT through `picodata_plugin::authentication::validate_jwt`.
+  It accepts a bare token or the whole `Authorization` header value and returns the user name
+  and roles from the token. Checking the roles is up to the plugin. When WebUI auth is disabled
+  (`jwt_secret` is empty), it returns `None`. Expired tokens fail with the new `JwtExpired` error
+  code, so a client knows to refresh its session. Malformed, forged and refresh tokens fail with
+  the new `JwtInvalid` code.
+
+#### replication
+
+- Every tier now runs Tarantool elections in `election_mode = "manual"`,
+  whatever its `replication_mode` is. The governor still designates the
+  master in `_pico_replicaset` and promotes it in an election. A master which
+  lost the majority of its replicaset is fenced and can no longer accept
+  writes.
+- The Tarantool system spaces (`_space`, `_index`, `_user`, `_priv`, `_func`
+  and the rest) are now synchronous in every tier: a schema or access change
+  is confirmed by the synchro quorum of each replicaset.
+- Upgrade from 26.2 is supported. Nothing changes until `cluster_version` is
+  bumped, that is until every instance runs the new version.
+- The real breakages are behaviour changes:
+  - An async replicaset of 3 with 2 members down used to be writable after
+    failing over to the survivor. Now it stays read-only until one of them
+    comes back. A replicaset of 2 still fails over to the remaining instance.
+  - One replicaset below its quorum blocks DDL in the whole cluster,
+    including other tiers.
+  - DDL in async tiers now waits for the synchro quorum to confirm it, so it
+    is slower.
+  - An old master which comes back with writes the new master doesn't have
+    no longer spreads them to the replicaset: the other instances reject them
+    and stop replicating from it. Before, they were merged into the new
+    master.
+
+#### sql
+
+- A system catalog migration can declare columns of type `ANY` and `ANY[]` in
+  `CREATE TABLE` and `ALTER TABLE ADD COLUMN`. A column of this type accepts a
+  value of every type, so it has no type safety: it is for the tables of
+  system migrations. Any other statement, admin included, gets
+  `the type ANY is available only to system migrations`.
+- A column of type `ANY` cannot be `NOT NULL` (it accepts NULL whatever the
+  declaration says) and cannot be part of a primary key, as an `ARRAY` column
+  cannot.
+- An expression of type `ANY` needs an explicit cast where the type decides,
+  as in `count(val::int)`. Rows of different value types in one `VALUES` list
+  need a cast or one `INSERT` per row.
+
+- The `WHERE bucket_id = <CONST>` filter now avoids `Motion(Full)` insertion and
+  routes the query to a single storage. This optimization also helps execute
+  transactions locally and queries with `OPTION(forward = off)`.
+
+- New statements `CREATE VIEW` and `DROP VIEW`. A view is a named query:
+  a query that reads the view runs the query of the view as a subquery.
+  The definitions of views are kept in the new system table
+  `_pico_view`, which the catalog upgrade creates on an existing
+  cluster.
+- Tab completion in psql does not work until the catalog upgrade creates
+  `_pico_view`: the query that psql sends reads the table, and the missing
+  table stops completion for all names.
+- The two statements are not available to users yet: only the system
+  catalog upgrade runs them. A user connection gets
+  `CREATE VIEW is not supported yet`.
+
+- Added `CROSS JOIN`. `a CROSS JOIN b` gives all the pairs of rows of `a` and
+  `b`, the same as `a INNER JOIN b ON true`.
+
+- Support the `CURRENT_USER` function. As in PostgreSQL, it is written without
+  parentheses and returns the name of the user whose privileges the query is
+  executed with, e.g. `SELECT * FROM notes WHERE owner = CURRENT_USER`. It can
+  be used in projections, filters, `GROUP BY`, `VALUES`, DML and procedure
+  bodies.
+
+- Added the `DISCARD CACHE` statement, which flushes node-local SQL caches on
+  the instance executing it. The call is not broadcast cluster-wide, requires
+  superuser privileges and returns the number of evicted entries:
+
+  ```sql
+  DISCARD CACHE SQL_STMT;   -- storage statement cache
+  DISCARD CACHE SQL_ROUTER; -- router logical plan cache
+  DISCARD CACHE SQL_BLOCK;  -- anonymous block pattern cache
+  DISCARD CACHE;            -- all of the above
+  ```
+
+- A sharding key fixed through equalities with other columns now selects
+  one bucket too. For example, `SELECT count(*) FROM t WHERE id = x AND x = $1`
+  and `SELECT count(*) FROM (SELECT id FROM t WHERE id = $1) s JOIN t ON s.id = t.id`
+  now run on that bucket's storage without moving data through the router.
+  This works for sharding keys of the `INT`, `TEXT`, `UUID` and `BOOL` types.
+  Equal `DECIMAL`, `DOUBLE` and `DATETIME` values can be stored in different
+  forms that land in different buckets, so an equality on such a key no longer
+  proves that a statement reads one bucket ([!3989](https://git.picodata.io/core/picodata/-/merge_requests/3989)).
+- An `INNER JOIN` of a global table with a sharded input that has no rows,
+  e.g. `SELECT * FROM g JOIN (SELECT a FROM t WHERE false) s ON g.a = s.a`,
+  now reads no bucket: `EXPLAIN (BUCKETS)` shows `buckets = []` for it instead
+  of `buckets = any` ([!3989](https://git.picodata.io/core/picodata/-/merge_requests/3989)).
+- Conditions of one query block that conflict only together, e.g.
+  `SELECT count(*) FROM (SELECT a FROM t WHERE a = 1) l JOIN (SELECT a FROM t WHERE a = 2) r ON l.a = r.a`
+  or `SELECT * FROM (SELECT a, b FROM t WHERE b = 1) q WHERE q.b = 2`, now
+  prove the result empty: `EXPLAIN (BUCKETS)` shows `buckets = []` or
+  `buckets = any` for them, and `count(*)` over such a result runs in one
+  stage on one node ([!4050](https://git.picodata.io/core/picodata/-/merge_requests/4050)).
+
+- The `FMT` option of `EXPLAIN` now applies to the `BUCKETS` facet: a long list
+  of buckets is split across lines instead of being printed as a single line.
+
+- `EXPLAIN (RAW, BUCKETS)` now shows a `buckets = ...` line for each query of
+  a transactional `DO` block. Queries that can run on any node show `buckets = any`.
+  Examples of such queries are an `IF` condition with only constants and a
+  `LET` with a literal value. The location in a stage header is now the
+  location of the query of that stage.
+- `EXPLAIN` now accepts transactional blocks that cannot be executed, for
+  example blocks with queries on different buckets or queries that move
+  data. Use `EXPLAIN` to find the query that causes the problem. If a query
+  cannot run in a transaction, `EXPLAIN` shows the reason in place of its
+  local SQL. The `BUCKETS` facet shows the union of the buckets of all
+  queries. The `RAW` facet shows the buckets of each query. `EXPLAIN` also
+  accepts a block with a query on all buckets or on no bucket. For an
+  `INSERT` with more than one row, and with rows on different buckets,
+  `EXPLAIN` shows each row with its own `bucket_id`.
+
+- Introduce the `VERBOSE` option of `EXPLAIN`, which prints the whole list of
+  buckets in the `BUCKETS` facet. Without it, only as many buckets as fit into
+  a single line are printed, followed by the number of buckets left out, e.g.
+  `... (11 more)`. Such a list stays on one line even with the `FMT` option.
+
+- `EXPLAIN` no longer prints the `output (...)` column list after a `group by`
+  node. It repeated the child's columns verbatim, `bucket_id` and columns the
+  query never references included, and doubled the height of every `group by`
+  under `EXPLAIN (FMT)`. A grouped plan that used to read
+  `group by (t1.a::int) output (t1.a::int -> a, t1.bucket_id::int -> bucket_id, t1.b::int -> b)`
+  now reads `group by (t1.a::int)`. Column lists are unchanged on `projection`
+  and on a `SELECT` without a scan, the nodes that decide a plan's output.
+
+- Support the PostgreSQL type name `FLOAT8` as an alias for `DOUBLE`, e.g.
+  `CREATE TABLE t (id INT PRIMARY KEY, a FLOAT8)` or `CAST('1.5' AS FLOAT8)`.
+
+- New scalar function `format`, as in PostgreSQL: `format('%I = %L', 'My
+  Col', 'it''s')` gives `"My Col" = 'it''s'`. It supports the specifiers
+  `%s`, `%I`, `%L` and `%%`, and makes values of any type into text as
+  `::text` does.
+
+- Added a native `JSON` data type ([!3428](https://git.picodata.io/core/picodata/-/merge_requests/3428)). A `JSON` column stores a parsed
+  document rather than its text, so values are validated on the way in,
+  normalized to a canonical form (object keys sorted, duplicate keys dropped,
+  integer encodings unified) and compared as documents rather than as strings.
+- A `JSON` value is produced by casting text to it, either as `'{"a": 1}'::json`
+  or as `CAST('{"a": 1}' AS JSON)`. Invalid text is rejected at planning time.
+- `CAST(json AS TEXT)` serializes the whole document, matching PostgreSQL's
+  `jsonb::text`. JSON `null` stays a JSON value and is distinct from SQL `NULL`.
+- Subscripting reads into a document: `data['key']` for objects and
+  `data[0]` for arrays, both zero-based like PostgreSQL's `jsonb`.
+  `json_extract_path` accepts the new type as well.
+- `DISTINCT`, `GROUP BY`, `count()` and equality work on `JSON` columns.
+- Over the PostgreSQL protocol a `JSON` column is advertised as `jsonb`, and
+  `jsonb` bound parameters are accepted.
+- `JSON` columns cannot take part in a primary key, a sharding key or an index.
+- Arrays of `JSON` (`json[]`) are not supported.
+
+- The `sql_vdbe_opcode_max` and `sql_motion_row_max` limit errors now tell how
+  to adjust the limit: with `OPTION (<name> = <new_limit>)` in the query or
+  globally via `ALTER SYSTEM`.
+
+- Support `WAIT APPLIED GLOBALLY/LOCALLY` syntax for plugin operations
+  (`CREATE PLUGIN`, `ALTER PLUGIN`, `DROP PLUGIN`).
+- Plugin operations have `WAIT APPLIED GLOBALLY` semantic by default now.
+
+- Datetime parsing has been aligned with PostgreSQL, and many new formats are
+  now available, for example:
+  - `2017-09-24 02:59:59`
+  - `2017-09-24 02:59`
+  - `2017-09-24 02:59:59 +03:00`
+  - `24 Sep 2017`
+  - `Sun Sep 24 02:59:59 2017 MSK`
+  - `20170924`
+  - `2017-09-24 2:59:59 PM`
+- Datetimes in bind parameters and constant casts are now parsed the same way
+  as on the storages.
+- `TO_DATE` with an empty format accepts the same formats as a cast to
+  `DATETIME`, so `10/11/2025` is read as October 11.
+- Time zone names such as `Europe/Moscow` and abbreviations such as `MSK` are
+  resolved with the system time zone database, so the `picodata` package now
+  depends on `tzdata`.
+
+- New scalar function `pico_size_pretty`, as `pg_size_pretty` in PostgreSQL:
+  `pico_size_pretty(10485760)` gives `10 MB`. It takes an `int` or a `decimal`
+  size in bytes and gives the same text as PostgreSQL.
+- New scalar function `pico_num_pretty`, which gives a number as `llvm-cov`
+  gives counts: `pico_num_pretty(1234567)` gives `1.23M`. It takes an `int` or
+  a `decimal`.
+- New scalar function `pico_sql_pretty`, which formats a query as
+  `EXPLAIN (RAW, FMT)` shows it. If formatting changes the tokens of the query,
+  the function gives the query unchanged.
+
+- A statement whose data is on one bucket, including subqueries, `SELECT`
+  without `FROM`, window functions, `UNION` and `EXCEPT`, now runs on that
+  bucket's storage without moving data through the router. The same parameter
+  in several sharding-key filters now selects one bucket, like the same
+  literal, e.g. `SELECT * FROM t WHERE id = $1 AND x IN (SELECT x FROM s WHERE id = $1)`.
+  Such statements are now allowed in transactional blocks.
+
+- Columns in `PRIMARY KEY` and `CREATE INDEX` now accept an optional `ASC`
+  or `DESC` sort order modifier. For example, `PRIMARY KEY (a DESC, b ASC)`,
+  `id UNSIGNED PRIMARY KEY DESC`, and `CREATE INDEX ... (a ASC, b DESC)`.
+  The default order remains `ASC`. Explicit sort order is supported only
+  for `TREE` indexes.
+- The virtual `bucket_id` column can be the first part of a primary key with
+  its own sort order, for example `PRIMARY KEY (bucket_id DESC, id ASC)`.
+
+- Added the `sql_parse_step_max` parameter (default 30 000 000 steps,
+  about 0.1 s), which caps the parser steps of an SQL query via
+  `ALTER SYSTEM`. `0` removes the cap, but not the budget of 350 steps
+  per byte of the query ([!3967](https://git.picodata.io/core/picodata/-/merge_requests/3967)).
+
+- Added the table functions `generate_series(start, stop[, step])` and
+  `unnest(array)` in `FROM`. A function gives the column `value`, and
+  `WITH ORDINALITY` adds the column `ordinality` with the row numbers.
+  `generate_series` gives a series of integers, or of decimals when an
+  argument is a decimal. A double argument is an error, as in PostgreSQL.
+- `unnest` also expands the untyped arrays of the system tables, such as
+  `_pico_table.format`. Their elements have no type, so a comparison
+  needs an explicit cast, for example `value::text = 'Online'`.
+- The arguments of a table function on the right side of a `JOIN` can
+  reference the columns of the sources on its left, for example
+  `SELECT * FROM t JOIN unnest(t.arr) u ON true`. The arguments can also
+  contain subqueries.
+
+- The text type is now spelled `text`, not `string`, in `EXPLAIN` output and
+  error messages: `EXPLAIN (LOGICAL)` prints `t.a::text` and `'x'::text`,
+  `EXPLAIN (RAW)` shows storage SQL with `CAST('x' AS text)`, and errors read
+  e.g. `Failed to cast 1 to text`. Column types in the result metadata of
+  iproto, Lua (`pico.sql`) and plugin SQL calls are still reported as `string`.
+
+- The SQL a router sends to storages casts with the PostgreSQL-style `::`
+  operator instead of `CAST(... AS ...)` ([tarantool!522](https://git.picodata.io/core/tarantool/-/merge_requests/522)). `EXPLAIN (RAW)`
+  shows `"t"."a" = 1::int` where it showed `"t"."a" = CAST(1 AS int)`.
+
+- `IF` statements in transactional `DO` blocks now accept an optional `ELSE`
+  branch: `IF <expr> THEN ... ELSE ... END IF;`. The branch runs when the
+  condition is false or `NULL`, holds the same statements a `THEN` body does
+  (including nested `IF`s, which is how a cascade of conditions is written),
+  and may be empty. Each branch is a scope of its own, so a `LET` declared in
+  one is invisible in the other. The reads-before-writes rule keeps applying to
+  the block as it is written, so a `LET` or `RETURN QUERY` in an `ELSE` branch
+  may not follow a DML statement of the `THEN` body.
+
+- Support PostgreSQL typed literal syntax sugar: a type name before a string
+  constant, e.g. `SELECT bool 't', int '42'`. It works the same as `CAST('42' AS
+  int)` and `'42'::int`. As in PostgreSQL, array types and parameters are not
+  supported.
+
+- The table function `unnest` takes several arrays, as in PostgreSQL:
+  `unnest(ARRAY[1, 2], ARRAY['a'])` gives the columns `value_1` and
+  `value_2` with the elements at the same position, and `NULL` for an array
+  that has no element there. The rows are as many as the elements of the
+  longest array.
+
+- `CREATE TABLE ... USING vinyl WITH (...)` and `CREATE INDEX ... WITH (...)`
+  now accept the `compression_dict` option. When it is `true`, Vinyl
+  compresses the index data with a ZSTD dictionary that it trains
+  automatically during dump and compaction ([tarantool!334](https://git.picodata.io/core/tarantool/-/merge_requests/334)). This can
+  improve the compression of structured data, for example JSON documents
+  or log entries. The default is `false`. A memtx table or index rejects
+  this option. Example:
+  `CREATE TABLE logs (id INT PRIMARY KEY, payload TEXT) USING vinyl WITH (compression_dict = true);`
+
+#### webui
+
+- Added an info popup to the memory usage indicator on replicaset and tier
+  cards, explaining how the percentage is calculated and why it can
+  include memory not yet returned by the allocator or change after an
+  instance restart
+
+- Added `@picodata/ui-kit` with the public WebUI SDK types and design tokens
+  generated from the host theme. Plugins can use the host's colors, shadows,
+  border radius, and Montserrat font without copying theme values or depending
+  on React or MUI. The independently versioned package is published to the
+  Picodata Nexus npm registry on stable Picodata releases.
+
+- Add `@picodata/webui-sdk-dev` for running plugin pages outside the Picodata
+  shell with configurable SDK context and custom element mounting helpers.
+
+### Bug fixes
+
+#### backup
+
+- Fixed backup and restore with custom storage directories. SQL `BACKUP` no
+  longer crashes when `memtx.dir` or `vinyl.dir` differs from `instance_dir`,
+  and `picodata restore` now restores data to the configured `wal_dir`,
+  `memtx.dir`, and `vinyl.dir`, including when these directories are nested ([!3532](https://git.picodata.io/core/picodata/-/merge_requests/3532)).
+
+- `picodata restore` now removes vinyl runs written after the backup was taken.
+  Previously they survived the restore and were never collected, and vinyl
+  eventually handed out their identifiers again, so the first checkpoint after
+  a restore failed because the file it was about to write already existed ([!3610](https://git.picodata.io/core/picodata/-/merge_requests/3610)).
+- Shredding no longer overwrites a data file under a name Picodata still
+  considers live. A pass interrupted by a crash, or by the restart that
+  `picodata restore` performs, used to leave a file full of random bytes where
+  a valid snapshot or WAL was expected, which broke recovery.
+
+#### cluster
+
+- Joining or restarting an instance is now rejected if the resulting cluster
+  would contain more than two Picodata minor versions. This prevents versions
+  such as `25.5`, `26.0`, and `26.1` from coexisting during a rolling upgrade ([!3543](https://git.picodata.io/core/picodata/-/merge_requests/3543)).
+
+#### lua
+
+- `datetime.new()`, `datetime:set()`, `datetime.parse()` with a format or a
+  time zone option, and the datetime arithmetic fail instead of making a
+  datetime out of the supported range, in UTC or in its time zone, or one with
+  an offset outside -12:00..+14:00, which a time zone name gives for its old
+  local mean time, e.g. `America/Juneau` before 1867. Such an offset made the
+  datetime unreadable from msgpack, and inserting it crashed the instance on a
+  datetime index or made the instance fail to restart ([!4015](https://git.picodata.io/core/picodata/-/merge_requests/4015)).
+- A failed `datetime:set()` leaves the datetime unchanged ([!4015](https://git.picodata.io/core/picodata/-/merge_requests/4015)).
+- Adding days, weeks, months or years to a datetime before 1970 keeps its time
+  of day, and `datetime:totable()` gives its hour, minute and second right:
+  `1969-12-31T12:00Z` plus a day gave `1969-12-31T12:00Z`, and `totable()` gave
+  hour -12 ([!4015](https://git.picodata.io/core/picodata/-/merge_requests/4015)).
+- `datetime.parse()` with a format takes a negative year with `%Y` as written:
+  `-0100` gave 2000 and `-0201` gave -200 ([!4015](https://git.picodata.io/core/picodata/-/merge_requests/4015)).
+
+#### metrics
+
+- The `pico_table_len` metric now reports an estimate of live tuples for vinyl
+  tables, the same as Lua `space:len()` ([tarantool!374](https://git.picodata.io/core/tarantool/-/merge_requests/374)). It used to count
+  every statement in the LSM tree, so overwritten rows and deleted rows
+  inflated it until compaction. Plugins see the same change through
+  `Space::len` in the Rust SDK.
+
+#### pgproto
+
+- Over pgproto, `SELECT opts FROM _pico_index` for a vinyl index created with
+  `WITH (bloom_fpr = 0.001)` used to return
+
+      [{"unique":true},{"bloom_fpr":[1,[3,28]]}]
+
+  and now returns
+
+      [{"unique":true},{"bloom_fpr":0.001}]
+
+  DECIMAL, UUID and DATETIME values nested in a column of type `any`, `map` or
+  `array` were sent as raw msgpack extension byte arrays. They are now rendered
+  the way postgres renders the matching type inside json: a DECIMAL as a number
+  keeping every digit, a UUID and a DATETIME as strings. Note that most clients
+  parse a json number into a float unless explicitly configured not to, e.g.
+  with psycopg's `set_json_loads(partial(json.loads, parse_float=Decimal))`, so
+  digits beyond float precision are lost on the client side.
+
+#### plugin
+
+- Fixed datetime SQL parameters passed from plugins with a UTC offset beyond
+  ±09:06, for example `+10:00` or `-12:00`: the offset is no longer replaced
+  with a wrong one.
+
+#### replication
+
+- Fixed an instance abort when replication was reconfigured under a write
+  load, for example on the remaining replicas while one of them restarted.
+
+#### sql
+
+- An aggregate can now be the argument of a window function in a query without
+  `GROUP BY`. `SELECT min(sum(a)) OVER () FROM t` used to fail with `misuse of
+  aggregate: SUM()`, while the same query with a `GROUP BY` worked.
+
+- `CREATE TABLE` with an `ARRAY` column in the primary key is now rejected by
+  the planner with `ARRAY columns are not indexable`. Previously the statement
+  reached DDL and failed there with the raw tarantool message
+  `field type 'array' is not supported`.
+
+- Nested `BETWEEN` no longer doubles the plan and the SQL text on each level. `BETWEEN` was two
+  comparisons with a copy of its left operand in each, now it is one expression, and the SQL text
+  for a storage writes `x BETWEEN lo AND hi`, so `x` is written once. A column on the left is still
+  written as two comparisons, because Tarantool checks `BETWEEN` again when an index takes one of
+  its bounds. `EXPLAIN` shows `between`, and `NOT BETWEEN` as `not x between lo and hi`. 18 levels
+  with a subquery took 22 MB of SQL and 1 GiB, now about 1.4 KB, and 10-12 levels that failed in the
+  parser of a storage now work. A `SELECT` without `FROM` whose subquery in `BETWEEN` reads one
+  bucket runs on that bucket.
+- A subquery in a join condition that is not an operand of a comparison ran on each storage over the
+  rows of that storage, as in `ON t.a + (SELECT ...) > 5` or `ON t.b LIKE (SELECT ...)`. It gets the
+  whole result of the subquery now.
+- A `LEFT JOIN` of a global table with a sharded one lost matches when a subquery of its condition
+  read a sharded table, as in `g LEFT JOIN t ON g.a = t.a AND t.b <= (SELECT ...)`. Such a subquery
+  ran on each storage over the rows of that storage, now it gets its whole result.
+
+- A prepared transactional block (`DO $$ ... END $$`) that runs again with other parameter
+  values no longer reuses the SQL text and the parameter values of its first execution.
+  `UPDATE t SET v = v + 1 WHERE id = $1 AND ($2 OR v = 0)` bound with `$2 = false` and then
+  with `$2 = true` now updates the row on the second execution ([!3770](https://git.picodata.io/core/picodata/-/merge_requests/3770)).
+- A transactional block no longer folds a bound boolean parameter. A bare boolean parameter
+  in an `OR` branch of a filter, such as `WHERE pk = $1 OR $2`, now fails with
+  `transaction cannot be executed on all buckets` for every value of `$2`. Before, the block
+  ran when `$2` was `false` ([!3770](https://git.picodata.io/core/picodata/-/merge_requests/3770)).
+
+- The `||` operator now has PostgreSQL-compatible precedence: a dedicated
+  tier below `+`/`-` instead of sharing the `*`/`/` tier. Unparenthesized
+  expressions mixing `||` with arithmetic may change meaning ([!3463](https://git.picodata.io/core/picodata/-/merge_requests/3463)).
+- `||` now accepts any scalar operand next to `text` (`int`, `numeric`,
+  `double`, `bool`, `datetime`, `uuid`). Each argument unconditionally
+  is converted with `CAST(... AS string)`, so its rendering follows
+  Tarantool (e.g. `TRUE`, ISO 8601 datetimes) rather than PostgreSQL.
+- Parameter types for `$1` used in `||` expressions are now reported
+  correctly over pgproto: an implicit cast no longer overwrites the
+  inferred parameter type.
+
+- A condition no longer loses part of a conjunction with an `OR` in it on the way to the
+  storage. It happened to a conjunction of three or more terms where the planner does not
+  bring the condition to the disjunctive normal form: in an operand of a comparison, as in
+  `((a = 1 OR a = 2) AND a > 0 AND a < 5) = false`, and under an `OR` in a condition too
+  large for that form (more than about 500 disjunctions in it). The storage got only some of
+  the terms, so `SELECT` returned wrong rows, and `DELETE` and `UPDATE` changed rows that
+  did not match the condition.
+
+- `COUNT` over a sharded table no longer fails with `Tuple field 1 (_COLUMN_0) type does not
+  match one required by operation: expected decimal, got unsigned` when the query sorts or
+  de-duplicates on the count, e.g. `SELECT b, count(a) FROM t GROUP BY b ORDER BY 2 LIMIT 8`
+  or `SELECT DISTINCT count(a) FROM t GROUP BY b` ([!3720](https://git.picodata.io/core/picodata/-/merge_requests/3720)).
+- Function calls now report the type of the overload the type system resolved instead of a
+  type guessed from the function name. `coalesce` no longer reports `any`, and `max`/`min`
+  no longer report a type inferred before their argument was coerced ([!3720](https://git.picodata.io/core/picodata/-/merge_requests/3720)).
+- `AVG` over an `int` or `decimal` column of a sharded table now returns `decimal`, the type
+  it is declared with and the one a global table already returns.
+- `SUM` and `AVG` over a `double` in a window now report `double`, which is what Tarantool
+  computes, instead of `decimal`.
+
+- A datetime outside the years -9999 to 9999 in a query result or a query
+  parameter, including one passed by a plugin, e.g. from
+  `to_date('10000-01-01', '%Y-%m-%d')`, no longer aborts the instance or fails
+  with `Error decoding msgpack bytes`. Over pgproto, or if the query takes such
+  a datetime as a parameter or moves it between query stages, e.g. with
+  `DISTINCT` or `GROUP BY`, the query fails with `datetime is out of range:
+  only years from -9999 to 9999 are supported, both in UTC and in its own time
+  zone`. Otherwise the query returns the datetime as it is over iproto, in
+  `pico.sql()` and in the admin console ([!4015](https://git.picodata.io/core/picodata/-/merge_requests/4015)).
+- `pico.sql()` and the admin console keep the time zone name of a datetime,
+  e.g. `Europe/Moscow`, instead of only its offset, unless the query moves the
+  datetime between query stages ([!4015](https://git.picodata.io/core/picodata/-/merge_requests/4015)).
+- `to_date` fails with `datetime is overflowed` instead of making a datetime
+  outside the range tarantool supports, e.g. from
+  `to_date('5879611-07-11 -1200', '%Y-%m-%d %z')`, which aborted the instance
+  in `pico.sql()` and the admin console ([!4015](https://git.picodata.io/core/picodata/-/merge_requests/4015)).
+- A datetime query parameter with an offset outside -12:00..+14:00, e.g. from
+  a plugin, fails with `datetime offset is out of range`. Inserting it crashed
+  the instance on a datetime index or made the instance fail to restart
+  ([!4015](https://git.picodata.io/core/picodata/-/merge_requests/4015)).
+- `CURRENT_DATE`, `CURRENT_TIMESTAMP` and `LOCALTIMESTAMP` give the time in
+  UTC if the time zone of the instance has an offset outside -12:00..+14:00,
+  e.g. with `TZ=XXX-15`. The value with such an offset failed with `Invalid
+  MP_DATETIME MsgPack format`, and inserting it crashed the instance on a
+  datetime index or made the instance fail to restart ([!4015](https://git.picodata.io/core/picodata/-/merge_requests/4015)).
+- A plugin gets the error instead of aborting the instance only after it is
+  rebuilt with this version of `picodata-plugin`: a plugin built with an older
+  one still aborts the instance when it reads such a datetime from a query
+  result ([!4015](https://git.picodata.io/core/picodata/-/merge_requests/4015)).
+
+- Executing `SELECT` queries with `ARRAY` columns no longer produces decoding
+  errors on cluster with many replicasets.
+
+- Fixed the error `sub-query plan subtree with id XXXX not found`, which
+  occurred in some `EXPLAIN` queries containing `DISTINCT`.
+
+- Two items of a `FROM` clause can no longer be visible under the same name,
+  as in PostgreSQL. `SELECT * FROM t JOIN t ON true` is now rejected with
+  `table name "t" specified more than once`; give one of them an alias, e.g.
+  `SELECT * FROM t JOIN t AS t2 ON true`. An alias is the name of its item,
+  so `FROM t JOIN t1 AS t` is rejected as well.
+- The updated table is an item of the `FROM` clause too, so
+  `UPDATE t SET d = 1 FROM t` is rejected, while
+  `UPDATE t SET d = 1 FROM t AS t2 WHERE t.a = t2.a` is accepted. A nested
+  query has a `FROM` clause of its own and is unaffected.
+
+- Fixed a `sub-query plan subtree with id XXX not found` error in `EXPLAIN`
+  for queries whose filter contains both a `NOT` and a subquery branch
+  eliminated by constant folding (e.g.
+  `WHERE NOT (a > 0) <= (EXISTS (SELECT 1) OR true)`).
+
+- Fix a bug where parameters were not substituted with values in index
+  expressions within EXPLAIN(RAW) output.
+
+- Fixed a panic in the planner when a query compares a `DOUBLE` value outside
+  the `DECIMAL` range, e.g. `1.7976931348623157E308 > 0.5`.
+
+- A `GROUP BY` that names one select-list alias more than once
+  (`GROUP BY c1, c1`, `GROUP BY x + x`) or uses an alias in `BETWEEN`
+  (`GROUP BY x BETWEEN 0 AND 2`) no longer crashes the instance.
+
+- A `GROUP BY` that names a select-list alias of a subquery expression now
+  plans like the expression itself.
+  `EXPLAIN SELECT (SELECT 1) AS s FROM t GROUP BY s` used to fail with
+  `sub-query plan subtree ... not found`, and
+  `SELECT b IN (SELECT a FROM t) AS s FROM t GROUP BY s` used to fail with
+  `column "b" is not found in grouping expressions!`.
+
+- Scalar subqueries in `GROUP BY` expressions now match their twin in the select
+  list and `HAVING`, e.g. `SELECT a + (SELECT 1) FROM t GROUP BY a + (SELECT 1)`
+  no longer fails with `column "a" is not found in grouping expressions`.
+- A scalar subquery that appears both in `GROUP BY` and in the select list or
+  `HAVING` is now planned and executed once instead of once per occurrence.
+
+- A query with an `IN` list that the planner keeps as written now runs on all
+  the replicasets its rows are on. Such a list was routed by one of its values,
+  or by the rows of its subquery, only: the query lost rows, and `DELETE` and
+  `UPDATE` skipped them. The planner keeps a list that has a subquery or a
+  column of a derived table among its values, e.g. `a IN (1, (SELECT ...))` or
+  `SELECT a FROM (SELECT a, b FROM t) AS s WHERE a IN (1, b)`, and since 26.1.5
+  and 26.2.1 also an `IN` inside another `IN`: `(a IN (1, 2, 3)) IN (true)`
+  ([!4051](https://git.picodata.io/core/picodata/-/merge_requests/4051)).
+
+- Fixed truncation of `double` parameters. After a statement was first
+  executed with an integral float value such as `3.0`, later executions
+  dropped the fractional part: `0.5` was stored as `0.0`.
+- A float parameter with an integral value is now a `double`, not an
+  `int`. Thus `SELECT $1 / 2` with `3.0` returns `1.5`, and `3.0` is
+  rejected for an `int` column. Send an integer value instead.
+
+- `IS TRUE`, `IS NOT TRUE`, `IS FALSE` and `IS NOT FALSE` no longer return
+  `NULL` when the operand is `NULL`: `NULL IS TRUE` is now `false` and
+  `NULL IS NOT TRUE` is now `true`. Before, these predicates worked as
+  `= true` and `= false`, so filters such as `WHERE b IS NOT TRUE`
+  skipped the rows where `b` is `NULL` ([!3897](https://git.picodata.io/core/picodata/-/merge_requests/3897)).
+
+- A join which pins constants on the sharding keys of both children no longer
+  returns an empty result, e.g. `SELECT * FROM t1 JOIN t2 ON a = 1 AND b = 2`
+  where `t1` is sharded by `a` and `t2` by `b`.
+
+- A join no longer loses rows when its `ON` condition compares a column of the
+  right side with a subquery and the join key is not the sharding key of the
+  right side, as in `t1 JOIN t2 ON t1.k = t2.k AND t2.id IN (SELECT id FROM t3)`
+  or the same `LEFT JOIN`. The right side was copied to every node or resharded
+  by the join key, but its subquery was placed as if the right side had stayed
+  in place, so the matching rows of the subquery could be on another node.
+
+- Queries with CTEs and window functions that previously returned an error
+  `node XXXX is outside of the plan id subtree` now work correctly.
+
+- Executing certain queries with `UNION` and `EXCEPT` no longer returns
+  an error `Failed to compile SQL statement: Syntax error at line 1 near '('`,
+  e.g. `SELECT 1 UNION SELECT 0 EXCEPT SELECT 1 from t;`.
+
+- A query with a long `IN` or `NOT IN` list, from a few hundred values,
+  no longer overflows the stack and crashes the instance.
+
+- The time to plan a query no longer grows exponentially with the depth of grouped derived
+  tables (`GROUP BY ... HAVING` inside `FROM (...)`) in a subquery of a `GROUP BY` expression.
+  30 levels took more than 10 minutes and blocked the thread of the instance, now they take
+  milliseconds.
+
+- A non-boolean condition is now reported with its type instead of the obscure
+  `filter expression is not a trivalent expression`, e.g.
+  `SELECT * FROM (SELECT 1) WHERE 1` fails with
+  `argument of WHERE must be type boolean, not type int`.
+- `CASE WHEN` conditions and window function `FILTER (WHERE ...)` clauses are
+  now checked to be boolean, e.g. `SELECT CASE WHEN 1 THEN 1 END` is rejected
+  instead of being silently accepted.
+
+- A condition such as `(NOT (a = 1 OR a = 3)) IN (TRUE, TRUE)` no longer
+  returns wrong rows, and `DELETE` with it no longer removes extra rows. It
+  happened in `WHERE` and `JOIN ... ON` with `NOT` over `AND` or `OR` inside
+  an operand of an `IN` that is the whole condition.
+
+- An `IN` list under a `NOT` that is the whole condition now goes to the
+  storage and to EXPLAIN as written, not as a chain of comparisons. So a
+  condition such as `a NOT IN (...)` with a list of about 200 values or more
+  no longer fails on the storage with "Number of nodes in expression tree
+  exceeds the limit".
+
+- Fixed comparisons of `pico_raft_leader_uuid()` with `pico_instance_uuid()`
+  and `_pico_instance.uuid` failing with an operator overload error. The function
+  was registered as `UUID` despite returning a string. Its inferred result type
+  is now `TEXT`, matching the returned value.
+
+- `pico_instance_dir`, `pico_config_file_path` and `pico_instance_health_status`
+  called with the uuid of another instance no longer crash the instance when it
+  applies a change of the topology or of the schema while waiting for the reply
+  ([!3843](https://git.picodata.io/core/picodata/-/merge_requests/3843)).
+- `pico_instance_health_status` called with the uuid of another instance that
+  has no issues no longer fails to decode the reply ([!3843](https://git.picodata.io/core/picodata/-/merge_requests/3843)).
+
+- The time and memory to plan and run a query no longer grow exponentially with the depth of CTE
+  reuse or of subqueries nested in a `SELECT` list. A short query could block the thread of an
+  instance for seconds and take gigabytes of memory, part of which stayed in the plan cache. 22
+  levels of CTEs that read the previous one twice took about 9 s and 350 MB, now the whole query
+  takes about 10 ms. A chain of CTEs on one bucket still repeats its SQL text at each reference.
+
+- The planner splits a join into stages when it would read more than 64
+  tables, Tarantool's limit for one join, for example after expanding
+  reused CTEs.
+- A reused CTE whose body expands another CTE twice is materialized once.
+  Nested reused CTEs no longer make the storage query grow exponentially.
+
+- Scalar aggregate with empty buckets set now returns `0` instead of `NULL`,
+  e.g. query `SELECT count(*) FROM t WHERE a = 1 AND a = 2`.
+
+- Queries using `UNION ALL`/`EXCEPT` that involve a sharded table and a global
+  table now return the correct result.
+
+- A query of a few dozen nested calls, such as `coalesce()` or
+  `substring()`, no longer keeps the instance busy for seconds while it is
+  parsed. The parsers no longer parse a nested part of a query again for
+  every alternative they try, and a query that still takes too many parser
+  steps fails with `query is too complex to parse`: a query gets 350 steps
+  per byte plus 900 000 steps, at most `sql_parse_step_max` ([!3967](https://git.picodata.io/core/picodata/-/merge_requests/3967)).
+- A syntax error shows at most 100 characters of the query line on each
+  side of the error position, not the whole line ([!3967](https://git.picodata.io/core/picodata/-/merge_requests/3967)).
+
+- An expired storage reference of a distributed SQL query no longer blocks
+  bucket rebalancing. If a router took a reference on a storage and crashed
+  before the query went on, the storage could neither send nor receive buckets
+  until its restart. The reference now expires after the query timeout, as the
+  references of vshard itself do.
+
+- A distributed DML query, or a query that reads one replicaset, that fails
+  or times out on the router no longer releases the storage reference of a
+  query part still executing on another storage. Before, bucket rebalancing
+  could start on that storage while the query part was still writing its data.
+  A query that reads several replicasets at once still has this problem.
+
+- A query with a subquery on the left of an `IN` list in `WHERE` or
+  `JOIN ... ON`, e.g. `(SELECT b FROM t WHERE a = 3) IN (b - 2, a)`, no longer
+  loses rows. When the sharding key came last in the list, the rows of the
+  subquery were sent only to the replicasets of their buckets, and the rows
+  matching another value of the list were not found ([!4051](https://git.picodata.io/core/picodata/-/merge_requests/4051)).
+- A query with a subquery on the left of an `IN` list that the planner keeps
+  as written, e.g.
+  `SELECT a, (SELECT b FROM t WHERE a = 3) IN (b - 2, a) FROM t`, no longer
+  fails with `distribution key failed to find a distribution key column`,
+  returns `NULL` for the rows of other replicasets or loses rows. The planner
+  expands a list into `OR` only in the conditions of `WHERE` and `JOIN ... ON`
+  outside `CASE`, and only when the list has neither a subquery nor a column
+  of a derived table among its values and is not inside another `IN`.
+  Elsewhere, e.g. in the select list, `ORDER BY` or `GROUP BY`, the list stays
+  as written ([!4051](https://git.picodata.io/core/picodata/-/merge_requests/4051)).
+
+- `AVG` and `SUM` on an `int` column of a global table now return `decimal`, the
+  type they are declared with, as PostgreSQL does. `AVG` also keeps the fraction:
+  the average of 1 and 2 is 3/2, not 1 ([tarantool!507](https://git.picodata.io/core/tarantool/-/merge_requests/507)).
+- `SUM` on an `int` column does not fail now when the sum does not fit in 64 bits.
+  Tarantool continues such a sum in decimal ([tarantool!507](https://git.picodata.io/core/tarantool/-/merge_requests/507)).
+
+- Executing queries with CTEs that do not include projections no longer results
+  in the error `Temporary SQL table _tmp_* not found`.
+
+- `to_date` with a strptime format takes a negative year as written: years
+  -100 to -199 gave 1901 to 2000, e.g. `to_date('-0100-06-01', '%Y-%m-%d')`
+  gave `2000-06-01`, and a negative year ending in `01` lost a year, e.g.
+  `-0201` gave `-200` ([!4015](https://git.picodata.io/core/picodata/-/merge_requests/4015)).
+
+- Queries containing `UNION`/`UNION ALL`, where one of the parts contains a
+  branch with a condition that is always false could return an incorrect (empty)
+  result. Now such queries return the correct result, e.g.,
+  `SELECT 1 UNION ALL SELECT a FROM t WHERE false`,
+  `SELECT 1 UNION SELECT a FROM t WHERE a = 1 AND a = 2`.
+
+- `coalesce` and `json_extract_path` with more than 127 arguments now fail at planning with
+  `<function> takes at most 127 arguments, got 128`, as `unnest` does.
+  Before, the storage rejected the call with an error of Tarantool.
+
+- Fixed a panic in queries containing negated subquery expressions (e.g. `WHERE NOT (SELECT FALSE)`).
+
+- A row of `_pico_table` or `_pico_index` that cannot be decoded now stops the
+  instance when the instance starts, applies a raft snapshot or applies a raft
+  log entry that writes the row. Before, every query that read the row failed
+  ([!3843](https://git.picodata.io/core/picodata/-/merge_requests/3843)).
+- SQL and CaS do not see a write to `_pico_table` or `_pico_index` that
+  bypasses sql until the instance restarts: a write from the Lua console
+  or through `pico.cas` and `pico.raft_propose` into tarantool system tables
+  such as `_truncate`. Before, SQL saw such a write at once ([!3843](https://git.picodata.io/core/picodata/-/merge_requests/3843)).
+
+#### webui
+
+- Improve instance address display by truncating long FQDNs while keeping
+  the port always visible for easier node identification
+
+- Fixed `instancesCurrentStateOffline` in `/api/v1/cluster` counting
+  expelled instances as offline; it now counts only instances whose
+  current state is actually `Offline`
+
+- make copypaste button work on non https origins
+
+- Improved filter tag display in search-building mode by replacing
+  technical keys with user-friendly names
+
+- Display the audit log configuration in the Log section of the instance pop-up card
+
+- Picodata version information in the instance pop-up card was moved from the "State" section
+  to the main information section.
+
+- Updated  translation for the Raft leader role: raft leader was replaced with governor
+  to use the correct role terminology
+
+- Added an indicator showing that the instance is the leader in the Replication section
+  of the instance pop-up card
+
+- Added an informative empty state for unavailable upstream and downstream
+  connections in the Replication section of the instance pop-up card
+
+- Changed the empty state for tier services from "No data" to the more descriptive
+  "No services"
+
+### Performance
+
+#### sql
+
+- SQL keeps table and index definitions in memory instead of reading them from
+  `_pico_table` and `_pico_index` on every query. A query with
+  `read_preference` other than `leader` no longer slows down as the catalog
+  grows: a point `SELECT` with 10 000 tables takes 0.03 ms instead of 2 ms.
+  pgbench `INSERT ... ON CONFLICT DO NOTHING` runs about 3% faster ([!3843](https://git.picodata.io/core/picodata/-/merge_requests/3843)).
+
+- A subquery used both in the select list and in `GROUP BY` now moves its data
+  between nodes once, not twice, when the grouping runs on a single node: over
+  a global table, with window functions, or with a filter on the sharding key.
+
+- The router now caches the plans of transactional blocks (`DO $$ ... END $$`)
+  the same way it caches DQL and DML plans. A block sent through iproto, the
+  plugin SQL API or a pgproto query without a named prepared statement is no
+  longer parsed and optimized on every execution. Such blocks now show up in the
+  `pico_router_cache_*` metrics and share the router plan cache with DQL and DML.
+
+- The planner can skip Full and Segment motions for an inner join of simple
+  table scans, filters, and projections when both inputs use the same bucket.
+  This also works when a CTE or derived table omits its sharding key.
+- When both inputs filter `bucket_id` with the same parameter, `UNION`,
+  `UNION ALL`, and `EXCEPT` can run in one storage stage. `EXCEPT` keeps a
+  motion when its left input computes a scalar aggregate on storage.
+
+- Concurrent executions of the same SQL query on a storage no longer run one
+  at a time when the storage part of the query uses no temporary tables (no
+  motion). Such queries, for example a key lookup or a range read of one
+  table, now overlap their disk reads; on a vinyl dataset at 8 clients this
+  gave 20–40% more throughput.
+
+- SQL queries no longer create a new Lua thread for every call into Lua.
+  Bucket routing and vshard storage references take Lua threads from a pool,
+  and the Lua functions they call are looked up once. A point query executed
+  locally now allocates about 200 bytes in Lua instead of 2.9 KB, the Lua
+  garbage collection on this path almost disappears, and TPC-B on a single
+  instance runs about 10% more transactions per second. The pool keeps at most
+  `min(sql_runtime_concurrency_max, 1024)` free threads and does not limit
+  concurrent queries.
+
+- A SQL query executed on a storage no longer calls Lua to protect its data
+  from bucket rebalancing, as long as no bucket is moving. The vshard storage
+  scheduler keeps its counters in memory shared with picodata, and the query
+  just increments one. When a bucket move runs or waits, the query takes a
+  vshard storage reference as before, with the same waits and errors. On a
+  single instance, `INSERT` of one row spends 11% fewer instructions through
+  pgproto and 14% fewer through `pico.sql()`, which gives 10% and 22% more
+  rows per second.
+
+- `to_char` and `to_date` are now built-in C functions of the SQL engine
+  instead of Lua functions. They give the same results, but a call no longer
+  goes through Lua, and some queries run up to 2 times faster.
+
 ## [26.2.1-rc1] - 2026-07-15
 
 ### Breaking changes
