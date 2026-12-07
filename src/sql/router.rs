@@ -8,7 +8,8 @@ use sql::errors::SbroadErrorInner;
 use sql::errors::{Action, Entity, SbroadError};
 use sql::executor::engine::helpers::{materialize_motion, materialize_values};
 use sql::executor::engine::{
-    get_builtin_functions, BlockExecData, KeyBuf, QueryCache, Router, Sharding, Vshard,
+    get_builtin_functions, BlockExecData, KeyBuf, PlanCacheKey, QueryCache, Router, Sharding,
+    Vshard,
 };
 use sql::executor::ir::ExecutionPlan;
 use sql::executor::lru::{Cache, EvictFn, LRUCache, DEFAULT_CAPACITY};
@@ -366,7 +367,7 @@ impl RouterRuntime {
     }
 }
 
-pub type PlanCache = LRUCache<SmolStr, Rc<Plan>>;
+pub type PlanCache = LRUCache<PlanCacheKey, Rc<Plan>>;
 
 /// Wrapper around default LRU cache, that
 /// checks schema version.
@@ -376,7 +377,7 @@ pub struct PicoRouterCache {
 
 impl PicoRouterCache {
     pub fn new(capacity: usize) -> Result<Self, SbroadError> {
-        fn evict(_key: &SmolStr, _value: &mut Rc<Plan>) -> Result<(), SbroadError> {
+        fn evict(_key: &PlanCacheKey, _value: &mut Rc<Plan>) -> Result<(), SbroadError> {
             record_router_cache_statement_evicted();
             Ok(())
         }
@@ -400,10 +401,10 @@ impl PicoRouterCache {
     }
 }
 
-impl Cache<SmolStr, Rc<Plan>> for PicoRouterCache {
+impl Cache<PlanCacheKey, Rc<Plan>> for PicoRouterCache {
     fn new(
         capacity: usize,
-        evict_fn: Option<EvictFn<SmolStr, Rc<Plan>>>,
+        evict_fn: Option<EvictFn<PlanCacheKey, Rc<Plan>>>,
     ) -> Result<Self, SbroadError>
     where
         Self: Sized,
@@ -413,10 +414,10 @@ impl Cache<SmolStr, Rc<Plan>> for PicoRouterCache {
         })
     }
 
-    fn get(&mut self, key: &SmolStr) -> Result<Option<&Rc<Plan>>, SbroadError> {
+    fn get(&mut self, key: &PlanCacheKey) -> Result<Option<&Rc<Plan>>, SbroadError> {
         fn do_get<'a>(
             cache: &'a mut PlanCache,
-            key: &SmolStr,
+            key: &PlanCacheKey,
         ) -> Result<Option<&'a Rc<Plan>>, SbroadError> {
             let Some(ir) = cache.get(key)? else {
                 return Ok(None);
@@ -442,7 +443,7 @@ impl Cache<SmolStr, Rc<Plan>> for PicoRouterCache {
         Ok(value)
     }
 
-    fn put(&mut self, key: SmolStr, value: Rc<Plan>) -> Result<Option<Rc<Plan>>, SbroadError> {
+    fn put(&mut self, key: PlanCacheKey, value: Rc<Plan>) -> Result<Option<Rc<Plan>>, SbroadError> {
         let removed = self.inner.put(key, value)?;
         record_router_cache_statement_added();
         Ok(removed)
@@ -1097,8 +1098,8 @@ mod tests {
             .insert([index.table_id, index.id], index.schema_version);
 
         let mut cache = PicoRouterCache::new(10).unwrap();
-        let key = SmolStr::from("query");
-        cache.put(key.clone(), Rc::new(plan)).unwrap();
+        let key: PlanCacheKey = 1;
+        cache.put(key, Rc::new(plan)).unwrap();
         assert!(cache.get(&key).unwrap().is_some());
 
         storage

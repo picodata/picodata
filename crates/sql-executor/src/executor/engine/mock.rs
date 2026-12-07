@@ -8,7 +8,7 @@ use std::fmt::Debug;
 
 use crate::backend::sql::tree::{OrderedSyntaxNodes, SyntaxPlan};
 use crate::errors::{Entity, SbroadError};
-use crate::executor::engine::{KeyBuf, Router, Sharding, Vshard};
+use crate::executor::engine::{KeyBuf, PlanCacheKey, Router, Sharding, Vshard};
 use crate::executor::hash::bucket_id_by_tuple;
 use crate::executor::ir::ExecutionPlan;
 use crate::executor::lru::{Cache as _, LRUCache, DEFAULT_CAPACITY};
@@ -1306,7 +1306,7 @@ pub struct RouterRuntimeMock {
     // on each call, as the real router hands out its tier.
     metadata: Rc<RefCell<RouterConfigurationMock>>,
     virtual_tables: Rc<RefCell<HashMap<NodeId, VirtualTable>>>,
-    ir_cache: Rc<RefCell<LRUCache<SmolStr, Rc<Plan>>>>,
+    ir_cache: Rc<RefCell<LRUCache<PlanCacheKey, Rc<Plan>>>>,
     pub vshard_mock: VshardMock,
 }
 
@@ -1320,7 +1320,7 @@ impl std::fmt::Debug for RouterRuntimeMock {
 }
 
 impl QueryCache for RouterRuntimeMock {
-    type Cache = LRUCache<SmolStr, Rc<Plan>>;
+    type Cache = LRUCache<PlanCacheKey, Rc<Plan>>;
     type Mutex = RefCell<Self::Cache>;
 
     fn cache(&self) -> &Self::Mutex {
@@ -1497,7 +1497,8 @@ impl RouterRuntimeMock {
     #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
     #[must_use]
     pub fn new() -> Self {
-        let cache: LRUCache<SmolStr, Rc<Plan>> = LRUCache::new(DEFAULT_CAPACITY, None).unwrap();
+        let cache: LRUCache<PlanCacheKey, Rc<Plan>> =
+            LRUCache::new(DEFAULT_CAPACITY, None).unwrap();
         let meta = RouterConfigurationMock::new();
         let bucket_cnt = meta.bucket_count;
 

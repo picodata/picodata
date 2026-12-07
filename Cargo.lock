@@ -3874,7 +3874,6 @@ name = "sql-executor"
 version = "0.1.0"
 dependencies = [
  "ahash 0.8.12",
- "base64ct",
  "bincode",
  "blake3",
  "hash32",
