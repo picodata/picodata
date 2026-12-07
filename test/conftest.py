@@ -55,9 +55,9 @@ from framework.registry import Registry
 from framework.util.build import Executable
 from framework.util.build import perform_cargo_build
 from framework.util.build import picodata_executable_path
-from framework.util.git import project_git_version
 from framework.util.path import project_root_path
 from framework.util.version import ExecutableVersion
+from framework.util.version import VersionAlias
 from framework.util.version import parse_version_exc
 from framework.util import BASE_HOST
 from framework.util import ExpectedError
@@ -360,13 +360,19 @@ def pytest_terminal_summary(terminalreporter, exitstatus: pytest.ExitCode, confi
         versions: set[str] = set()
         aliases: set[ExecutableVersion] = getattr(config, "required_rolling_versions", set())
         for alias in aliases:
+            if alias == VersionAlias.CURRENT:
+                # The dev build serves as the current binary, so there is no
+                # release to install for this reference. A concrete version
+                # equal to the project version is different: on a release
+                # branch `git describe` names the latest release, and tests
+                # pinning it want the released binary, not the dev build.
+                continue
+
             executable = registry.get(alias, resolve=False)
             if executable is None:
                 continue
 
-            version = executable.version
-            if version != project_git_version():
-                versions.add(str(version))
+            versions.add(str(executable.version))
 
         collected = list(versions)
         collected.sort(reverse=True)
