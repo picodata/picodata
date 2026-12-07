@@ -1,7 +1,7 @@
 //! Tarantool planner and executor for a distributed SQL.
 
 use crate::errors::SbroadError;
-use crate::executor::engine::{query_id, Router, VersionMap};
+use crate::executor::engine::{query_id, PlanCacheKey, Router, VersionMap};
 use crate::executor::lru::Cache;
 use crate::ir::PlanKind;
 
@@ -11,7 +11,6 @@ use crate::ir::types::{DerivedType, UnrestrictedType};
 use crate::ir::value::Value;
 use crate::ir::Plan;
 use crate::utils::MutexLike;
-use smol_str::SmolStr;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -83,11 +82,10 @@ impl PreparedStatement {
     ) -> Result<PreparedStatement, SbroadError>
     where
         R: Router,
-        R::Cache: Cache<SmolStr, Rc<Plan>>,
+        R::Cache: Cache<PlanCacheKey, Rc<Plan>>,
     {
         let mut cache = router.cache().lock();
 
-        // FIXME: converting the hash to string is suboptimal, we could use a newtype over `[u8; HASH_LEN]` directly
         let cache_key = query_id(query_text, param_types);
 
         if let Some(cached_plan) = cache.get(&cache_key)? {
@@ -224,7 +222,7 @@ where
         params: Vec<Value>,
     ) -> Result<Self, SbroadError>
     where
-        C::Cache: Cache<SmolStr, Rc<Plan>>;
+        C::Cache: Cache<PlanCacheKey, Rc<Plan>>;
 }
 
 impl<'a, C> ExecutingQueryExt<'a, C> for executor::ExecutingQuery<'a, C>
@@ -244,7 +242,7 @@ where
         params: Vec<Value>,
     ) -> Result<Self, SbroadError>
     where
-        C::Cache: Cache<SmolStr, Rc<Plan>>,
+        C::Cache: Cache<PlanCacheKey, Rc<Plan>>,
     {
         let bound_statement =
             BoundStatement::parse_and_bind(coordinator, query_text, params, Options::default())?;
@@ -264,7 +262,7 @@ impl BoundStatement {
     ) -> Result<Self, SbroadError>
     where
         R: Router,
-        R::Cache: Cache<SmolStr, Rc<Plan>>,
+        R::Cache: Cache<PlanCacheKey, Rc<Plan>>,
     {
         let param_types: Vec<_> = params.iter().map(|v| v.get_type()).collect();
 

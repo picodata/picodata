@@ -2,10 +2,9 @@
 //!
 //! Traits that define an execution engine interface.
 
-use base64ct::{Base64, Encoding};
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
-use smol_str::{SmolStr, ToSmolStr};
+use smol_str::SmolStr;
 
 use crate::ir::function::get_real_function_name;
 use crate::ir::node::NodeId;
@@ -264,13 +263,19 @@ pub trait QueryCache {
     fn get_table_name_and_version(&self, _: SpaceId) -> Result<(SmolStr, u64), SbroadError>;
 }
 
+/// The key of the router plan cache, see [`query_id`].
+pub type PlanCacheKey = u128;
+
 /// Compute a query cache key from the query pattern and parameter types.
 /// Parameter types affect column types and query validity, so they must be included.
 /// Some parameter types can be left unspecified. Such parameters will be inferred during
 /// type analysis and they are uniquely determined by the query and initial parameters.
+///
+/// The key is the first 128 bits of the blake3 hash. It is only a key of the
+/// plan cache in memory, and 128 bits give no practical collisions.
 #[inline]
 #[must_use]
-pub fn query_id(pattern: &str, params: &[DerivedType]) -> SmolStr {
+pub fn query_id(pattern: &str, params: &[DerivedType]) -> PlanCacheKey {
     let params_hash = {
         let mut hasher = DefaultHasher::new();
         params.hash(&mut hasher);
@@ -281,7 +286,9 @@ pub fn query_id(pattern: &str, params: &[DerivedType]) -> SmolStr {
     hasher.update(pattern.as_bytes());
     hasher.update(&params_hash.to_ne_bytes());
     let hash = hasher.finalize();
-    Base64::encode_string(hash.to_hex().as_bytes()).to_smolstr()
+    let mut key = [0; 16];
+    key.copy_from_slice(&hash.as_bytes()[..16]);
+    PlanCacheKey::from_le_bytes(key)
 }
 
 /// A router trait.
