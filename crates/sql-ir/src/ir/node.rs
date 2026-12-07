@@ -789,8 +789,9 @@ pub struct Update {
     /// Maps position of column being updated in table to corresponding position
     /// in `Projection` below `Update`.
     ///
-    /// For sharded `Update`, it will contain every table column except `bucket_id`
-    /// column. For local `Update` it will contain only update table columns.
+    /// For sharded `Update`, it maps every table column, `bucket_id` too, to
+    /// its own position. For local `Update` it will contain only update table
+    /// columns.
     pub update_columns_map: HashMap<ColumnPosition, ColumnPosition, RepeatableState>,
     /// How this update must be executed.
     pub strategy: UpdateStrategy,

@@ -510,17 +510,25 @@ pub fn init_sharded_update_tuple_builder(
             )),
         ));
     };
+    // The projection under a sharded `Update` starts with the table tuple in
+    // table order, so the child column of a table column has its position.
     let relation = plan.dml_node_table(update_id)?;
+    debug_assert!(
+        update_columns_map.len() == relation.columns.len()
+            && update_columns_map
+                .iter()
+                .all(|(table_pos, pos)| table_pos == pos),
+        "sharded update must take the table tuple in table order"
+    );
     let mut commands = Vec::with_capacity(relation.columns.len());
-    for (pos, table_col) in relation.columns.iter().enumerate() {
+    for (tuple_pos, table_col) in relation.columns.iter().enumerate() {
         if table_col.role == ColumnRole::Sharding {
             // the bucket is taken from the index (see `execute_sharded_update` logic),
             // no need to specify motion key
             commands.push(TupleBuilderCommand::CalculateBucketId(MotionKey {
                 targets: vec![],
             }));
-        } else if update_columns_map.contains_key(&pos) {
-            let tuple_pos = update_columns_map[&pos];
+        } else {
             let vtable_type = &columns
                 .get(tuple_pos)
                 .ok_or_else(|| {
@@ -537,18 +545,6 @@ pub fn init_sharded_update_tuple_builder(
                     tuple_pos, *rel_type,
                 ));
             }
-        } else {
-            // Note, that as soon as we're dealing with sharded update, `Projection` output below
-            // the `Update` node must contain the same number of values as the updating table.
-            // That's why `update_columns_map` must contain value for all the columns present in the
-            // `relation`.
-
-            return Err(SbroadError::Invalid(
-                Entity::Update,
-                Some(format_smolstr!(
-                    "user column {pos} not found in update column map"
-                )),
-            ));
         }
     }
     Ok(commands)
