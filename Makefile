@@ -194,8 +194,8 @@ test-rs-sql:
 		$(SQL_CRATES)
 	# The `enrich_restrictions` pass is off by default (turning it on crate-wide
 	# would leak into every SQL test's plan via feature unification), so its
-	# whitebox tests (and those of `push_down_restrictions`, gated with it) run
-	# in a second invocation: the feature on, filtered to just
+	# whitebox tests (and those of `push_down_restrictions` and `split_between`,
+	# gated with it) run in a second invocation: the feature on, filtered to just
 	# those tests, under their own nextest profile so the report is separate.
 	# Also test bucket discovery and exec plans with enrichment enabled.
 	cargo nextest run \
@@ -205,6 +205,7 @@ test-rs-sql:
 		--features enrich_restrictions \
 		-p sql-ir -p sql-frontend -p sql-planner -p sql-executor \
 		-E 'package(sql-ir) & test(/transformation::push_down_restrictions::tests/)' \
+		-E 'package(sql-ir) & test(/transformation::split_between::tests/)' \
 		-E 'package(sql-ir) & test(/transformation::restriction::tests/)' \
 		-E 'package(sql-frontend) & test(/block_query_union_all_false_branch_has_no_motions/)' \
 		-E 'package(sql-planner) & test(/redistribution::scalar_aggregate_(on_single_shard_join|over_false)_under_union_all/)' \
