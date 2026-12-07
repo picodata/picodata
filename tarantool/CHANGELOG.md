@@ -62,6 +62,9 @@
 - `network::client::Client` reads as many bytes as its buffer holds and splits
   them into responses. Before, it read the size and the body of each response
   separately, with at least two syscalls per response over plain TCP.
+- `network::client::Client` frees its receive buffer once it has grown over
+  1 MiB and the next response fits in less. Before, the buffer kept the size
+  of the largest response until the connection was closed.
 
 ### Added (picodata)
 

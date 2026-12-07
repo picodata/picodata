@@ -429,9 +429,10 @@ macro_rules! handle_result {
     };
 }
 
-/// The sender keeps a send buffer only up to this capacity, so that a rare
-/// large request does not hold its memory for the lifetime of the connection.
-const MAX_KEPT_SEND_BUFFER_CAPACITY: usize = 1024 * 1024;
+/// The sender and the receiver keep a buffer only up to this capacity, so that
+/// a rare large message does not hold its memory for the lifetime of the
+/// connection.
+const MAX_KEPT_BUFFER_CAPACITY: usize = 1024 * 1024;
 
 /// Sender work loop. Yields on each iteration and during awaits.
 async fn sender(client: Rc<NoYieldsRefCell<ClientInner>>, mut writer: impl AsyncWriteExt + Unpin) {
@@ -450,10 +451,37 @@ async fn sender(client: Rc<NoYieldsRefCell<ClientInner>>, mut writer: impl Async
         } else {
             let result = writer.write_all(&data).await;
             handle_result!(client.borrow_mut(), result);
-            if data.capacity() > MAX_KEPT_SEND_BUFFER_CAPACITY {
+            if data.capacity() > MAX_KEPT_BUFFER_CAPACITY {
                 data = Vec::new();
             }
         }
+    }
+}
+
+/// Prepares the receive buffer for a read that completes a message of `size`
+/// bytes, where `buf[start..end]` holds the received bytes that are not
+/// processed yet. Moves them to the front of the buffer and makes the buffer
+/// long enough for the message.
+fn make_room(buf: &mut Vec<u8>, start: &mut usize, end: &mut usize, size: usize) {
+    // Room past the message lets a read bring the start of the next one.
+    // Without it each message about as long as the buffer would take two
+    // reads and a move of its body.
+    let len = size + 4096;
+    if buf.capacity() > MAX_KEPT_BUFFER_CAPACITY && len <= MAX_KEPT_BUFFER_CAPACITY {
+        // The buffer has grown for a large message, and the next one is small:
+        // keep the unprocessed bytes in a new buffer and free the large one.
+        let mut small = Vec::with_capacity(len);
+        small.extend_from_slice(&buf[*start..*end]);
+        *buf = small;
+    } else if *start > 0 {
+        // Move the incomplete message to the front, so that the message fits
+        // once the buffer is at least `size` bytes long.
+        buf.copy_within(*start..*end, 0);
+    }
+    *end -= *start;
+    *start = 0;
+    if buf.len() < len {
+        buf.resize(len, 0);
     }
 }
 
@@ -485,20 +513,7 @@ async fn receiver(
         drop(client);
 
         if end - start < size {
-            // Move the incomplete message to the front, so that the message
-            // fits once the buffer is at least `size` bytes long.
-            if start > 0 {
-                buf.copy_within(start..end, 0);
-                end -= start;
-                start = 0;
-            }
-            // Room past the message lets a read bring the start of the next one.
-            // Without it each message about as long as the buffer would take two
-            // reads and a move of its body.
-            let len = size + 4096;
-            if buf.len() < len {
-                buf.resize(len, 0);
-            }
+            make_room(&mut buf, &mut start, &mut end, size);
             let res = match reader.read(&mut buf[end..]).await {
                 // The peer has closed the connection.
                 Ok(0) => Err(std::io::ErrorKind::UnexpectedEof.into()),
@@ -866,6 +881,56 @@ mod tests {
         }
         drop(call);
         assert_eq!(responses(), 0);
+    }
+
+    #[crate::test(tarantool = "crate")]
+    fn make_room_frees_large_buffer() {
+        let large = || {
+            let mut buf = vec![0; 2 * MAX_KEPT_BUFFER_CAPACITY];
+            buf[100..105].copy_from_slice(b"tail!");
+            buf
+        };
+
+        // The next message is small: the large buffer is freed, the
+        // unprocessed bytes stay.
+        let mut buf = large();
+        let (mut start, mut end) = (100, 105);
+        make_room(&mut buf, &mut start, &mut end, 5);
+        assert_eq!((start, end), (0, 5));
+        assert_eq!(&buf[..5], b"tail!");
+        assert!(buf.len() >= 5 + 4096);
+        assert!(buf.capacity() <= MAX_KEPT_BUFFER_CAPACITY);
+
+        // The next message is large too: the buffer is kept.
+        let mut buf = large();
+        let ptr = buf.as_ptr();
+        let (mut start, mut end) = (100, 105);
+        make_room(&mut buf, &mut start, &mut end, MAX_KEPT_BUFFER_CAPACITY);
+        assert_eq!((start, end), (0, 5));
+        assert_eq!(&buf[..5], b"tail!");
+        assert_eq!(buf.as_ptr(), ptr);
+    }
+
+    #[crate::test(tarantool = "crate")]
+    async fn large_response_then_small() {
+        let client = test_client().await;
+        let len = 2 * MAX_KEPT_BUFFER_CAPACITY;
+        let large = || async {
+            let t = client
+                .eval("return string.rep('x', ...)", &(len,))
+                .timeout(Duration::from_secs(3))
+                .await
+                .unwrap();
+            let (s,): (String,) = t.decode().unwrap();
+            assert_eq!(s.len(), len);
+        };
+
+        large().await;
+        // The receive buffer is cut back here.
+        for _ in 0..3 {
+            client.ping().timeout(Duration::from_secs(3)).await.unwrap();
+        }
+        large().await;
     }
 
     /// A regression test for https://git.picodata.io/picodata/picodata/tarantool-module/-/merge_requests/302
