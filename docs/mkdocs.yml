@@ -214,6 +214,7 @@ nav:
       - Работа с плагинами:
           - architecture/plugins.md
           - dev/plugin_create.md
+          - dev/plugin_webui.md
           - dev/plugin_mgmt.md
   - Документация плагинов Picodata:
       - plugins/plugin_list.md
