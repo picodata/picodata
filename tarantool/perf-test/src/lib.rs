@@ -215,6 +215,110 @@ mod msgpack_serialization {
     }
 }
 
+mod iproto_receive {
+    //! The receive path of the iproto client without the socket: a round takes
+    //! CALL responses from the receive buffer to the tuples a caller gets, as
+    //! `network::client` does after a read. Allocations of the tuples are not
+    //! counted, they come from the runtime arena of tarantool.
+    use super::{harness_iter, print_allocations, print_stats};
+    use std::io::Cursor;
+    use tarantool::network::protocol::{api::Call, Protocol};
+    use tarantool::proc;
+
+    /// A greeting without auth, so that the protocol is ready after it.
+    fn greeting() -> Vec<u8> {
+        let mut greeting = vec![b' '; 128];
+        greeting[64..108].fill(b'A'); // base64 salt
+        greeting
+    }
+
+    /// A framed CALL response: the size, the header and `{DATA: data}`.
+    fn response(sync: u64, data: &[u8]) -> Vec<u8> {
+        // {REQUEST_TYPE: OK, SYNC: sync, SCHEMA_VERSION: 1}
+        let mut message = vec![0x83, 0x00, 0x00, 0x01, 0xcf];
+        message.extend_from_slice(&sync.to_be_bytes());
+        message.extend_from_slice(&[0x05, 0x01]);
+        message.extend_from_slice(&[0x81, 0x30]);
+        message.extend_from_slice(data);
+        let mut framed = vec![0xce];
+        framed.extend_from_slice(&(message.len() as u32).to_be_bytes());
+        framed.extend_from_slice(&message);
+        framed
+    }
+
+    /// `[true, rows]` of at least `len` bytes, like the result of
+    /// `.proc_sql_execute`. A row is `[n, 'row-000000', 0.5]`.
+    fn rows(len: usize) -> Vec<u8> {
+        let mut rows = Vec::new();
+        let mut count = 0u32;
+        while rows.len() + 7 < len {
+            rows.extend_from_slice(&[0x93, 0xce]);
+            rows.extend_from_slice(&count.to_be_bytes());
+            rows.push(0xaa);
+            rows.extend_from_slice(format!("row-{count:06}").as_bytes());
+            rows.push(0xcb);
+            rows.extend_from_slice(&0.5f64.to_be_bytes());
+            count += 1;
+        }
+        let mut data = vec![0x92, 0xc3, 0xdd];
+        data.extend_from_slice(&count.to_be_bytes());
+        data.extend_from_slice(&rows);
+        data
+    }
+
+    /// `[true, bin]` of `len` bytes: one large value, nothing to walk.
+    fn bin(len: usize) -> Vec<u8> {
+        let mut data = vec![0x92, 0xc3, 0xc6];
+        data.extend_from_slice(&(len as u32 - 7).to_be_bytes());
+        data.resize(len, 0xab);
+        data
+    }
+
+    fn bench_receive(name: &str, data: &[u8], batch: u64) {
+        let mut protocol = Protocol::new();
+        protocol
+            .process_incoming(&mut Cursor::new(greeting()))
+            .unwrap();
+        assert!(protocol.is_ready());
+
+        let buf: Vec<u8> = (0..batch).flat_map(|sync| response(sync, data)).collect();
+        let mut round = || {
+            let mut start = 0;
+            while start < buf.len() {
+                let size = protocol.read_size_hint();
+                let message = &buf[start..start + size];
+                start += size;
+                let Some(sync) = protocol
+                    .process_incoming(&mut Cursor::new(message))
+                    .unwrap()
+                else {
+                    continue;
+                };
+                let tuple = protocol.take_response::<Call<()>>(sync).unwrap().unwrap();
+                std::hint::black_box(tuple);
+            }
+        };
+        let samples = harness_iter(&mut round);
+        print_stats(name, samples);
+        print_allocations(name, round);
+    }
+
+    #[proc]
+    fn bench_protocol_receive_300b() {
+        bench_receive("protocol_receive_300b_x8", &rows(300), 8);
+    }
+
+    #[proc]
+    fn bench_protocol_receive_rows_64kb() {
+        bench_receive("protocol_receive_rows_64kb", &rows(64 * 1024), 1);
+    }
+
+    #[proc]
+    fn bench_protocol_receive_bin_1mb() {
+        bench_receive("protocol_receive_bin_1mb", &bin(1024 * 1024), 1);
+    }
+}
+
 #[proc]
 fn l_print_stats(fn_name: &str, samples: Vec<i64>) {
     assert_eq!(samples.len(), N_ITERS);
