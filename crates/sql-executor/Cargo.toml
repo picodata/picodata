@@ -10,7 +10,6 @@ edition.workspace = true
 ahash = { workspace = true }
 base64ct = { version = "1.5", features = ["alloc"] }
 bincode = "1.3"
-bitflags = { workspace = true }
 blake3 = "1.3"
 hash32 = { version = "0.2", optional = true }
 itertools = "0.10"
@@ -33,7 +32,6 @@ uuid = { version = "1.1", features = ["v4", "fast-rng", "macro-diagnostics"] }
 
 [dev-dependencies]
 pretty_assertions = { workspace = true }
-serde_yaml = "0.9.34"
 insta = { workspace = true, features = ["yaml"] }
 tarantool = { workspace = true, features = ["standalone_decimal", "extra_impls"] }
 # Self-referential dev-dependency: forces the `mock` feature on for this
