@@ -93,6 +93,9 @@
   encoded request in the outgoing buffer when encoding fails.
 - `network::client::Client` no longer keeps the response to a cancelled
   request, for example one that timed out, until the connection is closed.
+- `Tuple::try_from_slice` returns an error when tarantool is out of memory for
+  the tuple, and `Tuple::from_slice` and `Tuple::from_raw_data` panic. Before,
+  all three dereferenced a null pointer.
 - `space::UpdateOps` now implements `Debug` & `Clone` builtin traits
 - `space::UpdateOps` `into_assign`, `into_add`, etc. methods for user convenience
 - `Index::meta` return value now states `'static` instead of `'_`

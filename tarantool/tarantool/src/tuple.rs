@@ -79,29 +79,43 @@ impl Tuple {
     /// # Safety
     /// `data` must point to a buffer containing `len` bytes representing a
     /// valid messagepack array
+    ///
+    /// # Panics
+    /// If tarantool is out of memory for the tuple.
     #[inline(always)]
     pub unsafe fn from_raw_data(data: *mut c_char, len: u32) -> Self {
         let format = TupleFormat::default();
         let tuple_ptr = ffi::box_tuple_new(format.inner, data as _, data.add(len as _) as _);
 
-        Self::from_ptr(NonNull::new_unchecked(tuple_ptr))
+        Self::try_from_ptr(tuple_ptr).expect("out of memory for a tuple")
     }
 
     /// # Safety
     /// `data` must represent a valid messagepack array
+    ///
+    /// # Panics
+    /// If tarantool is out of memory for the tuple.
     #[inline(always)]
     pub unsafe fn from_slice(data: &[u8]) -> Self {
+        Self::new_from_slice(data).expect("out of memory for a tuple")
+    }
+
+    /// # Safety
+    /// `data` must represent a valid messagepack array
+    unsafe fn new_from_slice(data: &[u8]) -> Result<Self> {
         let format = TupleFormat::default();
         let Range { start, end } = data.as_ptr_range();
         let tuple_ptr = ffi::box_tuple_new(format.inner, start as _, end as _);
-
-        Self::from_ptr(NonNull::new_unchecked(tuple_ptr))
+        // NULL when tarantool is out of memory.
+        Self::try_from_ptr(tuple_ptr).ok_or_else(|| TarantoolError::last().into())
     }
 
+    /// Returns an error if `data` is not a messagepack array or tarantool is
+    /// out of memory for the tuple.
     #[inline]
     pub fn try_from_slice(data: &[u8]) -> Result<Self> {
         let data = validate_msgpack(data)?;
-        unsafe { Ok(Self::from_slice(data)) }
+        unsafe { Self::new_from_slice(data) }
     }
 
     #[inline(always)]
