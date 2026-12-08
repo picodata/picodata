@@ -137,10 +137,6 @@ pub(super) enum Holder {
 #[cfg(debug_assertions)]
 pub(super) type ReferenceHolders = AHashMap<NodeId, SmallVec<[Holder; 2]>>;
 
-/// A conjunct reading more tables is checked against every one before or
-/// after it, rather than by each subset of its tables.
-const MAX_SUBSET_TABLES: usize = 5;
-
 /// Every planned move, in owner and then conjunct order.
 #[derive(Default)]
 struct PushDown {
@@ -538,19 +534,18 @@ impl Plan {
                 let conjunct = &mut conjuncts[index];
                 let mut at = place(conjunct, index);
                 if conjunct.plan.is_some() && at < owner_keys[index] {
-                    let guard =
-                        if conjunct.reads_unknown || conjunct.tables.len() > MAX_SUBSET_TABLES {
-                            latest_of_all
-                        } else {
-                            // Those reading no table the conjunct does not.
-                            latest
-                                .iter()
-                                .filter(|(seen, _)| {
-                                    seen.iter().all(|table| conjunct.tables.contains(table))
-                                })
-                                .map(|&(_, at)| at)
-                                .max()
-                        };
+                    let guard = if conjunct.reads_unknown {
+                        latest_of_all
+                    } else {
+                        // Those reading no table the conjunct does not.
+                        latest
+                            .iter()
+                            .filter(|(seen, _)| {
+                                seen.iter().all(|table| conjunct.tables.contains(table))
+                            })
+                            .map(|&(_, at)| at)
+                            .max()
+                    };
                     if guard.is_some_and(|guard| guard > at) {
                         conjunct.plan = None;
                         cancelled = true;

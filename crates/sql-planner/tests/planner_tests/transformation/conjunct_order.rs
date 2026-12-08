@@ -592,3 +592,53 @@ fn value_lists_move_as_written_after_their_guard() {
       )
     "#);
 }
+
+/// Six tables and `w`, one more scan of `t`, joined in a `FROM` subquery,
+/// each giving a column to `q`.
+const SIX_TABLES: &str = r#"(SELECT t.a, t.b AS tb, x.b AS xb, y.b AS yb, z.b AS zb,
+       s.b AS sb, arr.a AS ra, w.b AS wb
+     FROM t JOIN x ON true JOIN y ON true JOIN z ON true JOIN s ON true
+       JOIN arr ON true JOIN t w ON true) q"#;
+
+#[test]
+fn a_conjunct_on_six_tables_passes_one_on_another_table() {
+    // The `IN` reads `w`, which the division does not, so it is no guard: the
+    // division goes into the `ON` of `arr`, before the `IN` in the later `ON`
+    // of `w`, however many tables it reads.
+    let sql = local_sql(&format!(
+        r#"SELECT q.a FROM {SIX_TABLES}
+           WHERE q.wb IN (SELECT b FROM t WHERE b > 2)
+             AND q.tb / q.xb > q.yb + q.zb + q.sb + q.ra"#
+    ));
+    assert_snapshot!(sql, @r#"
+    SELECT
+      "q"."a"
+    FROM
+      (
+        SELECT
+          "t"."a",
+          "t"."b" as "tb",
+          "x"."b" as "xb",
+          "y"."b" as "yb",
+          "z"."b" as "zb",
+          "s"."b" as "sb",
+          "arr"."a" as "ra",
+          "w"."b" as "wb"
+        FROM
+          "t"
+          INNER JOIN "x" ON true::bool
+          INNER JOIN "y" ON true::bool
+          INNER JOIN "z" ON true::bool
+          INNER JOIN "s" ON true::bool
+          INNER JOIN "arr" ON "t"."b" / "x"."b" > "y"."b" + "z"."b" + "s"."b" + "arr"."a"
+          INNER JOIN "t" as "w" ON "w"."b" in (
+            SELECT
+              "t"."b"
+            FROM
+              "t"
+            WHERE
+              "t"."b" > 2::int
+          )
+      ) as "q"
+    "#);
+}
