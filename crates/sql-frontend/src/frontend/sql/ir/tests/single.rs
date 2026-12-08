@@ -293,7 +293,7 @@ fn front_sql_join_single_left_6() {
         input,
         Policy::new_seg(&["a"]),
         Policy::None,
-        Some(vec![Policy::Full]),
+        Some(vec![Policy::new_seg(&["col_1"])]),
     );
 }
 

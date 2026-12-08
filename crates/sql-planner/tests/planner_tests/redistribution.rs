@@ -1179,6 +1179,7 @@ mod between;
 #[cfg(feature = "enrich_restrictions")]
 mod conjunct_proof;
 mod except;
+mod gathered_join;
 mod not_in;
 #[cfg(feature = "enrich_restrictions")]
 mod operand_filters;
@@ -2135,4 +2136,22 @@ fn join_on_single_sq_reads_moved_inner() {
             projection (max(t3.a::int::int)::int -> max_1)
               scan t5 -> t3
     "#);
+}
+
+/// A join with a global child keeps each joined row on the node of its sharded
+/// child, so subqueries compared with that child's sharding key run in place,
+/// also in different `OR` chains.
+#[test]
+fn join_with_global_child_keeps_or_chain_sqs_in_place() {
+    let chains = "l.a IN (SELECT a FROM t5) OR l.a IN (SELECT a FROM t5 WHERE b = 1)";
+    for query in [
+        format!("SELECT l.a FROM global_t g JOIN t5 l ON g.a = l.a AND ({chains})"),
+        format!("SELECT l.a FROM t5 l JOIN global_t g ON g.a = l.a AND ({chains})"),
+        format!("SELECT l.a FROM t5 l LEFT JOIN global_t g ON g.a = l.a AND ({chains})"),
+        format!("SELECT l.a FROM t5 l JOIN global_t g ON g.a = l.a WHERE {chains}"),
+    ] {
+        let plan = sql_to_optimized_ir(&format!("EXPLAIN (LOGICAL) {query}"), vec![]);
+        let plan = explain_logical(&plan).unwrap();
+        assert!(!plan.contains("motion"), "{query}\n{plan}");
+    }
 }

@@ -1153,8 +1153,8 @@ impl Plan {
     /// - it is not in `gathered_by_windows`, which run on the router;
     /// - its input is proven to read one bucket (`Filtered`) and is not
     ///   global: a global filter that rejects every row is `Filtered` too. A
-    ///   join's inputs are both its children, after the Motion of the inner
-    ///   one, and one sharded child is enough;
+    ///   join's inputs are both its children, after their Motions, and one
+    ///   sharded child is enough;
     /// - the subquery reads that bucket or none;
     /// - neither the consumer nor its input stage computes a scalar
     ///   aggregate: it emits a row even with no buckets, on an arbitrary node.
@@ -1187,7 +1187,7 @@ impl Plan {
             Relational::Projection(_) | Relational::GroupBy(_) | Relational::OrderBy(_) => {
                 self.single_node_buckets(self.get_first_rel_child(rel_id)?, cache, state)?
             }
-            // After the Motion of the inner child: the bounds of where the
+            // After the Motions of the children: the bounds of where the
             // joined rows really are.
             Relational::Join(Join {
                 kind: JoinKind::Inner,
@@ -1460,6 +1460,8 @@ impl Plan {
                 |key| Ok(MotionPolicy::Segment(key.into())),
             ),
             (Distribution::Global, Distribution::Single) => Ok(MotionPolicy::None),
+            // A global row is on every node: the query runs on one of them,
+            // which needs all rows of the subquery.
             (Distribution::Global, Distribution::Segment { .. }) => Ok(MotionPolicy::Full),
             _ => Ok(MotionPolicy::Full),
         }
@@ -1921,30 +1923,6 @@ impl Plan {
             }
         }
 
-        let mut correct_sq_strategy = |rel_id: NodeId| -> Result<(), SbroadError> {
-            if let Distribution::Global = self.rel_distr_ref(rel_id)? {
-                self.correct_sq_strategy_for_global_tbl(rel_id, expr_id, &mut strategy)?;
-            }
-            Ok(())
-        };
-
-        let rel_node = self.get_relation_node(rel_id)?;
-        if let Relational::Projection(Projection {
-            having: Some(having_id),
-            ..
-        }) = rel_node
-        {
-            correct_sq_strategy(*having_id)?;
-        } else if let Relational::Projection(Projection {
-            group_by: Some(group_by_id),
-            ..
-        }) = rel_node
-        {
-            correct_sq_strategy(*group_by_id)?;
-        } else if !rel_node.children().is_empty() {
-            correct_sq_strategy(self.get_first_rel_child(rel_id)?)?;
-        }
-
         Ok(strategy)
     }
 
@@ -2050,7 +2028,9 @@ impl Plan {
 
         // If one of the children has Distribution::Single, then we can't compute Distribution of
         // Rows in condition, because in case of Single it depends on join condition, and computing
-        // distribution of Row in condition makes no sense, so we handle the single distribution separately
+        // distribution of Row in condition makes no sense, so we handle the single distribution separately.
+        // Its subqueries wait for the Motions of the children, as in the other
+        // joins: their policies then see where the joined rows are.
         if let Some(mut strategy) =
             self.calculate_strategy_for_single_distribution(rel_id, join_kind, state)?
         {
@@ -2067,7 +2047,13 @@ impl Plan {
                 }
             }
             self.insert_motion_nodes(strategy, state)?;
-            return Ok(());
+            return self.resolve_join_sq_conflicts(
+                rel_id,
+                cond_id,
+                gathered_by_windows,
+                cache,
+                state,
+            );
         }
 
         if let Some(strategy) =
@@ -2079,11 +2065,6 @@ impl Plan {
             self.adjust_sqs_of_rel_node(rel_id, &AHashSet::new(), state)?;
             return Ok(());
         }
-
-        let has_global_child = matches!(
-            (self.rel_distr_ref(outer)?, self.rel_distr_ref(inner)?),
-            (Distribution::Global, _) | (_, Distribution::Global)
-        );
 
         let mut facts_policy = self.motion_policy_for_inner_via_facts(rel_id, state)?;
         if is_wide && matches!(facts_policy, MotionPolicy::None) {
@@ -2104,20 +2085,24 @@ impl Plan {
         inner_strategy.upsert_child(inner, facts_policy, Program::default());
         self.insert_motion_nodes(inner_strategy, state)?;
 
+        self.resolve_join_sq_conflicts(rel_id, cond_id, gathered_by_windows, cache, state)
+    }
+
+    /// Choose the motions of the join's subqueries, once the motions of its
+    /// children are in place: the condition refers to them, so the policies
+    /// see where the rows of the children really are.
+    fn resolve_join_sq_conflicts(
+        &mut self,
+        rel_id: NodeId,
+        cond_id: NodeId,
+        gathered_by_windows: &AHashSet<NodeId>,
+        cache: &mut MotionsCache,
+        state: &mut PlanningState,
+    ) -> Result<(), SbroadError> {
         if self.get_relation_subqueries(rel_id)?.is_empty() {
             return Ok(());
         }
         let mut strategy = self.resolve_sq_conflicts(rel_id, cond_id)?;
-
-        // If at least one child is Global, default subquery strategies set by
-        // `resolve_sq_conflicts` may be wrong for conditions with multiple
-        // and-chains containing Segment subqueries — fix them up here.
-        // The children are taken before the inner Motion: an inner child it
-        // copies to every node needs no fix, as the outer child stays sharded
-        // and each joined pair is still on one node.
-        if has_global_child {
-            self.correct_sq_strategy_for_global_tbl(rel_id, cond_id, &mut strategy)?;
-        }
         let colocated = self.colocated_subqueries(rel_id, gathered_by_windows, cache, state)?;
         strategy.keep_in_place(&colocated);
 
@@ -2127,98 +2112,6 @@ impl Plan {
         // operator, gets a full motion, as in the other nodes.
         self.adjust_sqs_of_rel_node(rel_id, &covered, state)?;
 
-        Ok(())
-    }
-
-    /// In case there are more than one and-chains which
-    /// (both) contain subquery with `Segment` or `Single`
-    /// distribution (at least one subquery must be `Segment`),
-    /// then default motions assigned in `choose_strategy_for_bool_op_inner_sq`
-    /// function are wrong.
-    ///
-    /// By default, if subquery has `Segment` distribution, we assign
-    /// `Motion(None)` to it in `choose_strategy_for_bool_op_inner_sq`.
-    /// But in the case described below it can lead to wrong results:
-    ///
-    /// ```sql
-    /// select a, b from global
-    /// where a in (select b from segment_b) or b in (select c from segment_c)
-    /// ```
-    ///
-    /// The data distribution is as follows:
-    /// ```text
-    /// global (a int, b decimal): [1, 100]
-    /// segment_b (b int): [1]
-    /// segment_c (c decimal): [100]
-    ///
-    /// node1:
-    /// segment_b: [1]
-    /// segment_c: []
-    ///
-    /// node2:
-    /// segment_b: []
-    /// segment_c: [100]
-    /// ```
-    ///
-    /// So, if use `Motion(None)` for both subqueries, we will get `\[1, 100\]` twice in result
-    /// table. So we need `Motion(Full)` for both subqueries.
-    ///
-    /// The same can be said when one subquery has distribution `Any` and the other one has
-    /// distribution `Single`. Then we need to add `Motion(Full)` to `Any` subquery, and
-    /// for `Single` no motion is needed.
-    fn correct_sq_strategy_for_global_tbl(
-        &self,
-        rel_id: NodeId,
-        expr_id: NodeId,
-        strategy: &mut Strategy,
-    ) -> Result<(), SbroadError> {
-        let Some(chains) = self.get_dnf_chains(expr_id)? else {
-            return Ok(());
-        };
-        let mut subqueries: Vec<NodeId> = vec![];
-        let mut chain_count: usize = 0;
-        for mut chain in chains {
-            let nodes = chain.get_mut_nodes();
-            let mut contains_sq = false;
-            while let Some(node_id) = nodes.pop_back() {
-                // Subqueries with `exists` are not handled here, because by default
-                // if they read a global table, then they never need a motion.
-                // Otherwise, if they read some sharded table (Segment or Any),
-                // then they always have Motion, which was set before this function
-                // was called in `get_sq_node_strategy_for_unary_op`.
-                //
-                // If some other operator is used (not Eq or In), then the corresponding subquery
-                // already must have a Motion (in case it is reading non-global table),
-                // see `choose_strategy_for_bool_op_inner_sq`.
-                if let Expression::Bool(BoolExpr {
-                    op: Bool::Eq | Bool::In,
-                    left,
-                    right,
-                    ..
-                }) = self.get_expression_node(node_id)?
-                {
-                    for child_id in [left, right] {
-                        if let Some(sq_id) = self.get_sq_from_rel(rel_id, *child_id)? {
-                            if let Distribution::Segment { .. } | Distribution::Single =
-                                self.rel_distr_ref(sq_id)?
-                            {
-                                subqueries.push(sq_id);
-                                contains_sq = true;
-                            }
-                        }
-                    }
-                }
-            }
-            chain_count += usize::from(contains_sq);
-        }
-
-        if chain_count > 1 {
-            for sq_id in subqueries {
-                if let Distribution::Segment { .. } = self.rel_distr_ref(sq_id)? {
-                    strategy.upsert_child(sq_id, MotionPolicy::Full, Program::default());
-                }
-            }
-        }
         Ok(())
     }
 
@@ -2303,13 +2196,7 @@ impl Plan {
         join_kind: &JoinKind,
         state: &PlanningState,
     ) -> Result<Option<Strategy>, SbroadError> {
-        let Relational::Join(Join {
-            left,
-            right,
-            subqueries,
-            ..
-        }) = self.get_relation_node(join_id)?
-        else {
+        let Relational::Join(Join { left, right, .. }) = self.get_relation_node(join_id)? else {
             unreachable!("Relation should be Join")
         };
         let outer_id = *left;
@@ -2325,11 +2212,6 @@ impl Plan {
         }
 
         let mut strategy = Strategy::new(join_id);
-
-        for sq in subqueries {
-            // todo: improve subqueries motions
-            strategy.upsert_child(*sq, MotionPolicy::Full, Program::default());
-        }
 
         // If one child has Distribution::Global and the other child
         // Distribution::Single, then motion is not needed.
