@@ -21,8 +21,8 @@ pub mod helpers;
 pub use sql_executor::{backend, executor};
 pub use sql_explain::explain;
 pub use sql_frontend::frontend;
-pub use sql_ir::{collection, crit, debug, error, fatal, info, system, verbose, warn};
-pub use sql_ir::{errors, ir, log, utils};
+pub use sql_ir::collection;
+pub use sql_ir::{errors, ir, utils};
 
 /// Records the schema versions of the tables and indexes of the plan, so
 /// that a cache can see when the plan goes stale. The versions of system

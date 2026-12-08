@@ -7,17 +7,12 @@ use crate::executor::Stage;
 use crate::ir::node::expression::Expression;
 use crate::ir::node::Node;
 use crate::ir::tree::Snapshot;
-use crate::test_helpers::sql_to_ir;
-
-use super::*;
+use crate::ir::value::Value;
+use crate::test_helpers::{sql_to_ir, LocalSql};
 
 #[allow(clippy::needless_pass_by_value)]
 #[track_caller]
-fn check_sql_with_snapshot(
-    query: &str,
-    params: Vec<Value>,
-    snapshot: Snapshot,
-) -> PatternWithParams {
+fn check_sql_with_snapshot(query: &str, params: Vec<Value>, snapshot: Snapshot) -> LocalSql {
     let mut plan = sql_to_ir(query, params);
     let top_id = plan.get_top().unwrap();
     // Render the plan without motions, but with the filters normalized as
@@ -38,7 +33,10 @@ fn check_sql_with_snapshot(
         .generate_sql(&nodes, 0, table_name, Some(params.constant_ids().to_vec()))
         .unwrap();
 
-    PatternWithParams::new(sql, params.params().to_vec())
+    LocalSql {
+        pattern: sql,
+        params: params.params().to_vec(),
+    }
 }
 
 #[test]

@@ -5,7 +5,6 @@
 //! pulls in `sql-frontend` as an optional dependency; production builds
 //! never see this module.
 
-use crate::backend::sql::ir::PatternWithParams;
 use crate::backend::sql::tree::{OrderedSyntaxNodes, SyntaxPlan};
 use crate::errors::SbroadError;
 use crate::executor::engine::helpers::table_name;
@@ -19,7 +18,15 @@ use crate::ir::types::DerivedType;
 use crate::ir::value::Value;
 use crate::ir::Plan;
 use crate::utils::MutexLike;
+use serde::Serialize;
 use sql_frontend::frontend::sql::transform_into_plan;
+
+/// Local SQL generated for a plan subtree, with its parameters.
+#[derive(Debug, Serialize)]
+pub struct LocalSql {
+    pub pattern: String,
+    pub params: Vec<Value>,
+}
 
 /// Compiles an SQL query to optimized IR plan.
 ///
@@ -73,7 +80,7 @@ pub fn check_transformation(
     query: &str,
     params: Vec<Value>,
     f_transform: &dyn Fn(&mut Plan),
-) -> PatternWithParams {
+) -> LocalSql {
     let mut plan = sql_to_ir(query, params);
     f_transform(&mut plan);
     let ex_plan = ExecutionPlan::new(plan);
@@ -89,7 +96,10 @@ pub fn check_transformation(
     let sql = ex_plan
         .generate_sql(&nodes, 0, table_name, Some(params.constant_ids()))
         .unwrap();
-    PatternWithParams::new(sql, params.params().to_vec())
+    LocalSql {
+        pattern: sql,
+        params: params.params().to_vec(),
+    }
 }
 
 use crate::executor::vtable::VTableColumn;

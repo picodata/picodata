@@ -1,4 +1,3 @@
-use crate::backend::sql::ir::PatternWithParams;
 use crate::errors::SbroadError;
 use crate::executor::engine::mock::{DispatchInfo, PortMocked, RouterRuntimeMock};
 use crate::executor::engine::{Router, Sharding};

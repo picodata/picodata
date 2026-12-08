@@ -72,8 +72,6 @@ pub enum Entity {
     Node,
     /// SQL operator
     Operator,
-    /// corresponds to struct PatternWithParams
-    PatternWithParams,
     /// corresponds to struct Plan
     Plan,
     /// corresponds to get_plan_id
@@ -188,7 +186,6 @@ impl fmt::Display for Entity {
             Entity::Name => "name".to_smolstr(),
             Entity::Node => "node".to_smolstr(),
             Entity::Operator => "operator".to_smolstr(),
-            Entity::PatternWithParams => "pattern with parameters".to_smolstr(),
             Entity::Plan => "plan".to_smolstr(),
             Entity::PlanId => "plan id".to_smolstr(),
             Entity::PrimaryKey => "primary key".to_smolstr(),

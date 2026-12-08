@@ -6,5 +6,5 @@ extern crate pest_derive;
 
 pub mod frontend;
 
-pub use sql_ir::{collection, crit, debug, error, fatal, info, system, verbose, warn};
-pub use sql_ir::{errors, ir, log, utils};
+pub use sql_ir::{collection, warn};
+pub use sql_ir::{errors, ir, utils};

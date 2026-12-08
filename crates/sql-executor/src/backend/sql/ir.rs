@@ -1,4 +1,3 @@
-use crate::debug;
 use crate::ir::node::expression::Expression;
 use crate::ir::node::relational::{RelOwned, Relational};
 use crate::ir::node::{
@@ -10,14 +9,11 @@ use crate::ir::relation::Column;
 use crate::ir::types::{CastType, DerivedType};
 use crate::ir::{SubtreeHash, SubtreeShape};
 use ahash::{AHashMap, AHashSet};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use smol_str::{format_smolstr, SmolStr, ToSmolStr};
 use std::fmt::Write as _;
 use std::hash::{Hash as _, Hasher as _};
 use std::io::{self, Write as IoWrite};
-use tarantool::msgpack;
-use tarantool::msgpack::{Context, DecodeError};
-use tarantool::tuple::{FunctionArgs, Tuple};
 use twox_hash::XxHash3_64;
 
 use crate::errors::{Action, Entity, SbroadError};
@@ -25,103 +21,9 @@ use crate::executor::ir::ExecutionPlan;
 use crate::ir::columns::RelColumn;
 use crate::ir::operator::{ConflictDoUpdate, ConflictStrategy, OrderByEntity, OrderByType};
 use crate::ir::tree::Snapshot;
-use crate::ir::value::Value;
 use crate::ir::Plan;
 
 use super::tree::SyntaxData;
-
-#[derive(Debug, Eq, Deserialize, Serialize, Clone)]
-pub struct PatternWithParams {
-    pub pattern: String,
-    pub params: Vec<Value>,
-}
-
-impl PatternWithParams {
-    #[must_use]
-    pub fn into_parts(self) -> (String, Vec<Value>) {
-        (self.pattern, self.params)
-    }
-}
-
-impl PartialEq for PatternWithParams {
-    fn eq(&self, other: &Self) -> bool {
-        self.pattern == other.pattern && self.params == other.params
-    }
-}
-impl TryFrom<FunctionArgs> for PatternWithParams {
-    type Error = SbroadError;
-
-    fn try_from(value: FunctionArgs) -> Result<Self, Self::Error> {
-        (&Tuple::from(value)).try_into()
-    }
-}
-
-impl TryFrom<&Tuple> for PatternWithParams {
-    type Error = SbroadError;
-
-    fn try_from(value: &Tuple) -> Result<Self, Self::Error> {
-        debug!(
-            Option::from("argument parsing"),
-            &format!("Query parameters: {value:?}"),
-        );
-        match msgpack::decode::<EncodedPatternWithParams>(value.data()) {
-            Ok(encoded) => Ok(PatternWithParams::try_from(encoded)?),
-            Err(e) => Err(SbroadError::ParsingError(
-                Entity::PatternWithParams,
-                format_smolstr!("{e:?}"),
-            )),
-        }
-    }
-}
-
-struct EncodedPatternWithParams(String, Option<Vec<Value>>);
-
-impl<'de> msgpack::Decode<'de> for EncodedPatternWithParams {
-    fn decode(r: &mut &'de [u8], context: &Context) -> Result<Self, DecodeError> {
-        let len = rmp::decode::read_array_len(r).map_err(DecodeError::from_vre::<Self>)?;
-        if len != 2 {
-            return Err(DecodeError::new::<Self>(format!(
-                "unexpected length. expected 2, actual {len:?}",
-            )));
-        }
-
-        let str = tarantool::msgpack::Decode::decode(r, context)?;
-        let params: Option<Vec<Value>> = tarantool::msgpack::Decode::decode(r, context)?;
-
-        Ok(EncodedPatternWithParams(str, params))
-    }
-}
-
-impl From<PatternWithParams> for EncodedPatternWithParams {
-    fn from(value: PatternWithParams) -> Self {
-        EncodedPatternWithParams(value.pattern, Some(value.params))
-    }
-}
-
-impl TryFrom<EncodedPatternWithParams> for PatternWithParams {
-    type Error = SbroadError;
-    fn try_from(mut value: EncodedPatternWithParams) -> Result<Self, Self::Error> {
-        let params: Vec<Value> = value.1.take().unwrap_or_default();
-        let res = PatternWithParams {
-            pattern: value.0,
-            params,
-        };
-        Ok(res)
-    }
-}
-
-impl PatternWithParams {
-    #[must_use]
-    pub fn new(pattern: String, params: Vec<Value>) -> Self {
-        PatternWithParams { pattern, params }
-    }
-}
-
-impl From<PatternWithParams> for String {
-    fn from(p: PatternWithParams) -> Self {
-        format!("pattern: {}, parameters: {:?}", p.pattern, p.params)
-    }
-}
 
 fn push_identifier(sql: &mut String, identifier: &str) {
     sql.push('\"');

@@ -1611,7 +1611,7 @@ impl From<CallProcedure> for NodeAligned {
 ///
 /// The lifecycle:
 /// 1) Parsing and planning: `BlockStatement<NodeId>`
-/// 2) Execution: `BlockStatement<PatternWithParams>`
+/// 2) Execution: `BlockStatement<BlockQuery>`
 #[derive(Clone, Debug, Deserialize, Hash, PartialEq, Eq, Serialize)]
 pub enum BlockStatement<T> {
     /// Execute query and return the result form the block.

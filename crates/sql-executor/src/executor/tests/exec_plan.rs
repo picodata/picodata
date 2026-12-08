@@ -18,6 +18,7 @@ use crate::ir::types::{CastType, DerivedType, UnrestrictedType as Type};
 use crate::ir::Slice;
 use crate::test_helpers::sql_to_optimized_ir;
 use crate::test_helpers::ExecutingQueryExt;
+use crate::test_helpers::LocalSql;
 use crate::test_helpers::{vcolumn_integer_user_non_null, vcolumn_user_non_null};
 use insta::{assert_snapshot, assert_yaml_snapshot};
 use pretty_assertions::assert_eq;
@@ -45,7 +46,7 @@ pub(super) fn get_sql_from_execution_plan(
     top_id: NodeId,
     snapshot: Snapshot,
     name_base: u64,
-) -> PatternWithParams {
+) -> LocalSql {
     let sp = SyntaxPlan::new(exec_plan, top_id, snapshot).unwrap();
     let ordered = OrderedSyntaxNodes::try_from(sp).unwrap();
     let nodes = ordered.to_syntax_data().unwrap();
@@ -53,7 +54,10 @@ pub(super) fn get_sql_from_execution_plan(
     let sql = exec_plan
         .generate_sql(&nodes, name_base, table_name, Some(params.constant_ids()))
         .unwrap();
-    PatternWithParams::new(sql, params.params().to_vec())
+    LocalSql {
+        pattern: sql,
+        params: params.params().to_vec(),
+    }
 }
 
 #[test]
