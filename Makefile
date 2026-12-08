@@ -218,6 +218,7 @@ test-rs-sql:
 		-E 'package(sql-planner) & test(/redistribution::sharding_key_decimal_parameter_is_not_a_pin/)' \
 		-E 'package(sql-planner) & test(/redistribution::operand_filters/)' \
 		-E 'package(sql-planner) & test(/redistribution::sq_in_list_of_joined_keys_takes_segment/)' \
+		-E 'package(sql-planner) & test(/redistribution::left_join_global/)' \
 		-E 'package(sql-executor) & test(/executor::bucket_discovery/)' \
 		-E 'package(sql-executor) & test(/executor::tests::facts_proof/)' \
 		-E 'package(sql-executor) & test(/executor::tests::exec_plan::exec_plan_motion_input/)' \

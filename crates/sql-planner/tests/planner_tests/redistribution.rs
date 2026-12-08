@@ -1180,6 +1180,7 @@ mod between;
 mod conjunct_proof;
 mod except;
 mod gathered_join;
+mod left_join_global;
 mod not_in;
 #[cfg(feature = "enrich_restrictions")]
 mod operand_filters;
