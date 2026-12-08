@@ -1,5 +1,4 @@
 use std::io::{self, Cursor, Read, Seek, Write};
-use std::os::raw::c_char;
 
 use crate::auth::AuthMethod;
 use crate::error::Error;
@@ -9,6 +8,7 @@ use crate::msgpack;
 use crate::network::protocol::ProtocolError;
 use crate::tuple::{ToTupleBuffer, Tuple};
 
+use super::api::ResponseBody;
 use super::SyncIndex;
 
 const MP_STR_MAX_HEADER_SIZE: usize = 5;
@@ -755,6 +755,25 @@ pub fn decode_call(buffer: &mut Cursor<Vec<u8>>) -> Result<Tuple, Error> {
     .into())
 }
 
+/// Takes the tuple of a CALL or EVAL response straight from the received
+/// `body` when the body holds DATA alone, as tarantool sends it. Any other
+/// body is copied for [`decode_call`].
+pub fn prepare_call_body(body: &[u8]) -> Result<ResponseBody, Error> {
+    let [0x81, DATA, data @ ..] = body else {
+        return Ok(ResponseBody::Raw(body.to_vec()));
+    };
+    // The data comes from the network, and tarantool reads a tuple without
+    // bounds checks: it must be one whole array and nothing past it.
+    msgpack::validate_msgpack_array_header(data)?;
+    let mut cursor = Cursor::new(data);
+    msgpack::skip_value(&mut cursor)?;
+    let end = cursor.position() as usize;
+    if end != data.len() {
+        return Err(ProtocolError::TrailingData(data.len() - end).into());
+    }
+    Ok(ResponseBody::Data(Tuple::try_from_slice(data)?))
+}
+
 pub fn decode_multiple_rows(buffer: &mut Cursor<Vec<u8>>) -> Result<Vec<Tuple>, Error> {
     let payload_len = rmp::decode::read_map_len(buffer)?;
     for _ in 0..payload_len {
@@ -797,17 +816,14 @@ pub fn decode_single_row(buffer: &mut Cursor<Vec<u8>>) -> Result<Option<Tuple>, 
     Ok(None)
 }
 
+/// Takes a tuple from `buffer`, which comes from the network: the value must be
+/// a whole array, as tarantool reads a tuple without bounds checks.
 pub fn decode_tuple(buffer: &mut Cursor<Vec<u8>>) -> Result<Tuple, Error> {
-    let payload_offset = buffer.position();
+    let start = buffer.position() as usize;
+    msgpack::validate_msgpack_array_header(buffer.get_ref().get(start..).unwrap_or(&[]))?;
     msgpack::skip_value(buffer)?;
-    let payload_len = buffer.position() - payload_offset;
-    let buf = buffer.get_mut();
-    unsafe {
-        Ok(Tuple::from_raw_data(
-            buf.as_slice().as_ptr().add(payload_offset as usize) as *mut c_char,
-            payload_len as u32,
-        ))
-    }
+    let end = buffer.position() as usize;
+    Tuple::try_from_slice(&buffer.get_ref()[start..end])
 }
 
 pub fn value_slice(cursor: &mut Cursor<impl AsRef<[u8]>>) -> crate::Result<&[u8]> {

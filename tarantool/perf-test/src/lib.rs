@@ -222,7 +222,8 @@ mod iproto_receive {
     //! counted, they come from the runtime arena of tarantool.
     use super::{harness_iter, print_allocations, print_stats};
     use std::io::Cursor;
-    use tarantool::network::protocol::{api::Call, Protocol};
+    use tarantool::network::protocol::api::{Call, Request as _};
+    use tarantool::network::protocol::Protocol;
     use tarantool::proc;
 
     /// A greeting without auth, so that the protocol is ready after it.
@@ -288,13 +289,11 @@ mod iproto_receive {
                 let size = protocol.read_size_hint();
                 let message = &buf[start..start + size];
                 start += size;
-                let Some(sync) = protocol
-                    .process_incoming(&mut Cursor::new(message))
-                    .unwrap()
-                else {
+                let Some((_, body)) = protocol.process_incoming_slice(message).unwrap() else {
                     continue;
                 };
-                let tuple = protocol.take_response::<Call<()>>(sync).unwrap().unwrap();
+                let body = Call::<()>::prepare_response_body(body.unwrap()).unwrap();
+                let tuple = Call::<()>::decode_prepared_response(body).unwrap();
                 std::hint::black_box(tuple);
             }
         };

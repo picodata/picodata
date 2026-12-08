@@ -36,6 +36,9 @@ pub enum ProtocolError {
 
     #[error("{0} is not implemented yet")]
     Unimplemented(String),
+
+    #[error("{0} bytes past the value of DATA in iproto response body")]
+    TrailingData(usize),
 }
 
 /// Unique identifier of the sent message on this connection.
@@ -256,6 +259,34 @@ impl Protocol {
                 Err(ProtocolError::ZeroSizeHint.into())
             }
         }
+    }
+
+    /// Like [`Protocol::process_incoming`], but does not keep a response for
+    /// [`Protocol::take_response`]. Returns its [`SyncIndex`] and its body,
+    /// which is the rest of `chunk` after the header, or the error it carries.
+    /// As with `process_incoming`, `chunk` must be exactly
+    /// [`Protocol::read_size_hint`] bytes long, or the body takes in the bytes
+    /// of the next messages.
+    #[allow(clippy::type_complexity)]
+    pub fn process_incoming_slice<'a>(
+        &mut self,
+        chunk: &'a [u8],
+    ) -> Result<Option<(SyncIndex, Result<&'a [u8], TarantoolError>)>, error::Error> {
+        if self.msg_size_hint.is_none() || !self.is_ready() {
+            // The size hint or the handshake.
+            let sync = self.process_incoming(&mut Cursor::new(chunk))?;
+            debug_assert!(sync.is_none());
+            return Ok(None);
+        }
+        self.msg_size_hint = None;
+        let mut message = Cursor::new(chunk);
+        let header = codec::Header::decode(&mut message)?;
+        let body = if header.iproto_type == IProtoType::Error as u32 {
+            Err(codec::decode_error(&mut message, &header)?)
+        } else {
+            Ok(&chunk[message.position() as usize..])
+        };
+        Ok(Some((header.sync, body)))
     }
 
     /// Handle error response and return appropriate error
@@ -650,5 +681,136 @@ mod tests {
             .unwrap();
         assert!(conn.outgoing.is_empty());
         assert_eq!(conn.pending_outgoing.capacity(), 0);
+    }
+
+    /// A framed response: the size, the header and the `body`.
+    fn response(sync: u8, iproto_type: u16, body: &[u8]) -> Vec<u8> {
+        // {REQUEST_TYPE: iproto_type, SYNC: sync, SCHEMA_VERSION: 1}
+        let mut message = vec![0x83, 0x00, 0xcd];
+        message.extend_from_slice(&iproto_type.to_be_bytes());
+        message.extend_from_slice(&[0x01, sync, 0x05, 0x01]);
+        message.extend_from_slice(body);
+        let mut framed = vec![0xce];
+        framed.extend_from_slice(&(message.len() as u32).to_be_bytes());
+        framed.extend_from_slice(&message);
+        framed
+    }
+
+    #[crate::test(tarantool = "crate")]
+    fn process_incoming_slice_leaves_body() {
+        let mut conn = Protocol::new();
+        assert!(conn
+            .process_incoming_slice(&fake_greeting())
+            .unwrap()
+            .is_none());
+        assert!(conn.is_ready());
+
+        // {DATA: [1]}
+        let body = [0x81, 0x30, 0x91, 0x01];
+        // {ERROR: 'boom'}, ER_PROC_LUA
+        let error = [0x81, 0x31, 0xa4, b'b', b'o', b'o', b'm'];
+        let mut input = response(7, 0, &body);
+        input.extend(response(8, 0x8000 | 32, &error));
+        let mut start = 0;
+        let mut got = Vec::new();
+        while start < input.len() {
+            let size = conn.read_size_hint();
+            let message = &input[start..start + size];
+            start += size;
+            if let Some((sync, body)) = conn.process_incoming_slice(message).unwrap() {
+                got.push((
+                    sync.get(),
+                    body.map_err(|e| (e.error_code(), e.message().to_owned())),
+                ));
+            }
+        }
+        assert_eq!(got, [(7, Ok(&body[..])), (8, Err((32, "boom".to_owned())))]);
+        assert_eq!(conn.responses_len(), 0);
+    }
+
+    #[crate::test(tarantool = "crate")]
+    fn prepare_call_body() {
+        use api::{Call, Request as _, ResponseBody};
+        type C<'a> = Call<'a, 'a, ()>;
+
+        // {DATA: [1, 'x']} becomes the tuple itself.
+        let body = [0x81, 0x30, 0x92, 0x01, 0xa1, b'x'];
+        let ResponseBody::Data(tuple) = C::prepare_response_body(&body).unwrap() else {
+            panic!("DATA alone is taken as a tuple");
+        };
+        assert_eq!(tuple.decode::<(u8, String)>().unwrap(), (1, "x".into()));
+
+        // A body with another key is copied and decoded as before.
+        let body = [0x82, 0x30, 0x91, 0x01, 0x05, 0x01];
+        let prepared = C::prepare_response_body(&body).unwrap();
+        assert!(matches!(&prepared, ResponseBody::Raw(raw) if raw == &body));
+        let tuple = C::decode_prepared_response(prepared).unwrap();
+        assert_eq!(tuple.decode::<(u8,)>().unwrap(), (1,));
+
+        // DATA that is not one whole array is rejected.
+        for data in [
+            &[0x92, 0x01][..],                     // an element missing
+            &[0x91, 0xdb, 0x00, 0x00, 0x01, 0x00], // a string past the end
+            &[0x91, 0x01, 0x01],                   // a byte past the array
+            &[0x01],                               // not an array
+        ] {
+            let mut body = vec![0x81, 0x30];
+            body.extend_from_slice(data);
+            assert!(C::prepare_response_body(&body).is_err(), "{data:x?}");
+        }
+
+        // So it is in a body of another form, which is copied first.
+        for body in [
+            &[0xde, 0x00, 0x01, 0x30, 0x01][..], // {DATA: 1} with a map16 header
+            &[0x82, 0x30, 0x92, 0x01],           // an element missing
+        ] {
+            let prepared = C::prepare_response_body(body).unwrap();
+            assert!(C::decode_prepared_response(prepared).is_err(), "{body:x?}");
+        }
+    }
+
+    #[crate::test(tarantool = "crate")]
+    fn process_incoming_slice_handshake() {
+        let mut conn = Protocol::with_config(Config {
+            creds: Some(("user".into(), "password".into())),
+            cluster_uuid: Some("cluster".into()),
+            ..Default::default()
+        });
+        // The greeting, then the responses to ID and to auth, {} each.
+        let mut input = fake_greeting();
+        input.extend(response(0, 0, &[0x80]));
+        input.extend(response(1, 0, &[0x80]));
+        let mut start = 0;
+        while start < input.len() {
+            let size = conn.read_size_hint();
+            let message = &input[start..start + size];
+            start += size;
+            assert!(conn.process_incoming_slice(message).unwrap().is_none());
+            if size > 5 && !conn.is_ready() {
+                // The next request of the handshake is sent.
+                assert!(!conn.take_outgoing_data().is_empty());
+            }
+        }
+        assert!(conn.is_ready());
+
+        let message = response(2, 0, &[0x80]);
+        assert!(conn
+            .process_incoming_slice(&message[..5])
+            .unwrap()
+            .is_none());
+        let (sync, body) = conn.process_incoming_slice(&message[5..]).unwrap().unwrap();
+        assert_eq!((sync.get(), body.unwrap()), (2, &[0x80][..]));
+    }
+
+    #[crate::test(tarantool = "crate")]
+    fn decode_prepared_data_by_default() {
+        use api::{Request as _, ResponseBody, Select};
+        type S<'a> = Select<'a, ()>;
+
+        // The rows of a select, [[1], [2]], as DATA alone.
+        let data = crate::tuple::Tuple::try_from_slice(&[0x92, 0x91, 0x01, 0x91, 0x02]).unwrap();
+        let rows = S::decode_prepared_response(ResponseBody::Data(data)).unwrap();
+        let rows: Vec<(u8,)> = rows.iter().map(|row| row.decode().unwrap()).collect();
+        assert_eq!(rows, [(1,), (2,)]);
     }
 }

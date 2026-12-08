@@ -56,6 +56,14 @@
 - `network::protocol::Protocol::swap_outgoing_data` moves the outgoing bytes
   into a buffer of the caller and keeps the caller's allocation for the next
   requests, unlike `take_outgoing_data`, which leaves no allocation behind.
+- `network::protocol::Protocol::process_incoming_slice`, which returns the body
+  of a response as a part of the received bytes instead of keeping a copy, and
+  `network::protocol::api::Request::{prepare_response_body,
+  decode_prepared_response}` with the `ResponseBody` they pass, which take the
+  body out of the receive buffer and decode it. Both methods have default
+  implementations.
+- `network::protocol::ProtocolError::TrailingData`, the error of a CALL or EVAL
+  response with bytes past DATA in a body that holds DATA alone.
 
 ### Changed
 
@@ -65,6 +73,16 @@
 - `network::client::Client` frees its receive buffer once it has grown over
   1 MiB and the next response fits in less. Before, the buffer kept the size
   of the largest response until the connection was closed.
+- `network::client::Client` makes the tuple of a CALL or EVAL response straight
+  from its receive buffer. Before, it copied the body into a new `Vec` first.
+  The DATA of such a response must be one MessagePack array, and nothing may
+  follow it in a body that holds DATA alone, otherwise the request fails with
+  `ClientError::ResponseDecode`. Before, the tuple was made of whatever value
+  DATA held.
+- `network::protocol::codec::decode_tuple`, which takes the tuples of the
+  responses to CALL, EVAL, EXECUTE, SELECT, INSERT, REPLACE, UPDATE, UPSERT and
+  DELETE, fails on a value that is not a MessagePack array and when tarantool
+  is out of memory for the tuple. Before, it made a tuple of any value.
 
 ### Added (picodata)
 

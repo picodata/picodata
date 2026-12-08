@@ -28,6 +28,40 @@ pub trait Request {
     }
 
     fn decode_response_body(r#in: &mut Cursor<Vec<u8>>) -> Result<Self::Response, Error>;
+
+    /// Takes the body of the response out of the receive buffer before the
+    /// next responses overwrite it. [`Request::decode_prepared_response`]
+    /// decodes what it returns later. `network::client` calls it in its
+    /// receiver fiber, so it must not yield.
+    #[inline(always)]
+    fn prepare_response_body(body: &[u8]) -> Result<ResponseBody, Error> {
+        Ok(ResponseBody::Raw(body.to_vec()))
+    }
+
+    /// Decodes the body [`Request::prepare_response_body`] has taken.
+    fn decode_prepared_response(body: ResponseBody) -> Result<Self::Response, Error> {
+        let body = match body {
+            ResponseBody::Raw(body) => body,
+            ResponseBody::Data(data) => {
+                let mut body = vec![0x81, codec::iproto_key::DATA];
+                data.write_tuple_data(&mut body)?;
+                body
+            }
+        };
+        Self::decode_response_body(&mut Cursor::new(body))
+    }
+}
+
+/// The body of a response taken out of the receive buffer, see
+/// [`Request::prepare_response_body`].
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum ResponseBody {
+    /// A copy of the body.
+    Raw(Vec<u8>),
+    /// The value of DATA of a body that holds DATA alone. A CALL or EVAL
+    /// returns it as is.
+    Data(Tuple),
 }
 
 // TODO: Implement `Request` for other types in `IProtoType`
@@ -89,6 +123,19 @@ where
     fn decode_response_body(r#in: &mut Cursor<Vec<u8>>) -> Result<Self::Response, Error> {
         codec::decode_call(r#in)
     }
+
+    #[inline(always)]
+    fn prepare_response_body(body: &[u8]) -> Result<ResponseBody, Error> {
+        codec::prepare_call_body(body)
+    }
+
+    #[inline(always)]
+    fn decode_prepared_response(body: ResponseBody) -> Result<Self::Response, Error> {
+        match body {
+            ResponseBody::Data(data) => Ok(data),
+            ResponseBody::Raw(body) => codec::decode_call(&mut Cursor::new(body)),
+        }
+    }
 }
 
 pub struct Eval<'a, 'b, T: ?Sized> {
@@ -111,6 +158,19 @@ where
     #[inline(always)]
     fn decode_response_body(r#in: &mut Cursor<Vec<u8>>) -> Result<Self::Response, Error> {
         codec::decode_call(r#in)
+    }
+
+    #[inline(always)]
+    fn prepare_response_body(body: &[u8]) -> Result<ResponseBody, Error> {
+        codec::prepare_call_body(body)
+    }
+
+    #[inline(always)]
+    fn decode_prepared_response(body: ResponseBody) -> Result<Self::Response, Error> {
+        match body {
+            ResponseBody::Data(data) => Ok(data),
+            ResponseBody::Raw(body) => codec::decode_call(&mut Cursor::new(body)),
+        }
     }
 }
 

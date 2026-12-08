@@ -38,9 +38,7 @@ pub mod stream;
 pub mod tcp;
 pub mod tls;
 
-use std::cell::Cell;
 use std::collections::HashMap;
-use std::io::Cursor;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -49,7 +47,7 @@ use self::stream::Stream;
 use self::tcp::TcpStream;
 use self::tls::{TlsConnector, TlsStream};
 
-use super::protocol::api::{Call, Eval, Execute, Ping, Request};
+use super::protocol::api::{Call, Eval, Execute, Ping, Request, ResponseBody};
 use super::protocol::{self, Protocol, SyncIndex};
 use crate::error;
 use crate::error::BoxError;
@@ -128,10 +126,18 @@ impl State {
     }
 }
 
+/// A request waiting for its response.
+#[derive(Debug)]
+struct Waiter {
+    /// [`Request::prepare_response_body`] of the request.
+    prepare: fn(&[u8]) -> Result<ResponseBody, error::Error>,
+    tx: oneshot::Sender<Result<ResponseBody, ClientError>>,
+}
+
 #[derive(Debug)]
 struct ClientInner {
     protocol: Protocol,
-    awaiting_response: HashMap<SyncIndex, oneshot::Sender<Result<(), Arc<error::Error>>>>,
+    awaiting_response: HashMap<SyncIndex, Waiter>,
     state: State,
     /// The same tcp stream sender & receiver fibers a working with. Only stored
     /// here for closing.
@@ -322,47 +328,31 @@ impl AsClient for Client {
         );
 
         let (tx, rx) = oneshot::channel();
-        self.0.borrow_mut().awaiting_response.insert(sync, tx);
+        let waiter = Waiter {
+            prepare: R::prepare_response_body,
+            tx,
+        };
+        self.0.borrow_mut().awaiting_response.insert(sync, waiter);
         maybe_wake_sender(&self.0.borrow());
-        let received = Cell::new(false);
-        async {
-            let res = rx.await.expect("Channel should be open");
-            received.set(true);
-            if let Err(e) = res {
-                return Err(ClientError::ConnectionClosed(e));
-            }
+        // Cleanup `awaiting_response` entry in case of `send` future cancelation
+        // at this `.await`.
+        // `send` can be canceled for example with `Timeout`.
+        let body = rx
+            .on_drop(|| {
+                let _ = self.0.borrow_mut().awaiting_response.remove(&sync);
+            })
+            .await
+            .expect("Channel should be open")?;
+        R::decode_prepared_response(body).map_err(response_error)
+    }
+}
 
-            let res = self
-                .0
-                .borrow_mut()
-                .protocol
-                .take_response::<R>(sync)
-                .expect("Is present at this point");
-            let response = unwrap_ok_or!(res,
-                Err(error::Error::Remote(response)) => {
-                    return Err(ClientError::ErrorResponse(response));
-                }
-                Err(e) => {
-                    return Err(ClientError::ResponseDecode(e));
-                }
-            );
-
-            Ok(response)
-        }
-        // Cleanup in case of `send` future cancelation at the `.await` above,
-        // for example with `Timeout`. A response that has already come must
-        // not stay in the protocol; one that comes later is dropped by the
-        // receiver, as nobody waits for it.
-        .on_drop(|| {
-            if received.get() {
-                // The waiter is gone, and the response, if any, is taken.
-                return;
-            }
-            let mut client = self.0.borrow_mut();
-            let _ = client.awaiting_response.remove(&sync);
-            client.protocol.drop_response(sync);
-        })
-        .await
+/// Converts an error of preparing or decoding a response. A decoder may return
+/// an error the response carries.
+fn response_error(e: error::Error) -> ClientError {
+    match e {
+        error::Error::Remote(e) => ClientError::ErrorResponse(e),
+        e => ClientError::ResponseDecode(e),
     }
 }
 
@@ -420,7 +410,9 @@ macro_rules! handle_result {
                 let subscriptions: HashMap<_, _> = $client.awaiting_response.drain().collect();
                 for (_, subscription) in subscriptions {
                     // We don't care about errors at this point
-                    let _ = subscription.send(Err(err.clone()));
+                    let _ = subscription
+                        .tx
+                        .send(Err(ClientError::ConnectionClosed(err.clone())));
                 }
                 $client.state = State::ClosedWithError(err);
                 return;
@@ -528,19 +520,23 @@ async fn receiver(
         let message = &buf[start..start + size];
         start += size;
 
-        let result = client.protocol.process_incoming(&mut Cursor::new(message));
+        let result = client.protocol.process_incoming_slice(message);
         let result = handle_result!(client, result);
-        if let Some(sync) = result {
-            let subscription = client.awaiting_response.remove(&sync);
-            if let Some(subscription) = subscription {
-                subscription
-                    .send(Ok(()))
+        if let Some((sync, body)) = result {
+            if let Some(waiter) = client.awaiting_response.remove(&sync) {
+                // The body is taken out of `buf` here, because the next read
+                // overwrites it.
+                let response = match body {
+                    Ok(body) => (waiter.prepare)(body).map_err(response_error),
+                    Err(e) => Err(ClientError::ErrorResponse(e)),
+                };
+                waiter
+                    .tx
+                    .send(response)
                     .expect("cannot be closed at this point");
             } else {
-                // The request was cancelled, nobody is going to take the
-                // response.
+                // The request was cancelled, its response is not copied.
                 crate::say_warn!("received unwaited message for {sync:?}");
-                client.protocol.drop_response(sync);
             }
         }
 
@@ -553,7 +549,7 @@ async fn receiver(
 mod tests {
     use super::*;
     use crate::error::TarantoolErrorCode;
-    use crate::fiber::r#async::timeout::IntoTimeout as _;
+    use crate::fiber::r#async::timeout::{self, IntoTimeout as _};
     use crate::space::Space;
     use crate::test::util::listen_port;
     #[cfg(feature = "picodata")]
@@ -851,11 +847,7 @@ mod tests {
 
     #[crate::test(tarantool = "crate")]
     async fn cancelled_request_leaves_no_response() {
-        use crate::fiber::r#async::timeout;
-
         let client = test_client().await;
-        let responses = || client.0.borrow().protocol.responses_len();
-
         // The response comes after the request is cancelled.
         let err = client
             .eval("require('fiber').sleep(0.1)", &())
@@ -869,18 +861,112 @@ mod tests {
             .timeout(Duration::from_secs(3))
             .await
             .unwrap();
-        assert_eq!(responses(), 0);
+        assert!(client.0.borrow().awaiting_response.is_empty());
+    }
 
-        // The response has come, but the request is dropped before taking it.
-        let mut call = client.eval("return", &());
+    #[crate::test(tarantool = "crate")]
+    async fn request_dropped_after_its_response() {
+        let client = test_client().await;
+        let mut call = client.eval("return 1", &());
         assert!(futures::poll!(call.as_mut()).is_pending());
+        // The receiver hands the response over to the request.
         let deadline = fiber::clock().saturating_add(Duration::from_secs(3));
-        while responses() == 0 {
+        while !client.0.borrow().awaiting_response.is_empty() {
             assert!(fiber::clock() < deadline);
             fiber::sleep(Duration::from_millis(1));
         }
         drop(call);
-        assert_eq!(responses(), 0);
+        client.ping().timeout(Duration::from_secs(3)).await.unwrap();
+    }
+
+    /// A ping whose decoder returns an error, as if the response carried it.
+    struct RemoteErrorPing;
+
+    impl Request for RemoteErrorPing {
+        const TYPE: protocol::codec::IProtoType = protocol::codec::IProtoType::Ping;
+        type Response = ();
+
+        fn encode_body(&self, out: &mut impl std::io::Write) -> Result<(), error::Error> {
+            Ping.encode_body(out)
+        }
+
+        fn decode_response_body(
+            _: &mut std::io::Cursor<Vec<u8>>,
+        ) -> Result<Self::Response, error::Error> {
+            let e = BoxError::new(TarantoolErrorCode::ProcC, "from the decoder");
+            Err(error::Error::Remote(e))
+        }
+    }
+
+    #[crate::test(tarantool = "crate")]
+    async fn decoder_error_is_error_response() {
+        let client = test_client().await;
+        let err = client
+            .send(&RemoteErrorPing)
+            .timeout(Duration::from_secs(3))
+            .await
+            .unwrap_err();
+        let timeout::Error::Failed(ClientError::ErrorResponse(e)) = err else {
+            panic!("{err}");
+        };
+        assert_eq!(e.message(), "from the decoder");
+    }
+
+    /// Starts a server that answers the requests of one connection, without
+    /// auth, with the bodies in turn. Returns its port.
+    const FAKE_SERVER: &str = r#"
+        local bit = require('bit')
+        local msgpack = require('msgpack')
+        local socket = require('socket')
+        local bodies = {
+            '\xde\x00\x01\x30\x01', -- {DATA: 1} with a map16 header
+            '\x81\x30\x92\x01',      -- {DATA: [1, <missing>]}
+            '\x81\x30\x91\x2a',      -- {DATA: [42]}
+        }
+        local function size(n)
+            return string.char(0xce,
+                bit.band(bit.rshift(n, 24), 0xff), bit.band(bit.rshift(n, 16), 0xff),
+                bit.band(bit.rshift(n, 8), 0xff), bit.band(n, 0xff))
+        end
+        fake_iproto_server = socket.tcp_server('127.0.0.1', 0, function(s)
+            local salt = string.rep('A', 44)
+            s:write(string.rep(' ', 63) .. '\n' .. salt .. string.rep(' ', 19) .. '\n')
+            for _, body in ipairs(bodies) do
+                local len = s:read(5)
+                if len == nil or #len < 5 then return end
+                local header = msgpack.decode(s:read(msgpack.decode(len)))
+                local map = setmetatable({[0] = 0, [1] = header[1], [5] = 1},
+                    {__serialize = 'map'})
+                local response = msgpack.encode(map) .. body
+                s:write(size(#response) .. response)
+            end
+        end)
+        return fake_iproto_server:name().port
+    "#;
+
+    #[crate::test(tarantool = "crate")]
+    async fn malformed_response_fails_its_request_only() {
+        let lua = crate::lua_state();
+        let port: u16 = lua.eval(FAKE_SERVER).unwrap();
+        let client = Client::connect("127.0.0.1", port).await.unwrap();
+        for _ in 0..2 {
+            let err = client
+                .call("f", &())
+                .timeout(Duration::from_secs(3))
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(err, timeout::Error::Failed(ClientError::ResponseDecode(_))),
+                "{err}"
+            );
+        }
+        let tuple = client
+            .call("f", &())
+            .timeout(Duration::from_secs(3))
+            .await
+            .unwrap();
+        assert_eq!(tuple.decode::<(u8,)>().unwrap(), (42,));
+        lua.exec("fake_iproto_server:close()").unwrap();
     }
 
     #[crate::test(tarantool = "crate")]
