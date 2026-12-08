@@ -1463,6 +1463,28 @@ extern "C" {
     pub fn box_schema_version() -> u64;
 }
 
+/// A callback run by [`box_session_su_fiber`] with the effective user of the
+/// current fiber already switched to the target user. Has the `C` ABI: a
+/// panic unwinding out of it aborts the process, so the callback must not
+/// unwind (see [`crate::session::with_su`]).
+#[cfg(feature = "picodata")]
+pub type box_session_su_func = extern "C" fn(ctx: *mut c_void);
+
+#[cfg(feature = "picodata")]
+extern "C" {
+    /// Temporarily change the effective user of the current fiber to `uid`
+    /// (like the two-argument form of `box.session.su(user, func)`), run
+    /// `func(ctx)`, then restore the previously effective user. The session
+    /// user is not affected.
+    ///
+    /// Has the `C` ABI: nothing may unwind out of `func` or of this call.
+    ///
+    /// Calls `func` one time and returns 0. All errors are detected before
+    /// the call of `func`: then `func` is not called, `ctx` is not changed,
+    /// and the return value is -1.
+    pub fn box_session_su_fiber(uid: u32, func: box_session_su_func, ctx: *mut c_void) -> c_int;
+}
+
 // Session.
 #[cfg(feature = "picodata")]
 extern "C" {

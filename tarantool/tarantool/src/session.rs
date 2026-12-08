@@ -141,6 +141,10 @@ mod picodata {
 }
 
 use crate::error::Error;
+#[cfg(feature = "picodata")]
+use crate::error::TarantoolError;
+#[cfg(feature = "picodata")]
+use std::mem::ManuallyDrop;
 
 #[cfg(feature = "picodata")]
 pub use picodata::*;
@@ -148,6 +152,11 @@ pub use picodata::*;
 #[cfg(not(feature = "picodata"))]
 pub use vanilla::*;
 
+/// A guard restoring the original session user on drop.
+///
+/// Returned by [`su`]: the session user is switched immediately and restored
+/// when the guard is dropped.
+#[derive(Debug)]
 pub struct SuGuard {
     pub original_user_id: UserId,
 }
@@ -158,6 +167,14 @@ impl Drop for SuGuard {
     }
 }
 
+/// Change the user of the current **session** to `target_uid` and return a
+/// guard restoring it on drop.
+///
+/// This is the equivalent of the one-argument form of `box.session.su(user)`:
+/// the switch affects the whole session, so all requests of the same
+/// connection (including the ones served concurrently by other fibers, which
+/// is possible in picodata) run as `target_uid` until the guard is dropped.
+/// Prefer [`with_su`] unless a session-wide switch is intended.
 #[inline]
 pub fn su(target_uid: UserId) -> Result<SuGuard, Error> {
     let original_user_id = uid().expect("infallible with c api");
@@ -166,8 +183,67 @@ pub fn su(target_uid: UserId) -> Result<SuGuard, Error> {
     Ok(SuGuard { original_user_id })
 }
 
+/// Temporarily change the **effective** user of the current fiber to `uid`,
+/// run `f`, then restore the previously effective user. This is the
+/// equivalent of the two-argument form of `box.session.su(user, func)`: only
+/// the current fiber is affected, the session user is not, so concurrent
+/// requests of the same session (possible in picodata) keep their own
+/// effective user. See [`su`] for the session-wide variant.
+///
+/// The previous effective user is restored before this function returns,
+/// no matter how `f` returns: if the fiber is cancelled while `f` waits,
+/// the wait fails with the `FiberIsCancelled` error, which `f` observes as
+/// an ordinary return value, so the restore in the C code always runs.
+///
+/// Unwinding from the callback is prohibited and terminates the process.
+/// A panic out of `f` is not caught and does not propagate to the caller:
+/// the callback has the `C` ABI, so the process aborts. Under picodata the
+/// panic hook aborts it even before any unwinding starts. The same holds
+/// for an error raised by Lua code called from `f`.
+#[cfg(feature = "picodata")]
 #[inline]
-pub fn with_su<T>(uid: UserId, f: impl FnOnce() -> T) -> Result<T, Error> {
-    let _su = su(uid)?;
-    Ok(f())
+pub fn with_su<T, F>(uid: UserId, f: F) -> Result<T, Error>
+where
+    F: FnOnce() -> T,
+{
+    let mut out = None;
+    with_su_impl(uid, || out = Some(f()))?;
+    // A panic out of `f` does not come back here, so `out` is set.
+    Ok(out.expect("with_su: closure did not run"))
+}
+
+/// Call [`box_session_su_fiber`] with `f` as the closure of the callback.
+///
+/// This is a separate function because the type of a closure cannot be
+/// written: here the type of `f` is the generic parameter `C`, thus the
+/// trampoline can cast `ctx` to it.
+///
+/// [`box_session_su_fiber`]: crate::ffi::tarantool::box_session_su_fiber
+#[cfg(feature = "picodata")]
+#[inline]
+fn with_su_impl<C: FnOnce()>(uid: UserId, f: C) -> Result<(), Error> {
+    extern "C" fn trampoline<C: FnOnce()>(ctx: *mut std::ffi::c_void) {
+        // SAFETY: `ctx` points to the `ManuallyDrop` of the caller, which
+        // is live for the whole call. `box_session_su_fiber` calls the
+        // callback one time, so the closure is still in it.
+        let f = unsafe { ManuallyDrop::take(&mut *ctx.cast::<ManuallyDrop<C>>()) };
+        // A panic out of the call of `f` drops `f` here, thus the
+        // destructors of its captures run one time.
+        f();
+    }
+    let mut f = ManuallyDrop::new(f);
+    // SAFETY: `ctx` points to `f`, which is live for the whole call.
+    // `box_session_su_fiber` calls the callback one time.
+    let rc = unsafe {
+        crate::ffi::tarantool::box_session_su_fiber(uid, trampoline::<C>, (&raw mut f).cast())
+    };
+    if rc < 0 {
+        let err = TarantoolError::last();
+        // SAFETY: the C code returned an error before it called the
+        // callback, so the closure is still in `f`. `ManuallyDrop` does not
+        // drop it: do it here.
+        unsafe { ManuallyDrop::drop(&mut f) };
+        return Err(Error::Tarantool(err));
+    }
+    Ok(())
 }
