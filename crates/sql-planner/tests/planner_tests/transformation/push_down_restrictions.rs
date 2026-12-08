@@ -182,15 +182,13 @@ fn top_where(plan: &Plan) -> NodeId {
 
 #[test]
 fn an_or_over_one_join_operand_enters_the_on() {
-    // The OR reads `t` only. It moves into the ON of the inner join, next to
-    // the pins enrichment puts there; AddMotions takes it below a Motion over
-    // `t`, if one is added.
-    let plan = run_push_down(
-        r#"SELECT * FROM "t" JOIN "t2" ON "t"."a" = "t2"."e" WHERE "t"."b" = 1 OR "t"."c" = 2"#,
-    );
-    assert_snapshot!(logical(&plan), @r"
+    // The OR reads `t` only. It moves into the empty ON of the inner join;
+    // AddMotions takes it below a Motion over `t`, if one is added.
+    let plan =
+        run_push_down(r#"SELECT * FROM "t" JOIN "t2" ON true WHERE "t"."b" = 1 OR "t"."c" = 2"#);
+    assert_snapshot!(logical(&plan), @"
     projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d, t2.e::int -> e, t2.f::int -> f, t2.g::int -> g, t2.h::int -> h)
-      join on ((t.a::int = t2.e::int and (t.b::int = 1::int or t.c::int = 2::int)))
+      join on (t.b::int = 1::int or t.c::int = 2::int)
         scan t
         scan t2
     ");
@@ -198,15 +196,52 @@ fn an_or_over_one_join_operand_enters_the_on() {
 
 #[test]
 fn an_or_over_both_join_operands_enters_the_on() {
-    // The OR becomes a join clause in the ON of the inner join.
-    let plan = run_push_down(
-        r#"SELECT * FROM "t" JOIN "t2" ON "t"."a" = "t2"."e" WHERE "t"."b" = 1 OR "t2"."f" = 2"#,
-    );
-    assert_snapshot!(logical(&plan), @r"
+    // The OR becomes a join clause in the empty ON of the inner join.
+    let plan =
+        run_push_down(r#"SELECT * FROM "t" JOIN "t2" ON true WHERE "t"."b" = 1 OR "t2"."f" = 2"#);
+    assert_snapshot!(logical(&plan), @"
     projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d, t2.e::int -> e, t2.f::int -> f, t2.g::int -> g, t2.h::int -> h)
-      join on ((t.a::int = t2.e::int and (t.b::int = 1::int or t2.f::int = 2::int)))
+      join on (t.b::int = 1::int or t2.f::int = 2::int)
         scan t
         scan t2
+    ");
+}
+
+#[test]
+fn an_or_takes_a_place_only_alone() {
+    // DNF multiplies the branches of the conjuncts of one condition, so an OR
+    // goes only to a place with no conjunct, and nothing joins an OR: each
+    // stays here.
+    for query in [
+        r#"SELECT * FROM "t" JOIN "t2" ON "t"."a" = "t2"."e" WHERE "t"."b" = 1 OR "t"."c" = 2"#,
+        r#"SELECT * FROM (SELECT * FROM "t" WHERE "d" > 0) AS "s"
+           WHERE "s"."b" = 1 OR "s"."c" = 2"#,
+        r#"SELECT * FROM (SELECT * FROM "t" WHERE "b" = 1 OR "c" = 2) AS "s"
+           WHERE "s"."d" > 0"#,
+    ] {
+        let before = logical(&sql_to_ir_without_bind(query, &[]));
+        assert_eq!(logical(&run_push_down(query)), before, "{query}");
+    }
+}
+
+#[test]
+fn ors_of_two_owners_share_no_place() {
+    // Both ORs would go to the empty filter over `t`: the one of the inner
+    // WHERE does, the outer one stays.
+    let plan = run_push_down(
+        r#"SELECT * FROM (SELECT * FROM (SELECT * FROM "t") AS "u"
+                          WHERE "u"."b" = 1 OR "u"."c" = 2) AS "s"
+           WHERE "s"."d" = 3 OR "s"."a" = 4"#,
+    );
+    assert_snapshot!(logical(&plan), @"
+    projection (s.a::int -> a, s.b::int -> b, s.c::int -> c, s.d::int -> d)
+      selection (s.d::int = 3::int or s.a::int = 4::int)
+        scan s
+          projection (u.a::int -> a, u.b::int -> b, u.c::int -> c, u.d::int -> d)
+            scan u
+              projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d)
+                selection (t.b::int = 1::int or t.c::int = 2::int)
+                  scan t
     ");
 }
 
@@ -225,33 +260,35 @@ fn a_one_sided_or_stays_in_the_on() {
 }
 
 #[test]
-fn conjuncts_about_one_operand_stay_together_in_the_on() {
-    // Both ORs and the plain comparison read `t` only: they move together into
-    // the ON of the inner join right under the WHERE.
+fn an_or_shares_no_place_with_other_conjuncts() {
+    // Both ORs and the comparison read `t` only. An OR takes a place only
+    // alone, and the first OR alone in the ON would be checked after the later
+    // conjuncts on `t`, which it may guard: all stay.
     let plan = run_push_down(
         r#"SELECT * FROM "t" JOIN "t2" ON true
            WHERE ("t"."b" = 1 OR "t"."c" = 2) AND ("t"."d" = 3 OR "t"."b" = 4) AND "t"."c" > 5"#,
     );
-    assert_snapshot!(logical(&plan), @r"
+    assert_snapshot!(logical(&plan), @"
     projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d, t2.e::int -> e, t2.f::int -> f, t2.g::int -> g, t2.h::int -> h)
-      join on (((t.b::int = 1::int or t.c::int = 2::int) and (t.d::int = 3::int or t.b::int = 4::int) and t.c::int > 5::int))
-        scan t
-        scan t2
+      selection (((t.b::int = 1::int or t.c::int = 2::int) and (t.d::int = 3::int or t.b::int = 4::int) and t.c::int > 5::int))
+        join on (true::bool)
+          scan t
+          scan t2
     ");
 }
 
 #[test]
 fn an_existing_selection_is_reused() {
-    // The subquery already filters `t`: the OR joins that filter.
+    // The subquery already filters `t`: the comparison joins that filter.
     let plan = run_push_down(
         r#"SELECT * FROM (SELECT * FROM "t" WHERE "d" > 0) AS "s"
-           WHERE "s"."b" = 1 OR "s"."c" = 2"#,
+           WHERE "s"."b" > 1"#,
     );
-    assert_snapshot!(logical(&plan), @r"
+    assert_snapshot!(logical(&plan), @"
     projection (s.a::int -> a, s.b::int -> b, s.c::int -> c, s.d::int -> d)
       scan s
         projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d)
-          selection ((t.d::int > 0::int and (t.b::int = 1::int or t.c::int = 2::int)))
+          selection ((t.d::int > 0::int and t.b::int > 1::int))
             scan t
     ");
 }
@@ -396,20 +433,21 @@ fn a_union_is_not_crossed() {
 #[test]
 fn an_or_with_an_in_subquery_moves_with_its_subquery() {
     // The subquery is uncorrelated: the OR's columns pick `t`, and the `IN`
-    // body moves with it. The subquery's own filter is already the lowest.
+    // body moves with it. The second OR stays: two ORs share no place.
     let plan = run_push_down(
         r#"SELECT * FROM (SELECT * FROM "t") AS "t" JOIN "t2" ON true
            WHERE ("t"."b" = 1 OR "t"."a" IN (SELECT "e" FROM "t2" AS "x" WHERE "x"."f" = 1 OR "x"."g" = 2))
              AND ("t"."c" = 1 OR "t"."d" = 2)"#,
     );
-    assert_snapshot!(logical(&plan), @r"
+    assert_snapshot!(logical(&plan), @"
     projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d, t2.e::int -> e, t2.f::int -> f, t2.g::int -> g, t2.h::int -> h)
-      join on (true::bool)
-        scan t
-          projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d)
-            selection (((t.b::int = 1::int or t.a::int in ROW($0)) and (t.c::int = 1::int or t.d::int = 2::int)))
-              scan t
-        scan t2
+      selection (t.c::int = 1::int or t.d::int = 2::int)
+        join on (true::bool)
+          scan t
+            projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d)
+              selection (t.b::int = 1::int or t.a::int in ROW($0))
+                scan t
+          scan t2
     subquery $0:
       scan
         projection (x.e::int -> e)
@@ -441,13 +479,13 @@ fn an_inner_join_operand_takes_the_or_in_its_own_on() {
     // An operand that is itself a join cannot be wrapped, so an OR over both
     // operands of the lower join lands in that join's ON.
     let plan = run_push_down(
-        r#"SELECT * FROM "t" JOIN "t2" ON "t"."a" = "t2"."e" JOIN "t2" AS "x"
+        r#"SELECT * FROM "t" JOIN "t2" ON true JOIN "t2" AS "x"
            ON "t"."b" = 1 OR "t2"."f" = 2"#,
     );
-    assert_snapshot!(logical(&plan), @r"
+    assert_snapshot!(logical(&plan), @"
     projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d, t2.e::int -> e, t2.f::int -> f, t2.g::int -> g, t2.h::int -> h, x.e::int -> e, x.f::int -> f, x.g::int -> g, x.h::int -> h)
       join on (true::bool)
-        join on ((t.a::int = t2.e::int and (t.b::int = 1::int or t2.f::int = 2::int)))
+        join on (t.b::int = 1::int or t2.f::int = 2::int)
           scan t
           scan t2
         scan t2 -> x
@@ -631,13 +669,13 @@ fn one_body_of_a_not_in_is_listed_once_at_its_new_owner() {
 fn a_subquery_clause_joins_an_existing_selection() {
     let plan = run_push_down(
         r#"SELECT * FROM (SELECT * FROM "t" WHERE "d" > 0) AS "s"
-           WHERE "s"."b" IN (SELECT "e" FROM "t2") OR "s"."c" = 1"#,
+           WHERE "s"."b" IN (SELECT "e" FROM "t2")"#,
     );
-    assert_snapshot!(logical(&plan), @r"
+    assert_snapshot!(logical(&plan), @"
     projection (s.a::int -> a, s.b::int -> b, s.c::int -> c, s.d::int -> d)
       scan s
         projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d)
-          selection ((t.d::int > 0::int and (t.b::int in ROW($0) or t.c::int = 1::int)))
+          selection ((t.d::int > 0::int and t.b::int in ROW($0)))
             scan t
     subquery $0:
       scan
@@ -651,11 +689,11 @@ fn a_subquery_clause_over_both_operands_enters_the_on() {
     // The clause moves into the ON of the inner join with its subquery.
     let plan = run_push_down(
         r#"SELECT * FROM "t" JOIN "t2" ON "t"."a" = "t2"."e"
-           WHERE "t"."b" IN (SELECT "e" FROM "t2" AS "x") OR "t2"."f" = 1"#,
+           WHERE "t"."b" + "t2"."f" IN (SELECT "e" FROM "t2" AS "x")"#,
     );
-    assert_snapshot!(logical(&plan), @r"
+    assert_snapshot!(logical(&plan), @"
     projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d, t2.e::int -> e, t2.f::int -> f, t2.g::int -> g, t2.h::int -> h)
-      join on ((t.a::int = t2.e::int and (t.b::int in ROW($0) or t2.f::int = 1::int)))
+      join on ((t.a::int = t2.e::int and t.b::int + t2.f::int in ROW($0)))
         scan t
         scan t2
     subquery $0:
@@ -945,20 +983,20 @@ fn a_long_not_in_relocates_each_column_on_its_own() {
 
 #[test]
 fn components_and_independent_conjuncts_keep_their_order_at_a_common_place() {
-    // Two `NOT IN` with an independent OR between them all land on `t`: there
-    // they keep the WHERE order.
+    // Two `NOT IN` with an independent comparison between them all land on
+    // `t`: there they keep the WHERE order.
     let plan = run_push_down(
         r#"SELECT * FROM (SELECT * FROM "t") AS "t" JOIN "t2" ON true
            WHERE NOT ((SELECT max("e") FROM "t2" AS "x") IN ("t"."a", "t"."b"))
-             AND ("t"."c" = 1 OR "t"."d" = 2)
+             AND "t"."c" > 1
              AND NOT ((SELECT max("f") FROM "t2" AS "y") IN ("t"."c", "t"."d"))"#,
     );
-    assert_snapshot!(logical(&plan), @r"
+    assert_snapshot!(logical(&plan), @"
     projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d, t2.e::int -> e, t2.f::int -> f, t2.g::int -> g, t2.h::int -> h)
       join on (true::bool)
         scan t
           projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d)
-            selection ((not ROW($1) in ROW(t.a::int, t.b::int) and (t.c::int = 1::int or t.d::int = 2::int) and not ROW($0) in ROW(t.c::int, t.d::int)))
+            selection ((not ROW($1) in ROW(t.a::int, t.b::int) and t.c::int > 1::int and not ROW($0) in ROW(t.c::int, t.d::int)))
               scan t
         scan t2
     subquery $0:
@@ -1031,7 +1069,7 @@ fn a_shared_body_moved_into_the_on_gets_its_motion_there() {
 
 #[test]
 fn a_subquery_moved_into_the_on_of_a_pinned_join_stays_in_place() {
-    // The OR reads both operands and enters the ON. The join is pinned by
+    // The clause reads both operands and enters the ON. The join is pinned by
     // `x.a = 1` after the Motion of its inner child, Segment or Full, and the
     // subquery reads that bucket: it runs there without a Motion, as it would
     // in the WHERE.
@@ -1042,10 +1080,10 @@ fn a_subquery_moved_into_the_on_of_a_pinned_join_stays_in_place() {
     };
     assert_snapshot!(optimized(
         "SELECT x.a FROM t5 x JOIN t5 y ON x.a = y.b \
-         WHERE x.a = 1 AND (y.a IN (SELECT b FROM t5 WHERE a = 1) OR x.b = 2)"
-    ), @r"
+         WHERE x.a = 1 AND y.a + x.b IN (SELECT b FROM t5 WHERE a = 1)"
+    ), @"
     projection (x.a::int -> a)
-      join on ((ROW(x.a::int, y.b::int) = ROW(1::int, 1::int) and y.a::int in ROW($0)) or ROW(x.a::int, x.b::int, y.b::int) = ROW(1::int, 2::int, 1::int))
+      join on ((ROW(y.b::int, x.a::int) = ROW(1::int, 1::int) and y.a::int + x.b::int in ROW($0)))
         scan t5 -> x
         motion [policy: segment([ref(b)]), program: ReshardIfNeeded]
           projection (y.bucket_id::int -> bucket_id, y.a::int -> a, y.b::int -> b)
@@ -1059,10 +1097,10 @@ fn a_subquery_moved_into_the_on_of_a_pinned_join_stays_in_place() {
     ");
     assert_snapshot!(optimized(
         "SELECT x.a FROM t5 x JOIN t5 y ON x.b = y.b \
-         WHERE x.a = 1 AND (y.a IN (SELECT b FROM t5 WHERE a = 1) OR x.b = 2)"
-    ), @r"
+         WHERE x.a = 1 AND y.a + x.b IN (SELECT b FROM t5 WHERE a = 1)"
+    ), @"
     projection (x.a::int -> a)
-      join on ((x.b::int = y.b::int and x.a::int = 1::int and y.a::int in ROW($0)) or (x.b::int = y.b::int and ROW(x.a::int, x.b::int) = ROW(1::int, 2::int)))
+      join on ((x.b::int = y.b::int and x.a::int = 1::int and y.a::int + x.b::int in ROW($0)))
         scan t5 -> x
         motion [policy: full, program: ReshardIfNeeded]
           projection (y.bucket_id::int -> bucket_id, y.a::int -> a, y.b::int -> b)
@@ -1212,19 +1250,19 @@ mod subquery_lists {
 
     #[test]
     fn a_receiving_filter_keeps_its_list_and_appends_new_bodies() {
-        // The OR joins the inner WHERE, which lists p, q: r and u follow
-        // them in the order the OR names them.
+        // The conjuncts join the inner WHERE, which lists p, q: r and u
+        // follow them in the order the query names them.
         let plan = run_push_down(
             r#"SELECT * FROM (SELECT * FROM "t"
                               WHERE "t"."c" IN (SELECT "e" FROM "t2" AS "p")
                                 AND "t"."d" IN (SELECT "e" FROM "t2" AS "q")) AS "s"
-               WHERE "s"."a" IN (SELECT "e" FROM "t2" AS "r") OR "s"."b" IN (SELECT "e" FROM "t2" AS "u")"#,
+               WHERE "s"."a" IN (SELECT "e" FROM "t2" AS "r") AND "s"."b" IN (SELECT "e" FROM "t2" AS "u")"#,
         );
-        assert_snapshot!(logical(&plan), @r"
+        assert_snapshot!(logical(&plan), @"
         projection (s.a::int -> a, s.b::int -> b, s.c::int -> c, s.d::int -> d)
           scan s
             projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d)
-              selection ((t.c::int in ROW($3) and t.d::int in ROW($2) and (t.a::int in ROW($1) or t.b::int in ROW($0))))
+              selection ((t.c::int in ROW($3) and t.d::int in ROW($2) and t.a::int in ROW($1) and t.b::int in ROW($0)))
                 scan t
         subquery $0:
           scan
@@ -1254,13 +1292,13 @@ mod subquery_lists {
             r#"SELECT * FROM (SELECT * FROM "t"
                               WHERE "t"."c" IN (SELECT "e" FROM "t2" AS "p")
                                 AND "t"."d" IN (SELECT "e" FROM "t2" AS "q")) AS "s"
-               WHERE "s"."a" = 1 OR "s"."b" = 2"#,
+               WHERE "s"."a" > 1"#,
         );
-        assert_snapshot!(logical(&plan), @r"
+        assert_snapshot!(logical(&plan), @"
         projection (s.a::int -> a, s.b::int -> b, s.c::int -> c, s.d::int -> d)
           scan s
             projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d)
-              selection ((t.c::int in ROW($1) and t.d::int in ROW($0) and (t.a::int = 1::int or t.b::int = 2::int)))
+              selection ((t.c::int in ROW($1) and t.d::int in ROW($0) and t.a::int > 1::int))
                 scan t
         subquery $0:
           scan
@@ -1280,20 +1318,20 @@ mod subquery_lists {
 #[test]
 fn a_clause_sharing_one_reference_node_enters_the_on() {
     // The expanded IN list repeats its needle `t1.c` through one shared
-    // reference node. The clause reads `t1` only and moves into the ON of
-    // the inner join right under the WHERE.
+    // reference node. The clause reads `t1` only and moves into the empty ON
+    // of the inner join right under the WHERE.
     let plan = push_down(sql_to_ir_without_bind(
-        r#"SELECT t1.c AS c0, t1.b AS c1 FROM t2 AS t0 JOIN t AS t1 ON t1.b = t0.e
+        r#"SELECT t1.c AS c0, t1.b AS c1 FROM t2 AS t0 JOIN t AS t1 ON true
            WHERE t1.c IN ($1, t1.c, t1.a, $2, t1.c) OR t1.b >= t1.a
            ORDER BY c0 ASC, c1 DESC NULLS FIRST"#,
         &[DerivedType::new(UnrestrictedType::Integer); 2],
     ));
-    assert_snapshot!(logical(&plan), @r"
+    assert_snapshot!(logical(&plan), @"
     projection (c0::int, c1::int)
       order by (c0::int asc, not c1::int is null, c1::int desc)
         scan
           projection (t1.c::int -> c0, t1.b::int -> c1)
-            join on ((t1.b::int = t0.e::int and (t1.c::int = $1::int or t1.c::int = t1.c::int or t1.c::int = t1.a::int or t1.c::int = $2::int or t1.c::int = t1.c::int or t1.b::int >= t1.a::int)))
+            join on (t1.c::int = $1::int or t1.c::int = t1.c::int or t1.c::int = t1.a::int or t1.c::int = $2::int or t1.c::int = t1.c::int or t1.b::int >= t1.a::int)
               scan t2 -> t0
               scan t -> t1
     ");

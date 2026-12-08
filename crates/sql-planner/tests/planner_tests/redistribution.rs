@@ -1969,35 +1969,21 @@ fn sq_in_list_of_joined_keys_takes_segment() {
     WHERE (SELECT b FROM t5 WHERE a = 3) IN (t1.a, t2.a)"#;
     let plan = sql_to_optimized_ir(input, vec![]);
 
-    // Push-down makes the `IN` over both operands a join clause.
-    if cfg!(feature = "enrich_restrictions") {
-        insta::assert_snapshot!(explain_logical(&plan).unwrap(), @r"
-        projection (t1.a::int -> a)
-          join on ((t1.a::int = t2.a::int and ROW($0) = t1.a::int) or (t1.a::int = t2.a::int and ROW($0) = t2.a::int))
-            scan t5 -> t1
-            scan t5 -> t2
-        subquery $0:
-          motion [policy: segment([ref(b)]), program: ReshardIfNeeded]
-            scan
-              projection (t5.b::int -> b)
-                selection (t5.a::int = 3::int)
-                  scan t5
-        ");
-    } else {
-        insta::assert_snapshot!(explain_logical(&plan).unwrap(), @r"
-        projection (t1.a::int -> a)
-          selection (ROW($0) in ROW(t1.a::int, t2.a::int))
-            join on (t1.a::int = t2.a::int)
-              scan t5 -> t1
-              scan t5 -> t2
-        subquery $0:
-          motion [policy: segment([ref(b)]), program: ReshardIfNeeded]
-            scan
-              projection (t5.b::int -> b)
-                selection (t5.a::int = 3::int)
-                  scan t5
-        ");
-    }
+    // The `IN` over both operands is an `OR`: it stays in the `WHERE`, as the
+    // `ON` holds the join key.
+    insta::assert_snapshot!(explain_logical(&plan).unwrap(), @"
+    projection (t1.a::int -> a)
+      selection (ROW($0) in ROW(t1.a::int, t2.a::int))
+        join on (t1.a::int = t2.a::int)
+          scan t5 -> t1
+          scan t5 -> t2
+    subquery $0:
+      motion [policy: segment([ref(b)]), program: ReshardIfNeeded]
+        scan
+          projection (t5.b::int -> b)
+            selection (t5.a::int = 3::int)
+              scan t5
+    ");
 }
 
 /// The inner child is resharded by the join key, and the subquery matches it

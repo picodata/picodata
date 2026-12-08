@@ -21,7 +21,9 @@
 //!   never hosts;
 //! - a node with several parents (a shared body) is neither changed nor
 //!   descended into, an expression subquery body is never entered, and a new
-//!   filter goes only on an edge [`Plan::new_filter_placement`] supports.
+//!   filter goes only on an edge [`Plan::new_filter_placement`] supports;
+//! - a conjunct with an `OR` goes only to a place with no conjunct, and
+//!   nothing goes to a place with an `OR`, see [`Plan::keep_chains`].
 //!
 //! The last valid place on the way wins; with none, the conjunct stays.
 //!
@@ -57,12 +59,13 @@ use crate::ir::operator::JoinKind;
 use crate::ir::subtree_cloner::SubtreeCloner;
 use crate::ir::transformation::equality_facts::{EqualityFacts, Slot, SourceTerm};
 use crate::ir::transformation::placement::{Dropped, Grouped, PlaceKey, PlaceOrder, Placement};
-use crate::ir::transformation::restriction::RestrictInfo;
+use crate::ir::transformation::restriction::{RestrictInfo, Restrictions};
 use crate::ir::transformation::PlanningState;
 use crate::ir::tree::traversal::{PostOrder, REL_CAPACITY};
 use crate::ir::Plan;
 use ahash::{AHashMap, AHashSet};
 use smallvec::SmallVec;
+use std::collections::hash_map::Entry;
 
 /// Each column a clause reads, as `(at its owner, at the current place)`.
 type Remap = SmallVec<[(Slot, Slot); 2]>;
@@ -435,6 +438,39 @@ impl Plan {
         if conjuncts.iter().all(|conjunct| conjunct.plan.is_none()) {
             return Ok(planned);
         }
+        self.cancel_moves(restrictions, state, &planned.plans, &mut conjuncts)?;
+        // Each conjunct in its owner's order, so the new owner keeps it.
+        planned.moves = conjuncts
+            .into_iter()
+            .filter_map(|conjunct| {
+                Some(Move {
+                    owner: conjunct.owner,
+                    clause: conjunct.clause,
+                    index: conjunct.index,
+                    rank: conjunct.rank,
+                    plan: conjunct.plan?,
+                })
+            })
+            .collect();
+        Ok(planned)
+    }
+
+    /// Cancel the planned moves that break a rule: [`Plan::keep_chains`] and
+    /// then [`Plan::keep_order`].
+    ///
+    /// # Errors
+    /// - Reading a node fails.
+    // Not inlined: `plan_push_down` has little stack frame to spare.
+    #[inline(never)]
+    fn cancel_moves(
+        &self,
+        restrictions: &Restrictions,
+        state: &PlanningState,
+        plans: &[ComponentPlan],
+        conjuncts: &mut [Conjunct],
+    ) -> Result<(), SbroadError> {
+        // Before the order: a move cancelled here may guard another one.
+        self.keep_chains(restrictions, plans, conjuncts)?;
         // Only a moving guard can be cancelled, and only guards' tables are
         // read: those of every guard, a staying one may block a move.
         if conjuncts
@@ -455,22 +491,77 @@ impl Plan {
                     index += 1;
                 }
             }
-            Self::keep_order(&state.place_order, &planned.plans, &mut conjuncts);
+            Self::keep_order(&state.place_order, plans, conjuncts);
         }
-        // Each conjunct in its owner's order, so the new owner keeps it.
-        planned.moves = conjuncts
-            .into_iter()
-            .filter_map(|conjunct| {
-                Some(Move {
-                    owner: conjunct.owner,
-                    clause: conjunct.clause,
-                    index: conjunct.index,
-                    rank: conjunct.rank,
-                    plan: conjunct.plan?,
-                })
-            })
-            .collect();
-        Ok(planned)
+        Ok(())
+    }
+
+    /// Cancel the moves that would put a conjunct with an `OR` into one
+    /// condition with another conjunct. DNF turns a condition into the
+    /// product of the chains of its conjuncts: the bucket discovery walks
+    /// each chain, and past its limit of chains the condition routes nothing.
+    /// So a component with an `OR` moves only to a place with no conjunct,
+    /// and no component moves to a place with an `OR`: no conjunct is
+    /// repeated in its new place more often than in its old one. A place
+    /// counts with its conjuncts as they are, those yet to leave too, and
+    /// with the components let in before, in the order of the plans; a move
+    /// cancelled later only takes conjuncts away.
+    ///
+    /// # Errors
+    /// - Reading an expression node fails.
+    fn keep_chains(
+        &self,
+        restrictions: &Restrictions,
+        plans: &[ComponentPlan],
+        conjuncts: &mut [Conjunct],
+    ) -> Result<(), SbroadError> {
+        // Per plan: whether one of its conjuncts has an `OR`.
+        let mut branches: SmallVec<[bool; 8]> = SmallVec::from_elem(false, plans.len());
+        for conjunct in conjuncts.iter() {
+            if let Some(plan) = conjunct.plan {
+                if !branches[plan] {
+                    branches[plan] = self.has_dnf_branches(conjunct.clause)?;
+                }
+            }
+        }
+        // Per place: whether it has a conjunct, and one with an `OR`.
+        let mut places: AHashMap<Placement, (bool, bool)> = AHashMap::with_capacity(plans.len());
+        let mut stays: SmallVec<[bool; 8]> = SmallVec::from_elem(false, plans.len());
+        for (index, plan) in plans.iter().enumerate() {
+            let (filled, has_or) = match places.entry(plan.placement) {
+                Entry::Occupied(entry) => entry.into_mut(),
+                Entry::Vacant(entry) => {
+                    let mut place = (false, false);
+                    if let Placement::ExistingSelection(owner) | Placement::InnerJoinOn(owner) =
+                        plan.placement
+                    {
+                        if let Some(restriction) = restrictions.for_rel(owner) {
+                            // A bare `true`, as in `ON true`, is no conjunct.
+                            for info in restriction.clauses() {
+                                if self.is_true(info.clause()) {
+                                    continue;
+                                }
+                                place.0 = true;
+                                place.1 = place.1 || self.has_dnf_branches(info.clause())?;
+                            }
+                        }
+                    }
+                    entry.insert(place)
+                }
+            };
+            if *has_or || (branches[index] && *filled) {
+                stays[index] = true;
+            } else {
+                *filled = true;
+                *has_or = branches[index];
+            }
+        }
+        for conjunct in conjuncts.iter_mut() {
+            if conjunct.plan.is_some_and(|plan| stays[plan]) {
+                conjunct.plan = None;
+            }
+        }
+        Ok(())
     }
 
     /// Cancel the moves that would let a conjunct be checked before one the

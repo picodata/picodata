@@ -2509,7 +2509,7 @@ fn exec_plan_motion_input_keeps_long_in_lists() {
     let sql = format!(
         r#"SELECT t1."id" FROM "test_space" AS t1
         JOIN "test_space" AS t2 ON t1."sysFrom" = t2."sysFrom"
-            AND t2."sys_op" IN ({list}) AND t2."id" IN ({list}) AND t1."id" IN ({list})"#
+            AND t2."id" IN ({list}) AND t1."id" IN ({list})"#
     );
     let coordinator = RouterRuntimeMock::new();
     let mut query = ExecutingQuery::from_text_and_params(&coordinator, &sql, vec![]).unwrap();
@@ -2529,11 +2529,6 @@ fn exec_plan_motion_input_keeps_long_in_lists() {
     let input =
         get_sql_from_execution_plan(query.get_exec_plan(), root, Snapshot::Oldest, TEMPLATE);
     assert!(
-        input.pattern.contains(r#""sys_op" in ("#),
-        "{}",
-        input.pattern
-    );
-    assert!(
         input.pattern.contains(r#""t2"."id" in ("#),
         "{}",
         input.pattern
@@ -2548,5 +2543,84 @@ fn exec_plan_motion_input_keeps_long_in_lists() {
     let top = get_sql_from_execution_plan(exec_plan, top_id, Snapshot::Oldest, TEMPLATE);
     assert!(top.pattern.contains(r#""id" in ("#), "{}", top.pattern);
     assert!(!top.pattern.contains(" or "), "{}", top.pattern);
-    assert!(!top.pattern.contains(r#""sys_op""#), "{}", top.pattern);
+}
+
+/// A value list goes below a Motion only alone: with another conjunct there,
+/// DNF would repeat that one in each of the list's branches.
+#[cfg(feature = "enrich_restrictions")]
+#[test]
+fn exec_plan_motion_input_takes_a_value_list_only_alone() {
+    for clauses in [
+        r#"t2."sys_op" IN (1, 2, 3) AND t2."id" IN (1, 2, 3)"#,
+        r#"t2."sys_op" > 1 AND t2."id" IN (1, 2, 3)"#,
+    ] {
+        let sql = format!(
+            r#"SELECT t1."id" FROM "test_space" AS t1
+            JOIN "test_space" AS t2 ON t1."sysFrom" = t2."sysFrom" AND {clauses}"#
+        );
+        let coordinator = RouterRuntimeMock::new();
+        let query = ExecutingQuery::from_text_and_params(&coordinator, &sql, vec![]).unwrap();
+        let motion_id = query.get_motion_id(0, 0);
+        let root = query
+            .get_exec_plan()
+            .get_ir_plan()
+            .get_motion_subtree_root(motion_id)
+            .unwrap();
+        let input =
+            get_sql_from_execution_plan(query.get_exec_plan(), root, Snapshot::Oldest, TEMPLATE);
+        assert!(!input.pattern.contains(" in ("), "{}", input.pattern);
+    }
+}
+
+/// Push-down keeps a value list out of a condition that already has one: DNF
+/// would multiply their branches past its limit, and the query would read
+/// every bucket.
+#[cfg(feature = "enrich_restrictions")]
+#[test]
+fn value_lists_keep_their_route_after_push_down() {
+    let list = |n: i64| {
+        (1..=n)
+            .map(|i| i.to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let buckets = |sql: &str| {
+        let coordinator = RouterRuntimeMock::new();
+        let mut query = ExecutingQuery::from_text_and_params(&coordinator, sql, vec![]).unwrap();
+        let top = query.get_exec_plan().get_ir_plan().get_top().unwrap();
+        query.bucket_discovery(top).unwrap()
+    };
+    for (keys, sql) in [
+        (
+            23,
+            format!(
+                "SELECT l.a FROM t5 l JOIN t5 r ON l.a = r.a AND r.b IN ({}) \
+                 WHERE l.a IN ({})",
+                list(23),
+                list(23)
+            ),
+        ),
+        (
+            100,
+            format!(
+                "SELECT l.a FROM t5 l JOIN t5 r ON l.a = r.a AND r.b IN ({}) \
+                 WHERE l.a IN ({})",
+                list(6),
+                list(100)
+            ),
+        ),
+        (
+            30,
+            format!(
+                "SELECT s.a FROM (SELECT a, b FROM t5 WHERE b IN ({})) s \
+                 WHERE s.a IN ({})",
+                list(30),
+                list(30)
+            ),
+        ),
+    ] {
+        let expected = buckets(&format!("SELECT a FROM t5 WHERE a IN ({})", list(keys)));
+        assert!(matches!(expected, Buckets::Filtered(_)), "{expected}");
+        assert_eq!(buckets(&sql), expected, "{sql}");
+    }
 }
