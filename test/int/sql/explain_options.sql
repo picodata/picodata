@@ -63,12 +63,11 @@ buckets <= [1-3000]
 │ 2. Query (WHOLE STORAGE) │
 ╰──────────────────────────╯
 ''
-SELECT "gr_expr_1", "gr_expr_2", "gr_expr_3", "gr_expr_4", "gr_expr_5", "gr_expr_6" FROM ( SELECT "t"."a" as "gr_expr_1", "t"."b" as "gr_expr_2", "t"."c" as "gr_expr_3", "t2"."COL_0" as "gr_expr_4", "t2"."COL_1" as "gr_expr_5", "t2"."COL_2" as "gr_expr_6" FROM "t" INNER JOIN "_tmp_11008086563426014529_0136" as "t2" ON true::bool GROUP BY "t"."a", "t"."b", "t"."c", "t2"."COL_0", "t2"."COL_1", "t2"."COL_2" ) ORDER BY 4 LIMIT 5
+SELECT "gr_expr_1", "gr_expr_2", "gr_expr_3", "gr_expr_4", "gr_expr_5", "gr_expr_6" FROM ( SELECT "t"."a" as "gr_expr_1", "t"."b" as "gr_expr_2", "t"."c" as "gr_expr_3", "t2"."COL_0" as "gr_expr_4", "t2"."COL_1" as "gr_expr_5", "t2"."COL_2" as "gr_expr_6" FROM "t" INNER JOIN "_tmp_12436189182905861770_0136" as "t2" ON true::bool GROUP BY "t"."a", "t"."b", "t"."c", "t2"."COL_0", "t2"."COL_1", "t2"."COL_2" ) ORDER BY 4 LIMIT 5
 ''
 plan:
     [0] SCAN TABLE t (~1048576 rows)
-        [0] SCAN TABLE _tmp_11008086563426014529_0136 AS t2 (~1048576 rows)
-    [0] USE TEMP B-TREE FOR GROUP BY
+        [0] SCAN TABLE _tmp_12436189182905861770_0136 AS t2 (~1048576 rows)
     [0] USE TEMP B-TREE FOR ORDER BY
 ''
 buckets <= [1-3000]
@@ -509,7 +508,7 @@ insert into t on conflict: fail
   motion [policy: segment([ref(d), ref(d)]), program: ReshardIfNeeded]
     projection (d::int, d::int, d::int)
       order by (1)
-        motion [policy: full, program: ReshardIfNeeded]
+        motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
           scan
             projection (tt.d::int -> d, tt.d::int -> d, tt.d::int -> d)
               scan tt
@@ -531,11 +530,10 @@ plan:
 │ 2. Query (ROUTER) │
 ╰───────────────────╯
 ''
-SELECT "COL_0" as "d", "COL_1" as "d", "COL_2" as "d" FROM "_tmp_8151812527726332701_0136" ORDER BY 1
+SELECT "COL_0" as "d", "COL_1" as "d", "COL_2" as "d" FROM "_tmp_5584596902331383778_0136" ORDER BY 1
 ''
 plan:
-    [0] SCAN TABLE _tmp_8151812527726332701_0136 (~1048576 rows)
-    [0] USE TEMP B-TREE FOR ORDER BY
+    [0] SCAN TABLE _tmp_5584596902331383778_0136 (~1048576 rows)
 
 -- TEST: default-select
 -- SQL:
@@ -1873,7 +1871,7 @@ SELECT * FROM tt WHERE d IN (SELECT a FROM t WHERE a = 5 AND c = 'lol') ORDER BY
 ''
 projection (d::int)
   order by (1)
-    motion [policy: full, program: ReshardIfNeeded]
+    motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
       scan
         projection (tt.d::int -> d)
           selection (tt.d::int in ROW($0))
@@ -1929,11 +1927,10 @@ buckets <= [1-3000]
 │ 3. Query (ROUTER) │
 ╰───────────────────╯
 ''
-SELECT "COL_0" as "d" FROM "_tmp_10787063316738723192_1136" ORDER BY 1
+SELECT "COL_0" as "d" FROM "_tmp_3681785288454171721_1136" ORDER BY 1
 ''
 plan:
-    [0] SCAN TABLE _tmp_10787063316738723192_1136 (~1048576 rows)
-    [0] USE TEMP B-TREE FOR ORDER BY
+    [0] SCAN TABLE _tmp_3681785288454171721_1136 (~1048576 rows)
 ''
 buckets = any
 ''

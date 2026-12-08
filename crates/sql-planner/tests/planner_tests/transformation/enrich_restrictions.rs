@@ -1942,7 +1942,7 @@ fn shared_cte_duplicate_names_fold_into_the_on() {
         scan cte l($0)
         scan cte r($0)
     subquery $0:
-      motion [policy: full, program: ReshardIfNeeded]
+      motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
         projection (t.a::int -> x, t.b::int -> x, t.col_0::int -> c)
           scan t
 
@@ -1952,7 +1952,7 @@ fn shared_cte_duplicate_names_fold_into_the_on() {
         scan cte l($0)
         scan cte r($0)
     subquery $0:
-      motion [policy: full, program: ReshardIfNeeded]
+      motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
         projection (t.a::int -> x, t.a::int -> x, t.col_0::int -> c)
           scan t
     ");
@@ -2725,7 +2725,7 @@ fn replaced_join_equalities_keep_the_motions() {
       selection (true::bool)
         join on (t.a::int = 1::int)
           scan t
-          motion [policy: segment([ref(b)]), program: ReshardIfNeeded]
+          motion [policy: segment([ref(b)]), program: [ReshardIfNeeded, TempTableKey(0)]]
             projection (t3.a::int -> a, t3.b::int -> b, t3.col_0::int -> col_0, t3.bucket_id::int -> bucket_id)
               selection (t3.b::int = 1::int)
                 scan t3
@@ -2848,7 +2848,7 @@ fn every_motion_input_of_the_domain_gets_the_check() {
                   projection (x.a::text -> a, x.b::int -> b)
                     join on (x.b::int = y.b::int)
                       scan t3 -> x
-                      motion [policy: full, program: ReshardIfNeeded]
+                      motion [policy: full, program: [ReshardIfNeeded, TempTableKey(1)]]
                         projection (y.bucket_id::int -> bucket_id, y.a::text -> a, y.b::int -> b)
                           selection ($1::int = 1::int)
                             scan t3 -> y
@@ -2884,7 +2884,7 @@ fn a_motion_input_holding_the_check_is_not_wrapped() {
     projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d, s.a::text -> a, s.b::int -> b)
       left join on (t.a::int = s.b::int)
         scan t
-        motion [policy: full, program: ReshardIfNeeded]
+        motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
           scan s
             projection (t3.a::text -> a, t3.b::int -> b)
               selection ($1::int = 1::int)
@@ -2934,7 +2934,7 @@ fn a_consumer_check_never_enters_a_shared_cte() {
         projection (c.b::int -> b)
           scan cte c($0)
     subquery $0:
-      motion [policy: full, program: ReshardIfNeeded]
+      motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
         projection (t3.a::text -> a, t3.b::int -> b)
           scan t3
     ");
@@ -3026,7 +3026,7 @@ fn explicit_false_where_empties_the_motion_input() {
     projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d, s.a::text -> a, s.b::int -> b)
       join on (t.a::int = s.b::int)
         scan t
-        motion [policy: full, program: ReshardIfNeeded]
+        motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
           scan s
             projection (t3.a::text -> a, t3.b::int -> b)
               selection (false::bool)
@@ -3093,7 +3093,7 @@ fn false_replaces_param_checks_on_every_motion_input() {
                     selection ($1::int = 1::int)
                       join on (x.b::int = y.b::int)
                         scan t3 -> x
-                        motion [policy: full, program: ReshardIfNeeded]
+                        motion [policy: full, program: [ReshardIfNeeded, TempTableKey(1)]]
                           projection (y.bucket_id::int -> bucket_id, y.a::text -> a, y.b::int -> b)
                             selection (false::bool)
                               scan t3 -> y
@@ -3114,7 +3114,7 @@ fn false_replaces_param_checks_on_every_motion_input() {
                     selection ($1::int = 1::int)
                       join on (x.b::int = y.b::int)
                         scan t3 -> x
-                        motion [policy: full, program: ReshardIfNeeded]
+                        motion [policy: full, program: [ReshardIfNeeded, TempTableKey(1)]]
                           projection (y.bucket_id::int -> bucket_id, y.a::text -> a, y.b::int -> b)
                             selection ($1::int = 1::int)
                               scan t3 -> y
@@ -3150,7 +3150,7 @@ fn false_stays_within_its_domain() {
     projection (t.a::int -> a, t.b::int -> b, t.c::int -> c, t.d::int -> d, s.a::text -> a, s.b::int -> b)
       left join on (false::bool)
         scan t
-        motion [policy: full, program: ReshardIfNeeded]
+        motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
           scan s
             projection (t3.a::text -> a, t3.b::int -> b)
               scan t3
@@ -3174,7 +3174,7 @@ fn false_stays_within_its_domain() {
         projection (c.b::int -> b)
           scan cte c($0)
     subquery $0:
-      motion [policy: full, program: ReshardIfNeeded]
+      motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
         projection (t3.a::text -> a, t3.b::int -> b)
           scan t3
     ");

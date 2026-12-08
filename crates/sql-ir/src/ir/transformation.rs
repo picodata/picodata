@@ -354,6 +354,7 @@ pub enum Stage {
     MergeTuples,
     UpdateSubstring,
     MarkUniqueParameters,
+    TempTableKeys,
     /// Terminal sentinel: comes after every pass, so `optimize_before(End)`
     /// stops before nothing and runs the whole pipeline. This is what
     /// production (`optimize_subtree`) passes.
@@ -574,6 +575,11 @@ impl Plan {
         stage!(Stage::UpdateSubstring, plan.update_substring()?);
         // After all transformations we can finally determine what parameters are unique.
         stage!(Stage::MarkUniqueParameters, plan.mark_unique_parameters()?);
+        // The key reads the final subtree of each motion.
+        stage!(
+            Stage::TempTableKeys,
+            plan.set_temp_table_keys_in_subtree(top_id)?
+        );
 
         Ok(())
     }

@@ -638,15 +638,17 @@ pub struct ExecutionCacheMissData {
     /// Schema versions required to validate the cached SQL.
     pub schema_info: PlanVersion,
     /// Metadata for virtual tables referenced by the generated SQL.
-    pub vtables_meta: HashMap<SmolStr, Vec<(SmolStr, ColumnType)>>,
+    pub vtables_meta: HashMap<SmolStr, VTableMeta>,
     /// Local SQL rendered for the cache miss.
     pub sql: String,
 }
 
+/// Columns of a temporary table and its primary key columns, see
+/// [`VirtualTable::temp_table_key`].
+pub type VTableMeta = (Vec<(SmolStr, ColumnType)>, Vec<usize>);
+
 /// Describes the temporary tables storage has to create for a dispatch.
-fn vtables_metadata(
-    vtables: &HashMap<SmolStr, Rc<VirtualTable>>,
-) -> HashMap<SmolStr, Vec<(SmolStr, ColumnType)>> {
+fn vtables_metadata(vtables: &HashMap<SmolStr, Rc<VirtualTable>>) -> HashMap<SmolStr, VTableMeta> {
     vtables
         .iter()
         .map(|(name, table)| {
@@ -654,7 +656,10 @@ fn vtables_metadata(
                 .get_columns()
                 .iter()
                 .map(|column| (column.name.clone(), column.r#type.into()));
-            (name.clone(), columns.collect())
+            (
+                name.clone(),
+                (columns.collect(), table.temp_table_key().to_vec()),
+            )
         })
         .collect()
 }
@@ -696,18 +701,26 @@ impl ExecutionCacheMissData {
         '_,
         Versions<'_, u32>,
         Versions<'_, [u32; 2]>,
-        impl ExactSizeIterator<Item = (&str, impl ExactSizeIterator<Item = (&str, ColumnType)>)>
-            + Clone
+        impl ExactSizeIterator<
+                Item = (
+                    &str,
+                    impl ExactSizeIterator<Item = (&str, ColumnType)>,
+                    &[usize],
+                ),
+            > + Clone
             + '_,
     > {
         let versions = &self.schema_info;
         DqlCacheMissPacket {
             table_schema_info: Versions(versions.table_version_map.iter()),
             index_schema_info: Versions(versions.index_version_map.iter()),
-            vtables_metadata: self.vtables_meta.iter().map(|(name, columns)| {
-                let columns = columns.iter().map(|(column, ty)| (column.as_str(), *ty));
-                (name.as_str(), columns)
-            }),
+            vtables_metadata: self
+                .vtables_meta
+                .iter()
+                .map(|(name, (columns, temp_table_key))| {
+                    let columns = columns.iter().map(|(column, ty)| (column.as_str(), *ty));
+                    (name.as_str(), columns, temp_table_key.as_slice())
+                }),
             sql: self.sql.as_str(),
         }
     }

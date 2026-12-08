@@ -40,8 +40,7 @@ use sql::ir::node::NodeId;
 use sql::ir::tree::Snapshot;
 use sql::ir::value::Value;
 use sql_protocol::decode::{ProtocolMessage, ProtocolMessageType};
-use sql_protocol::dql::DecodedDqlPacket;
-use sql_protocol::dql_encoder::ColumnType;
+use sql_protocol::dql::{DecodedDqlPacket, VTableMetadata};
 use sql_protocol::error::ProtocolError;
 use sql_protocol::iterators::TupleIterator;
 use std::collections::{hash_map::Entry, HashMap};
@@ -472,7 +471,7 @@ impl ExpandedPlanInfo for FullDeleteInfo {
 
     fn vtable_metadata(
         &self,
-    ) -> impl ExactSizeIterator<Item = Result<(&str, Vec<(&str, ColumnType)>), ProtocolError>> {
+    ) -> impl ExactSizeIterator<Item = Result<(&str, VTableMetadata<'_>), ProtocolError>> {
         HashMap::new().into_iter().map(Ok)
     }
 
@@ -496,7 +495,7 @@ pub trait ExpandedPlanInfo {
     #[allow(clippy::type_complexity)]
     fn vtable_metadata(
         &self,
-    ) -> impl ExactSizeIterator<Item = Result<(&str, Vec<(&str, ColumnType)>), ProtocolError>>;
+    ) -> impl ExactSizeIterator<Item = Result<(&str, VTableMetadata<'_>), ProtocolError>>;
     fn sql(&self) -> &str;
 }
 
@@ -589,16 +588,18 @@ impl ExpandedPlanInfo for ExpandedLocalExecutionInfo<'_> {
 
     fn vtable_metadata(
         &self,
-    ) -> impl ExactSizeIterator<Item = Result<(&str, Vec<(&str, ColumnType)>), ProtocolError>> {
+    ) -> impl ExactSizeIterator<Item = Result<(&str, VTableMetadata<'_>), ProtocolError>> {
         self.vtables.iter().map(|(name, table)| {
-            Ok((
-                name.as_str(),
-                table
-                    .get_columns()
-                    .iter()
-                    .map(|column| (column.name.as_str(), column.r#type.into()))
-                    .collect(),
-            ))
+            let columns = table
+                .get_columns()
+                .iter()
+                .map(|column| (column.name.as_str(), column.r#type.into()))
+                .collect();
+            let metadata = VTableMetadata {
+                columns,
+                temp_table_key: table.temp_table_key().to_vec(),
+            };
+            Ok((name.as_str(), metadata))
         })
     }
 

@@ -148,7 +148,7 @@ fn segment_motion_key_derived_by_transitivity() {
     on e = b
     group by a
 "#;
-    insta::assert_snapshot!(explain(sql), @r"
+    insta::assert_snapshot!(explain(sql), @"
     ──────────────────────────────────────────────────────────────────────
      # Logical plan                                                       
     ──────────────────────────────────────────────────────────────────────
@@ -163,7 +163,7 @@ fn segment_motion_key_derived_by_transitivity() {
                   projection (t2.e::int -> e, t2.f::int -> f)
                     selection (t2.e::int = t2.f::int)
                       scan t2
-                motion [policy: segment([ref(b), ref(b)]), program: ReshardIfNeeded]
+                motion [policy: segment([ref(b), ref(b)]), program: [ReshardIfNeeded, TempTableKey(0, 1)]]
                   scan unnamed_subquery_1
                     projection (t1.a::text -> a, t1.b::int -> b)
                       selection (t1.a::text = '20'::text)
@@ -191,7 +191,7 @@ fn join_with_full_motion() {
     (select a, b from t1 where (a, b) = ('20', 10))
     on e = b
 "#;
-    insta::assert_snapshot!(explain(sql), @r"
+    insta::assert_snapshot!(explain(sql), @"
     ──────────────────────────────────────────────────────────────────────
      # Logical plan                                                       
     ──────────────────────────────────────────────────────────────────────
@@ -202,7 +202,7 @@ fn join_with_full_motion() {
           projection (t2.e::int -> e, t2.f::int -> f)
             selection (ROW(t2.e::int, t2.f::int) = ROW(10::int, 12::int))
               scan t2
-        motion [policy: full, program: ReshardIfNeeded]
+        motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0, 1)]]
           scan unnamed_subquery_1
             projection (t1.a::text -> a, t1.b::int -> b)
               selection (ROW(t1.a::text, t1.b::int) = ROW('20'::text, 10::int))
@@ -258,7 +258,7 @@ fn contradictory_join_domain_is_empty() {
     on e = b
     group by a
 "#;
-    insta::assert_snapshot!(explain(sql), @r"
+    insta::assert_snapshot!(explain(sql), @"
     ──────────────────────────────────────────────────────────────────────
      # Logical plan                                                       
     ──────────────────────────────────────────────────────────────────────
@@ -270,7 +270,7 @@ fn contradictory_join_domain_is_empty() {
             projection (t2.e::int -> e, t2.f::int -> f)
               selection (ROW(t2.e::int, t2.f::int) = ROW(10::int, 10::int))
                 scan t2
-          motion [policy: segment([ref(b), ref(b)]), program: ReshardIfNeeded]
+          motion [policy: segment([ref(b), ref(b)]), program: [ReshardIfNeeded, TempTableKey(0, 1)]]
             scan unnamed_subquery_1
               projection (t1.a::text -> a, t1.b::int -> b)
                 selection (ROW(t1.a::text, t1.b::int) = ROW('20'::text, 20::int))
@@ -291,7 +291,7 @@ fn contradictory_join_domain_is_empty() {
 #[test]
 fn insert_select_uses_local_segment_motion() {
     let sql = r#"explain (logical, buckets) insert into t1 select a, b from t1"#;
-    insta::assert_snapshot!(explain(sql), @r"
+    insta::assert_snapshot!(explain(sql), @"
     ──────────────────────────────────────────────────────────────────────
      # Logical plan                                                       
     ──────────────────────────────────────────────────────────────────────
@@ -333,13 +333,13 @@ fn insert_into_global_table_uses_full_motion() {
 #[test]
 fn insert_select_into_global_table_uses_full_motion() {
     let sql = r#"explain (logical, buckets) insert into global_t select a, b from t1 where (a, b) = ('1', 1)"#;
-    insta::assert_snapshot!(explain(sql), @r"
+    insta::assert_snapshot!(explain(sql), @"
     ──────────────────────────────────────────────────────────────────────
      # Logical plan                                                       
     ──────────────────────────────────────────────────────────────────────
 
     insert into global_t on conflict: fail
-      motion [policy: full, program: ReshardIfNeeded]
+      motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0, 1)]]
         projection (t1.a::text -> a, t1.b::int -> b)
           selection (ROW(t1.a::text, t1.b::int) = ROW('1'::text, 1::int))
             scan t1

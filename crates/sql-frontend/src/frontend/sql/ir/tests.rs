@@ -154,7 +154,7 @@ fn front_sql6() {
       selection ((hash_testing.identification_number::int = 5::int and hash_testing.product_code::text = '123'::text))
         join on (hash_testing.identification_number::int = t.id::int)
           scan hash_testing
-          motion [policy: full, program: ReshardIfNeeded]
+          motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
             scan t
               projection (test_space.id::int -> id)
                 scan test_space
@@ -579,7 +579,7 @@ fn front_projection_with_scan_specification_under_join() {
     projection (hash_testing.identification_number::int -> identification_number, hash_testing.product_code::text -> product_code, hash_testing.product_units::bool -> product_units, hash_testing.sys_op::int -> sys_op)
       join on (true::bool)
         scan hash_testing
-        motion [policy: full, program: ReshardIfNeeded]
+        motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
           projection (test_space.id::int -> id, test_space."sysFrom"::int -> "sysFrom", test_space."FIRST_NAME"::text -> "FIRST_NAME", test_space.sys_op::int -> sys_op, test_space.bucket_id::int -> bucket_id)
             scan test_space
     "#);
@@ -596,7 +596,7 @@ fn front_projection_with_scan_specification_under_join_of_subqueries() {
     projection (ts_sq.id::int -> id, ts_sq."sysFrom"::int -> "sysFrom", ts_sq."FIRST_NAME"::text -> "FIRST_NAME", ts_sq.sys_op::int -> sys_op, hs.identification_number::int -> identification_number, hs.product_code::text -> product_code, hs.product_units::bool -> product_units, hs.sys_op::int -> sys_op)
       join on (true::bool)
         scan hash_testing -> hs
-        motion [policy: full, program: ReshardIfNeeded]
+        motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
           scan ts_sq
             projection (ts.id::int -> id, ts."sysFrom"::int -> "sysFrom", ts."FIRST_NAME"::text -> "FIRST_NAME", ts.sys_op::int -> sys_op)
               scan test_space -> ts
@@ -612,7 +612,7 @@ fn front_order_by_with_simple_select() {
     insta::assert_snapshot!(explain_logical(&plan).unwrap(), @r#"
     projection (id::int, "sysFrom"::int, "FIRST_NAME"::text, sys_op::int)
       order by (id::int)
-        motion [policy: full, program: ReshardIfNeeded]
+        motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
           scan
             projection (test_space.id::int -> id, test_space."sysFrom"::int -> "sysFrom", test_space."FIRST_NAME"::text -> "FIRST_NAME", test_space.sys_op::int -> sys_op)
               scan test_space
@@ -660,7 +660,7 @@ fn front_order_by_with_order_type_specification() {
     insta::assert_snapshot!(explain_logical(&plan).unwrap(), @r#"
     projection (id::int, "sysFrom"::int, "FIRST_NAME"::text, sys_op::int)
       order by (id::int desc, "sysFrom"::int asc)
-        motion [policy: full, program: ReshardIfNeeded]
+        motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
           scan
             projection (test_space.id::int -> id, test_space."sysFrom"::int -> "sysFrom", test_space."FIRST_NAME"::text -> "FIRST_NAME", test_space.sys_op::int -> sys_op)
               scan test_space
@@ -676,7 +676,7 @@ fn front_order_by_with_indices() {
     insta::assert_snapshot!(explain_logical(&plan).unwrap(), @r#"
     projection (id::int, "sysFrom"::int, "FIRST_NAME"::text, sys_op::int)
       order by (2, 1 desc)
-        motion [policy: full, program: ReshardIfNeeded]
+        motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
           scan
             projection (test_space.id::int -> id, test_space."sysFrom"::int -> "sysFrom", test_space."FIRST_NAME"::text -> "FIRST_NAME", test_space.sys_op::int -> sys_op)
               scan test_space
@@ -692,7 +692,7 @@ fn front_order_by_ordering_by_expressions_from_projection() {
     insta::assert_snapshot!(explain_logical(&plan).unwrap(), @r"
     projection (my_col::int, id::int)
       order by (my_col::int, id::int, 1 desc, 2 asc)
-        motion [policy: full, program: ReshardIfNeeded]
+        motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
           scan
             projection (test_space.id::int -> my_col, test_space.id::int -> id)
               scan test_space
@@ -777,7 +777,7 @@ fn front_join_with_vtable_ambiguous_column_name() {
                 scan t1
                   projection (test_space.id::int -> id)
                     scan test_space
-                motion [policy: full, program: ReshardIfNeeded]
+                motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
                   scan t2
                     projection (test_space.id::int -> id)
                       scan test_space
@@ -1271,7 +1271,7 @@ fn front_sql_groupby_join_1() {
                 scan t2
                   projection (hash_testing.product_units::bool -> product_units, hash_testing.product_code::text -> product_code, hash_testing.identification_number::int -> identification_number)
                     scan hash_testing
-                motion [policy: full, program: ReshardIfNeeded]
+                motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
                   scan t
                     projection (test_space.id::int -> id)
                       scan test_space
@@ -1306,7 +1306,7 @@ fn front_sql_join() {
         scan t2
           projection (hash_testing.product_units::bool -> product_units, hash_testing.product_code::text -> product_code, hash_testing.identification_number::int -> identification_number)
             scan hash_testing
-        motion [policy: full, program: ReshardIfNeeded]
+        motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
           scan t
             projection (test_space.id::int -> id)
               scan test_space
@@ -1455,7 +1455,7 @@ fn front_sql_distinct_asterisk() {
                 scan unnamed_subquery
                   projection (test_space_hist.id::int -> id)
                     scan test_space_hist
-                motion [policy: full, program: ReshardIfNeeded]
+                motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
                   scan unnamed_subquery_1
                     projection (test_space.id::int -> id)
                       scan test_space
@@ -2703,7 +2703,7 @@ fn front_sql_groupby_sq_with_left_join_over_global_table() {
           motion [policy: full, program: AddMissingRowsForLeftJoin]
             projection (global_t.a::int -> a, global_t.b::int -> b, t2.e::int -> e, t2.f::int -> f, t2.g::int -> g, t2.h::int -> h, t2.bucket_id::int -> bucket_id)
               join on (true::bool)
-                motion [policy: full, program: ReshardIfNeeded]
+                motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
                   projection (global_t.a::int -> a, global_t.b::int -> b)
                     scan global_t
                 scan t2
@@ -3204,7 +3204,7 @@ fn front_sql_groupby_repeated_alias_over_join() {
             group by (t5.b::int)
               join on (t5.b::int = t1.b::int)
                 scan t5
-                motion [policy: full, program: ReshardIfNeeded]
+                motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0, 2)]]
                   projection (t1.a::text -> a, t1.bucket_id::int -> bucket_id, t1.b::int -> b)
                     scan t1
     ");
@@ -3353,7 +3353,7 @@ fn front_sql_groupby_alias_of_in_subquery() {
             group by (t5.b::int in ROW($0))
               scan t5
     subquery $0:
-      motion [policy: full, program: ReshardIfNeeded]
+      motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
         scan
           projection (t5.a::int -> a)
             scan t5
@@ -3374,7 +3374,7 @@ fn front_sql_groupby_nested_alias_of_subquery() {
             group by (t5.b::int in ROW($0), not t5.b::int in ROW($0))
               scan t5
     subquery $0:
-      motion [policy: full, program: ReshardIfNeeded]
+      motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
         scan
           projection (t5.a::int -> a)
             scan t5
@@ -3396,7 +3396,7 @@ fn front_sql_groupby_nested_alias_of_colocated_subquery() {
             group by (t5.a::int in ROW($0), not t5.a::int in ROW($0))
               scan t5
     subquery $0:
-      motion [policy: full, program: ReshardIfNeeded]
+      motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
         scan
           projection (t5.a::int -> a)
             scan t5
@@ -3412,11 +3412,11 @@ fn front_sql_groupby_repeated_alias_of_subquery_with_window() {
     insta::assert_snapshot!(explain_logical(&plan).unwrap(), @r"
     projection (t5.b::int in ROW($0) -> s, count(*) over () -> col_1)
       group by (t5.b::int in ROW($0), t5.b::int in ROW($0))
-        motion [policy: full, program: ReshardIfNeeded]
+        motion [policy: full, program: [ReshardIfNeeded, TempTableKey(1)]]
           projection (t5.bucket_id::int -> bucket_id, t5.a::int -> a, t5.b::int -> b)
             scan t5
     subquery $0:
-      motion [policy: full, program: ReshardIfNeeded]
+      motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
         scan
           projection (t5.a::int -> a)
             scan t5
@@ -3434,7 +3434,7 @@ fn front_sql_groupby_alias_of_subquery_global() {
       group by (global_t.a::int in ROW($0))
         scan global_t
     subquery $0:
-      motion [policy: full, program: ReshardIfNeeded]
+      motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
         scan
           projection (t5.a::int -> a)
             scan t5
@@ -3454,12 +3454,12 @@ fn front_sql_groupby_alias_of_nested_subquery_single_shard() {
         selection (t5.a::int = 1::int)
           scan t5
     subquery $0:
-      motion [policy: full, program: ReshardIfNeeded]
+      motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
         scan
           projection (t5.a::int -> a)
             scan t5
     subquery $1:
-      motion [policy: full, program: ReshardIfNeeded]
+      motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
         scan
           projection (t5.a::int -> a)
             selection (t5.b::int in ROW($0))
@@ -3536,7 +3536,7 @@ fn front_sql_left_join_single_left() {
               motion [policy: full, program: ReshardIfNeeded]
                 projection (sum(test_space.id::int::int)::decimal -> sum_1)
                   scan test_space
-        motion [policy: full, program: ReshardIfNeeded]
+        motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
           scan t2
             projection (test_space.id::int -> b)
               scan test_space
@@ -3563,7 +3563,7 @@ fn front_sql_left_join_single_left2() {
               motion [policy: full, program: ReshardIfNeeded]
                 projection (sum(test_space.id::int::int)::decimal -> sum_1)
                   scan test_space
-        motion [policy: full, program: ReshardIfNeeded]
+        motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
           scan t2
             projection (test_space.id::int -> b)
               scan test_space
@@ -4287,7 +4287,7 @@ fn front_sql_insert_8() {
     let plan = sql_to_optimized_ir(input, vec![]);
     insta::assert_snapshot!(explain_logical(&plan).unwrap(), @r"
     insert into hash_testing on conflict: fail
-      motion [policy: segment([ref(identification_number), ref(product_code)]), program: ReshardIfNeeded]
+      motion [policy: segment([ref(identification_number), ref(product_code)]), program: [ReshardIfNeeded, TempTableKey(1, 0)]]
         projection (hash_single_testing.identification_number::int -> identification_number, hash_single_testing.product_code::text -> product_code, hash_single_testing.product_units::bool -> product_units, hash_single_testing.sys_op::int -> sys_op)
           scan hash_single_testing
     ");
@@ -4375,7 +4375,7 @@ fn front_sql_update4() {
         projection (unnamed_subquery.b1::int * 2::int -> col_0, t.b::int -> col_1)
           join on (t.c::int = unnamed_subquery.b1::int)
             scan t
-            motion [policy: full, program: ReshardIfNeeded]
+            motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0, 1)]]
               scan unnamed_subquery
                 projection (t1.a::text -> a1, t1.b::int -> b1)
                   scan t1

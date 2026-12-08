@@ -343,7 +343,7 @@ limit 10
                     join on (true::bool)
                       join on (true::bool)
                         scan customer
-                        motion [policy: segment([ref(o_custkey)]), program: ReshardIfNeeded]
+                        motion [policy: segment([ref(o_custkey)]), program: [ReshardIfNeeded, TempTableKey(0)]]
                           projection (
                             orders.o_orderkey::int -> o_orderkey,
                             orders.bucket_id::int -> bucket_id,
@@ -357,7 +357,7 @@ limit 10
                             orders.o_comment::text -> o_comment
                           )
                             scan orders
-                      motion [policy: full, program: ReshardIfNeeded]
+                      motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0, 3)]]
                         projection (
                           lineitem.l_orderkey::int -> l_orderkey,
                           lineitem.l_partkey::int -> l_partkey,
@@ -451,8 +451,8 @@ SELECT
   ) as "sum_1"
 FROM
   "customer"
-  INNER JOIN "_tmp_4399482448013186379_0136" as "orders" ON true::bool
-  INNER JOIN "_tmp_4399482448013186379_1136" as "lineitem" ON true::bool
+  INNER JOIN "_tmp_1155725496580552950_0136" as "orders" ON true::bool
+  INNER JOIN "_tmp_1155725496580552950_1136" as "lineitem" ON true::bool
 WHERE
   "customer"."c_mktsegment" = 'BUILDING'::text
   and "customer"."c_custkey" = "orders"."COL_2"
@@ -465,9 +465,12 @@ GROUP BY
   "orders"."COL_8"
 ''
 plan:
-    [0] SCAN TABLE _tmp_4399482448013186379_0136 AS orders (~983040 rows)
-        [0] SEARCH TABLE customer USING PRIMARY KEY (c_custkey=?) (~1 row)
-            [0] SCAN TABLE _tmp_4399482448013186379_1136 AS lineitem (~983040 rows)
+    [0] SCAN TABLE _tmp_1155725496580552950_1136 AS lineitem (~983040 rows)
+        [0] SEARCH TABLE _tmp_1155725496580552950_0136 AS orders 
+             USING PRIMARY KEY 
+             (COL_0=?) 
+             (~1 row)
+            [0] SEARCH TABLE customer USING PRIMARY KEY (c_custkey=?) (~1 row)
     [0] USE TEMP B-TREE FOR GROUP BY
 ''
 buckets <= [1-3000]
@@ -583,7 +586,7 @@ projection (n_name::text, revenue::double)
                         join on (true::bool)
                           join on (true::bool)
                             scan customer
-                            motion [policy: segment([ref(o_custkey)]), program: ReshardIfNeeded]
+                            motion [policy: segment([ref(o_custkey)]), program: [ReshardIfNeeded, TempTableKey(0)]]
                               projection (
                                 orders.o_orderkey::int -> o_orderkey,
                                 orders.bucket_id::int -> bucket_id,
@@ -597,7 +600,7 @@ projection (n_name::text, revenue::double)
                                 orders.o_comment::text -> o_comment
                               )
                                 scan orders
-                          motion [policy: full, program: ReshardIfNeeded]
+                          motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0, 3)]]
                             projection (
                               lineitem.l_orderkey::int -> l_orderkey,
                               lineitem.l_partkey::int -> l_partkey,
@@ -618,7 +621,7 @@ projection (n_name::text, revenue::double)
                               lineitem.l_comment::text -> l_comment
                             )
                               scan lineitem
-                        motion [policy: full, program: ReshardIfNeeded]
+                        motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
                           projection (
                             supplier.s_suppkey::int -> s_suppkey,
                             supplier.bucket_id::int -> bucket_id,
@@ -630,7 +633,7 @@ projection (n_name::text, revenue::double)
                             supplier.s_comment::text -> s_comment
                           )
                             scan supplier
-                      motion [policy: full, program: ReshardIfNeeded]
+                      motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
                         projection (
                           nation.n_nationkey::int -> n_nationkey,
                           nation.bucket_id::int -> bucket_id,
@@ -639,7 +642,7 @@ projection (n_name::text, revenue::double)
                           nation.n_comment::text -> n_comment
                         )
                           scan nation
-                    motion [policy: full, program: ReshardIfNeeded]
+                    motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
                       projection (
                         region.r_regionkey::int -> r_regionkey,
                         region.bucket_id::int -> bucket_id,
@@ -774,11 +777,11 @@ SELECT
   ) as "sum_1"
 FROM
   "customer"
-  INNER JOIN "_tmp_17593941298800460739_0136" as "orders" ON true::bool
-  INNER JOIN "_tmp_17593941298800460739_1136" as "lineitem" ON true::bool
-  INNER JOIN "_tmp_17593941298800460739_2136" as "supplier" ON true::bool
-  INNER JOIN "_tmp_17593941298800460739_3136" as "nation" ON true::bool
-  INNER JOIN "_tmp_17593941298800460739_4136" as "region" ON true::bool
+  INNER JOIN "_tmp_8718644814859744111_0136" as "orders" ON true::bool
+  INNER JOIN "_tmp_8718644814859744111_1136" as "lineitem" ON true::bool
+  INNER JOIN "_tmp_8718644814859744111_2136" as "supplier" ON true::bool
+  INNER JOIN "_tmp_8718644814859744111_3136" as "nation" ON true::bool
+  INNER JOIN "_tmp_8718644814859744111_4136" as "region" ON true::bool
 WHERE
   "customer"."c_custkey" = "orders"."COL_2"
   and "lineitem"."COL_0" = "orders"."COL_0"
@@ -793,24 +796,24 @@ GROUP BY
   "nation"."COL_2"
 ''
 plan:
-    [0] SCAN TABLE _tmp_17593941298800460739_0136 AS orders (~917504 rows)
-        [0] SEARCH TABLE customer USING PRIMARY KEY (c_custkey=?) (~1 row)
-            [0] SEARCH TABLE _tmp_17593941298800460739_1136 AS lineitem 
-                 USING EPHEMERAL INDEX 
-                 (COL_0=?) 
-                 (~20 rows)
-                [0] SEARCH TABLE _tmp_17593941298800460739_2136 AS supplier 
-                     USING EPHEMERAL INDEX 
-                     (COL_4=? AND COL_0=?) 
-                     (~20 rows)
-                    [0] SEARCH TABLE _tmp_17593941298800460739_3136 AS nation 
-                         USING EPHEMERAL INDEX 
+    [0] SCAN TABLE _tmp_8718644814859744111_1136 AS lineitem (~1048576 rows)
+        [0] SEARCH TABLE _tmp_8718644814859744111_0136 AS orders 
+             USING PRIMARY KEY 
+             (COL_0=?) 
+             (~1 row)
+            [0] SEARCH TABLE customer USING PRIMARY KEY (c_custkey=?) (~1 row)
+                [0] SEARCH TABLE _tmp_8718644814859744111_2136 AS supplier 
+                     USING PRIMARY KEY 
+                     (COL_0=?) 
+                     (~1 row)
+                    [0] SEARCH TABLE _tmp_8718644814859744111_3136 AS nation 
+                         USING PRIMARY KEY 
                          (COL_0=?) 
-                         (~20 rows)
-                        [0] SEARCH TABLE _tmp_17593941298800460739_4136 AS region 
-                             USING EPHEMERAL INDEX 
-                             (COL_2=? AND COL_0=?) 
-                             (~20 rows)
+                         (~1 row)
+                        [0] SEARCH TABLE _tmp_8718644814859744111_4136 AS region 
+                             USING PRIMARY KEY 
+                             (COL_0=?) 
+                             (~1 row)
     [0] USE TEMP B-TREE FOR GROUP BY
 ''
 buckets <= [1-3000]
@@ -965,7 +968,7 @@ projection (
                             join on (true::bool)
                               join on (true::bool)
                                 scan supplier
-                                motion [policy: segment([ref(l_suppkey)]), program: ReshardIfNeeded]
+                                motion [policy: segment([ref(l_suppkey)]), program: [ReshardIfNeeded, TempTableKey(0, 3)]]
                                   projection (
                                     lineitem.l_orderkey::int -> l_orderkey,
                                     lineitem.l_partkey::int -> l_partkey,
@@ -986,7 +989,7 @@ projection (
                                     lineitem.l_comment::text -> l_comment
                                   )
                                     scan lineitem
-                              motion [policy: full, program: ReshardIfNeeded]
+                              motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
                                 projection (
                                   orders.o_orderkey::int -> o_orderkey,
                                   orders.bucket_id::int -> bucket_id,
@@ -1000,7 +1003,7 @@ projection (
                                   orders.o_comment::text -> o_comment
                                 )
                                   scan orders
-                            motion [policy: full, program: ReshardIfNeeded]
+                            motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
                               projection (
                                 customer.c_custkey::int -> c_custkey,
                                 customer.bucket_id::int -> bucket_id,
@@ -1013,7 +1016,7 @@ projection (
                                 customer.c_comment::text -> c_comment
                               )
                                 scan customer
-                          motion [policy: full, program: ReshardIfNeeded]
+                          motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
                             projection (
                               n1.n_nationkey::int -> n_nationkey,
                               n1.bucket_id::int -> bucket_id,
@@ -1022,7 +1025,7 @@ projection (
                               n1.n_comment::text -> n_comment
                             )
                               scan nation -> n1
-                        motion [policy: full, program: ReshardIfNeeded]
+                        motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
                           projection (
                             n2.n_nationkey::int -> n_nationkey,
                             n2.bucket_id::int -> bucket_id,
@@ -1165,11 +1168,11 @@ FROM
       "lineitem"."COL_6" * (1::int - "lineitem"."COL_7") as "volume"
     FROM
       "supplier"
-      INNER JOIN "_tmp_6893765991314743323_0136" as "lineitem" ON true::bool
-      INNER JOIN "_tmp_6893765991314743323_1136" as "orders" ON true::bool
-      INNER JOIN "_tmp_6893765991314743323_2136" as "customer" ON true::bool
-      INNER JOIN "_tmp_6893765991314743323_3136" as "n1" ON true::bool
-      INNER JOIN "_tmp_6893765991314743323_4136" as "n2" ON true::bool
+      INNER JOIN "_tmp_10175656026183861644_0136" as "lineitem" ON true::bool
+      INNER JOIN "_tmp_10175656026183861644_1136" as "orders" ON true::bool
+      INNER JOIN "_tmp_10175656026183861644_2136" as "customer" ON true::bool
+      INNER JOIN "_tmp_10175656026183861644_3136" as "n1" ON true::bool
+      INNER JOIN "_tmp_10175656026183861644_4136" as "n2" ON true::bool
     WHERE
       "supplier"."s_suppkey" = "lineitem"."COL_2"
       and "orders"."COL_0" = "lineitem"."COL_0"
@@ -1193,24 +1196,24 @@ GROUP BY
   "shipping"."l_year"
 ''
 plan:
-    [0] SCAN TABLE _tmp_6893765991314743323_0136 AS lineitem (~917504 rows)
+    [0] SCAN TABLE _tmp_10175656026183861644_0136 AS lineitem (~917504 rows)
         [0] SEARCH TABLE supplier USING PRIMARY KEY (s_suppkey=?) (~1 row)
-            [0] SEARCH TABLE _tmp_6893765991314743323_1136 AS orders 
-                 USING EPHEMERAL INDEX 
+            [0] SEARCH TABLE _tmp_10175656026183861644_1136 AS orders 
+                 USING PRIMARY KEY 
                  (COL_0=?) 
-                 (~20 rows)
-                [0] SEARCH TABLE _tmp_6893765991314743323_2136 AS customer 
-                     USING EPHEMERAL INDEX 
+                 (~1 row)
+                [0] SEARCH TABLE _tmp_10175656026183861644_2136 AS customer 
+                     USING PRIMARY KEY 
                      (COL_0=?) 
-                     (~20 rows)
-                    [0] SEARCH TABLE _tmp_6893765991314743323_3136 AS n1 
-                         USING EPHEMERAL INDEX 
+                     (~1 row)
+                    [0] SEARCH TABLE _tmp_10175656026183861644_3136 AS n1 
+                         USING PRIMARY KEY 
                          (COL_0=?) 
-                         (~20 rows)
-                        [0] SEARCH TABLE _tmp_6893765991314743323_4136 AS n2 
-                             USING EPHEMERAL INDEX 
+                         (~1 row)
+                        [0] SEARCH TABLE _tmp_10175656026183861644_4136 AS n2 
+                             USING PRIMARY KEY 
                              (COL_0=?) 
-                             (~20 rows)
+                             (~1 row)
     [0] USE TEMP B-TREE FOR GROUP BY
 ''
 buckets <= [1-3000]
@@ -1351,7 +1354,7 @@ projection (o_year::text, mkt_share::double)
                                 join on (true::bool)
                                   join on (true::bool)
                                     scan part
-                                    motion [policy: full, program: ReshardIfNeeded]
+                                    motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
                                       projection (
                                         supplier.s_suppkey::int -> s_suppkey,
                                         supplier.bucket_id::int -> bucket_id,
@@ -1363,7 +1366,7 @@ projection (o_year::text, mkt_share::double)
                                         supplier.s_comment::text -> s_comment
                                       )
                                         scan supplier
-                                  motion [policy: segment([ref(l_partkey)]), program: ReshardIfNeeded]
+                                  motion [policy: segment([ref(l_partkey)]), program: [ReshardIfNeeded, TempTableKey(0, 3)]]
                                     projection (
                                       lineitem.l_orderkey::int -> l_orderkey,
                                       lineitem.l_partkey::int -> l_partkey,
@@ -1384,7 +1387,7 @@ projection (o_year::text, mkt_share::double)
                                       lineitem.l_comment::text -> l_comment
                                     )
                                       scan lineitem
-                                motion [policy: full, program: ReshardIfNeeded]
+                                motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
                                   projection (
                                     orders.o_orderkey::int -> o_orderkey,
                                     orders.bucket_id::int -> bucket_id,
@@ -1398,7 +1401,7 @@ projection (o_year::text, mkt_share::double)
                                     orders.o_comment::text -> o_comment
                                   )
                                     scan orders
-                              motion [policy: full, program: ReshardIfNeeded]
+                              motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
                                 projection (
                                   customer.c_custkey::int -> c_custkey,
                                   customer.bucket_id::int -> bucket_id,
@@ -1411,7 +1414,7 @@ projection (o_year::text, mkt_share::double)
                                   customer.c_comment::text -> c_comment
                                 )
                                   scan customer
-                            motion [policy: full, program: ReshardIfNeeded]
+                            motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
                               projection (
                                 n1.n_nationkey::int -> n_nationkey,
                                 n1.bucket_id::int -> bucket_id,
@@ -1420,7 +1423,7 @@ projection (o_year::text, mkt_share::double)
                                 n1.n_comment::text -> n_comment
                               )
                                 scan nation -> n1
-                          motion [policy: full, program: ReshardIfNeeded]
+                          motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
                             projection (
                               n2.n_nationkey::int -> n_nationkey,
                               n2.bucket_id::int -> bucket_id,
@@ -1429,7 +1432,7 @@ projection (o_year::text, mkt_share::double)
                               n2.n_comment::text -> n_comment
                             )
                               scan nation -> n2
-                        motion [policy: full, program: ReshardIfNeeded]
+                        motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
                           projection (
                             region.r_regionkey::int -> r_regionkey,
                             region.bucket_id::int -> bucket_id,
@@ -1612,13 +1615,13 @@ FROM
       "n2"."COL_2" as "nation"
     FROM
       "part"
-      INNER JOIN "_tmp_12773762003780900283_0136" as "supplier" ON true::bool
-      INNER JOIN "_tmp_12773762003780900283_1136" as "lineitem" ON true::bool
-      INNER JOIN "_tmp_12773762003780900283_2136" as "orders" ON true::bool
-      INNER JOIN "_tmp_12773762003780900283_3136" as "customer" ON true::bool
-      INNER JOIN "_tmp_12773762003780900283_4136" as "n1" ON true::bool
-      INNER JOIN "_tmp_12773762003780900283_5136" as "n2" ON true::bool
-      INNER JOIN "_tmp_12773762003780900283_6136" as "region" ON true::bool
+      INNER JOIN "_tmp_9527044025065171819_0136" as "supplier" ON true::bool
+      INNER JOIN "_tmp_9527044025065171819_1136" as "lineitem" ON true::bool
+      INNER JOIN "_tmp_9527044025065171819_2136" as "orders" ON true::bool
+      INNER JOIN "_tmp_9527044025065171819_3136" as "customer" ON true::bool
+      INNER JOIN "_tmp_9527044025065171819_4136" as "n1" ON true::bool
+      INNER JOIN "_tmp_9527044025065171819_5136" as "n2" ON true::bool
+      INNER JOIN "_tmp_9527044025065171819_6136" as "region" ON true::bool
     WHERE
       "part"."p_partkey" = "lineitem"."COL_1"
       and "supplier"."COL_0" = "lineitem"."COL_2"
@@ -1638,32 +1641,32 @@ GROUP BY
   "all_nations"."o_year"
 ''
 plan:
-    [0] SCAN TABLE _tmp_12773762003780900283_1136 AS lineitem (~1048576 rows)
+    [0] SCAN TABLE _tmp_9527044025065171819_1136 AS lineitem (~1048576 rows)
         [0] SEARCH TABLE part USING PRIMARY KEY (p_partkey=?) (~1 row)
-            [0] SEARCH TABLE _tmp_12773762003780900283_0136 AS supplier 
-                 USING EPHEMERAL INDEX 
+            [0] SEARCH TABLE _tmp_9527044025065171819_0136 AS supplier 
+                 USING PRIMARY KEY 
                  (COL_0=?) 
-                 (~20 rows)
-                [0] SEARCH TABLE _tmp_12773762003780900283_2136 AS orders 
-                     USING EPHEMERAL INDEX 
+                 (~1 row)
+                [0] SEARCH TABLE _tmp_9527044025065171819_2136 AS orders 
+                     USING PRIMARY KEY 
                      (COL_0=?) 
-                     (~20 rows)
-                    [0] SEARCH TABLE _tmp_12773762003780900283_3136 AS customer 
-                         USING EPHEMERAL INDEX 
+                     (~1 row)
+                    [0] SEARCH TABLE _tmp_9527044025065171819_3136 AS customer 
+                         USING PRIMARY KEY 
                          (COL_0=?) 
-                         (~20 rows)
-                        [0] SEARCH TABLE _tmp_12773762003780900283_4136 AS n1 
-                             USING EPHEMERAL INDEX 
+                         (~1 row)
+                        [0] SEARCH TABLE _tmp_9527044025065171819_4136 AS n1 
+                             USING PRIMARY KEY 
                              (COL_0=?) 
-                             (~20 rows)
-                            [0] SEARCH TABLE _tmp_12773762003780900283_5136 AS n2 
-                                 USING EPHEMERAL INDEX 
+                             (~1 row)
+                            [0] SEARCH TABLE _tmp_9527044025065171819_5136 AS n2 
+                                 USING PRIMARY KEY 
                                  (COL_0=?) 
-                                 (~20 rows)
-                                [0] SEARCH TABLE _tmp_12773762003780900283_6136 AS region 
-                                     USING EPHEMERAL INDEX 
-                                     (COL_2=? AND COL_0=?) 
-                                     (~20 rows)
+                                 (~1 row)
+                                [0] SEARCH TABLE _tmp_9527044025065171819_6136 AS region 
+                                     USING PRIMARY KEY 
+                                     (COL_0=?) 
+                                     (~1 row)
     [0] USE TEMP B-TREE FOR GROUP BY
 ''
 buckets <= [1-3000]
@@ -1810,7 +1813,7 @@ limit 20
                       join on (true::bool)
                         join on (true::bool)
                           scan customer
-                          motion [policy: segment([ref(o_custkey)]), program: ReshardIfNeeded]
+                          motion [policy: segment([ref(o_custkey)]), program: [ReshardIfNeeded, TempTableKey(0)]]
                             projection (
                               orders.o_orderkey::int -> o_orderkey,
                               orders.bucket_id::int -> bucket_id,
@@ -1824,7 +1827,7 @@ limit 20
                               orders.o_comment::text -> o_comment
                             )
                               scan orders
-                        motion [policy: full, program: ReshardIfNeeded]
+                        motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0, 3)]]
                           projection (
                             lineitem.l_orderkey::int -> l_orderkey,
                             lineitem.l_partkey::int -> l_partkey,
@@ -1845,7 +1848,7 @@ limit 20
                             lineitem.l_comment::text -> l_comment
                           )
                             scan lineitem
-                      motion [policy: full, program: ReshardIfNeeded]
+                      motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
                         projection (
                           nation.n_nationkey::int -> n_nationkey,
                           nation.bucket_id::int -> bucket_id,
@@ -1949,9 +1952,9 @@ SELECT
   ) as "sum_1"
 FROM
   "customer"
-  INNER JOIN "_tmp_3945614865918321280_0136" as "orders" ON true::bool
-  INNER JOIN "_tmp_3945614865918321280_1136" as "lineitem" ON true::bool
-  INNER JOIN "_tmp_3945614865918321280_2136" as "nation" ON true::bool
+  INNER JOIN "_tmp_17108244726541108354_0136" as "orders" ON true::bool
+  INNER JOIN "_tmp_17108244726541108354_1136" as "lineitem" ON true::bool
+  INNER JOIN "_tmp_17108244726541108354_2136" as "nation" ON true::bool
 WHERE
   "customer"."c_custkey" = "orders"."COL_2"
   and "lineitem"."COL_0" = "orders"."COL_0"
@@ -1969,16 +1972,16 @@ GROUP BY
   "customer"."c_comment"
 ''
 plan:
-    [0] SCAN TABLE customer (~1048576 rows)
-        [0] SCAN TABLE _tmp_3945614865918321280_1136 AS lineitem (~262144 rows)
-            [0] SEARCH TABLE _tmp_3945614865918321280_0136 AS orders 
-                 USING EPHEMERAL INDEX 
-                 (COL_0=? AND COL_2=?) 
-                 (~20 rows)
-                [0] SEARCH TABLE _tmp_3945614865918321280_2136 AS nation 
-                     USING EPHEMERAL INDEX 
+    [0] SCAN TABLE _tmp_17108244726541108354_1136 AS lineitem (~262144 rows)
+        [0] SEARCH TABLE _tmp_17108244726541108354_0136 AS orders 
+             USING PRIMARY KEY 
+             (COL_0=?) 
+             (~1 row)
+            [0] SEARCH TABLE customer USING PRIMARY KEY (c_custkey=?) (~1 row)
+                [0] SEARCH TABLE _tmp_17108244726541108354_2136 AS nation 
+                     USING PRIMARY KEY 
                      (COL_0=?) 
-                     (~20 rows)
+                     (~1 row)
     [0] USE TEMP B-TREE FOR GROUP BY
 ''
 buckets <= [1-3000]
@@ -2100,7 +2103,7 @@ projection (ps_partkey::int, value::double)
                     join on (true::bool)
                       join on (true::bool)
                         scan partsupp
-                        motion [policy: full, program: ReshardIfNeeded]
+                        motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
                           projection (
                             supplier.s_suppkey::int -> s_suppkey,
                             supplier.bucket_id::int -> bucket_id,
@@ -2112,7 +2115,7 @@ projection (ps_partkey::int, value::double)
                             supplier.s_comment::text -> s_comment
                           )
                             scan supplier
-                      motion [policy: full, program: ReshardIfNeeded]
+                      motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
                         projection (
                           nation.n_nationkey::int -> n_nationkey,
                           nation.bucket_id::int -> bucket_id,
@@ -2145,7 +2148,7 @@ subquery $0:
               join on (true::bool)
                 join on (true::bool)
                   scan partsupp
-                  motion [policy: full, program: ReshardIfNeeded]
+                  motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
                     projection (
                       supplier.s_suppkey::int -> s_suppkey,
                       supplier.bucket_id::int -> bucket_id,
@@ -2157,7 +2160,7 @@ subquery $0:
                       supplier.s_comment::text -> s_comment
                     )
                       scan supplier
-                motion [policy: full, program: ReshardIfNeeded]
+                motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
                   projection (
                     nation.n_nationkey::int -> n_nationkey,
                     nation.bucket_id::int -> bucket_id,
@@ -2262,8 +2265,8 @@ SELECT
   ) as "sum_1"
 FROM
   "partsupp"
-  INNER JOIN "_tmp_8765988480880343687_0136" as "supplier" ON true::bool
-  INNER JOIN "_tmp_8765988480880343687_1136" as "nation" ON true::bool
+  INNER JOIN "_tmp_11454736393657391711_0136" as "supplier" ON true::bool
+  INNER JOIN "_tmp_11454736393657391711_1136" as "nation" ON true::bool
 WHERE
   "partsupp"."ps_suppkey" = "supplier"."COL_0"
   and "supplier"."COL_4" = "nation"."COL_0"
@@ -2273,11 +2276,14 @@ GROUP BY
 ''
 plan:
     [0] SCAN TABLE partsupp (~1048576 rows)
-        [0] SCAN TABLE _tmp_8765988480880343687_1136 AS nation (~262144 rows)
-            [0] SEARCH TABLE _tmp_8765988480880343687_0136 AS supplier 
-                 USING EPHEMERAL INDEX 
-                 (COL_4=? AND COL_0=?) 
-                 (~20 rows)
+        [0] SEARCH TABLE _tmp_11454736393657391711_0136 AS supplier 
+             USING PRIMARY KEY 
+             (COL_0=?) 
+             (~1 row)
+            [0] SEARCH TABLE _tmp_11454736393657391711_1136 AS nation 
+                 USING PRIMARY KEY 
+                 (COL_0=?) 
+                 (~1 row)
 ''
 buckets <= [1-3000]
 ''
@@ -2293,20 +2299,23 @@ SELECT
   ) as "sum_1"
 FROM
   "partsupp"
-  INNER JOIN "_tmp_16462116268452992900_2136" as "supplier" ON true::bool
-  INNER JOIN "_tmp_16462116268452992900_3136" as "nation" ON true::bool
+  INNER JOIN "_tmp_14483108792138654364_2136" as "supplier" ON true::bool
+  INNER JOIN "_tmp_14483108792138654364_3136" as "nation" ON true::bool
 WHERE
   "partsupp"."ps_suppkey" = "supplier"."COL_0"
   and "supplier"."COL_4" = "nation"."COL_0"
   and "nation"."COL_2" = 'GERMANY'::text
 ''
 plan:
-    [0] SCAN TABLE _tmp_16462116268452992900_3136 AS nation (~262144 rows)
-        [0] SCAN TABLE partsupp (~1048576 rows)
-            [0] SEARCH TABLE _tmp_16462116268452992900_2136 AS supplier 
-                 USING EPHEMERAL INDEX 
-                 (COL_4=? AND COL_0=?) 
-                 (~20 rows)
+    [0] SCAN TABLE partsupp (~1048576 rows)
+        [0] SEARCH TABLE _tmp_14483108792138654364_2136 AS supplier 
+             USING PRIMARY KEY 
+             (COL_0=?) 
+             (~1 row)
+            [0] SEARCH TABLE _tmp_14483108792138654364_3136 AS nation 
+                 USING PRIMARY KEY 
+                 (COL_0=?) 
+                 (~1 row)
 ''
 buckets <= [1-3000]
 ''
@@ -2450,7 +2459,7 @@ projection (
                     lineitem.l_orderkey::int = orders.o_orderkey::int
                   )
                     scan lineitem
-                    motion [policy: full, program: ReshardIfNeeded]
+                    motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
                       projection (
                         orders.o_orderkey::int -> o_orderkey,
                         orders.bucket_id::int -> bucket_id,
@@ -2514,7 +2523,7 @@ SELECT
   ) as "sum_2"
 FROM
   "lineitem"
-  INNER JOIN "_tmp_8164411650618198894_0136" as "orders" ON "lineitem"."l_orderkey" = "orders"."COL_0"
+  INNER JOIN "_tmp_12162738803629619834_0136" as "orders" ON "lineitem"."l_orderkey" = "orders"."COL_0"
 WHERE
   "lineitem"."l_shipmode" in ('MAIL'::text, 'SHIP'::text)
   and "lineitem"."l_commitdate" < "lineitem"."l_receiptdate"
@@ -2525,8 +2534,11 @@ GROUP BY
   "lineitem"."l_shipmode"
 ''
 plan:
-    [0] SCAN TABLE _tmp_8164411650618198894_0136 AS orders (~1048576 rows)
-        [0] SEARCH TABLE lineitem USING PRIMARY KEY (l_orderkey=?) (~7 rows)
+    [0] SCAN TABLE lineitem (~720896 rows)
+        [0] SEARCH TABLE _tmp_12162738803629619834_0136 AS orders 
+             USING PRIMARY KEY 
+             (COL_0=?) 
+             (~1 row)
     [0] USE TEMP B-TREE FOR GROUP BY
 ''
 buckets <= [1-3000]
@@ -2620,7 +2632,7 @@ projection (c_count::int, custdist::int)
                         )
                       )
                         scan customer
-                        motion [policy: segment([ref(o_custkey)]), program: ReshardIfNeeded]
+                        motion [policy: segment([ref(o_custkey)]), program: [ReshardIfNeeded, TempTableKey(0)]]
                           projection (
                             orders.o_orderkey::int -> o_orderkey,
                             orders.bucket_id::int -> bucket_id,
@@ -2671,14 +2683,14 @@ SELECT
   count ("orders"."COL_0"::int) as "count_1"
 FROM
   "customer"
-  LEFT JOIN "_tmp_12313528763262513991_0136" as "orders" ON "customer"."c_custkey" = "orders"."COL_2"
+  LEFT JOIN "_tmp_892082173112473092_0136" as "orders" ON "customer"."c_custkey" = "orders"."COL_2"
   and not "orders"."COL_9"::text LIKE '%special%requests%'::text ESCAPE '\'::text
 GROUP BY
   "customer"."c_custkey"
 ''
 plan:
     [0] SCAN TABLE customer (~1048576 rows)
-        [0] SCAN TABLE _tmp_12313528763262513991_0136 AS orders (~262144 rows)
+        [0] SCAN TABLE _tmp_892082173112473092_0136 AS orders (~262144 rows)
 ''
 buckets <= [1-3000]
 ''
@@ -2775,7 +2787,7 @@ projection (
       )
         join on (true::bool)
           scan lineitem
-          motion [policy: full, program: ReshardIfNeeded]
+          motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
             projection (
               part.p_partkey::int -> p_partkey,
               part.bucket_id::int -> bucket_id,
@@ -2835,7 +2847,7 @@ SELECT
   ) as "sum_1"
 FROM
   "lineitem"
-  INNER JOIN "_tmp_1621280085938523740_0136" as "part" ON true::bool
+  INNER JOIN "_tmp_10247631033522705680_0136" as "part" ON true::bool
 WHERE
   "lineitem"."l_partkey" = "part"."COL_0"
   and "lineitem"."l_shipdate" >= '1995-09-01 0:00:00.0 +00:00:00'::datetime
@@ -2843,7 +2855,10 @@ WHERE
 ''
 plan:
     [0] SCAN TABLE lineitem (~917504 rows)
-        [0] SCAN TABLE _tmp_1621280085938523740_0136 AS part (~1048576 rows)
+        [0] SEARCH TABLE _tmp_10247631033522705680_0136 AS part 
+             USING PRIMARY KEY 
+             (COL_0=?) 
+             (~1 row)
 ''
 buckets <= [1-3000]
 ''
@@ -2962,7 +2977,7 @@ projection (
                 )
                   join on (true::bool)
                     scan partsupp
-                    motion [policy: full, program: ReshardIfNeeded]
+                    motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
                       projection (
                         part.p_partkey::int -> p_partkey,
                         part.bucket_id::int -> bucket_id,
@@ -2977,7 +2992,7 @@ projection (
                       )
                         scan part
 subquery $0:
-  motion [policy: full, program: ReshardIfNeeded]
+  motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
     scan
       projection (supplier.s_suppkey::int -> s_suppkey)
         selection (
@@ -3039,7 +3054,7 @@ SELECT
   "partsupp"."ps_suppkey"::int as "gr_expr_4"
 FROM
   "partsupp"
-  INNER JOIN "_tmp_10323446611611446792_0136" as "part" ON true::bool
+  INNER JOIN "_tmp_16453675948498719279_0136" as "part" ON true::bool
 WHERE
   "part"."COL_0" = "partsupp"."ps_partkey"
   and "part"."COL_4" <> 'Brand#45'::text
@@ -3058,7 +3073,7 @@ WHERE
     SELECT
       "COL_0"
     FROM
-      "_tmp_10323446611611446792_1136"
+      "_tmp_16453675948498719279_1136"
   )
 GROUP BY
   "part"."COL_4",
@@ -3067,11 +3082,13 @@ GROUP BY
   "partsupp"."ps_suppkey"::int
 ''
 plan:
-    [0] SCAN TABLE _tmp_10323446611611446792_0136 AS part (~851968 rows)
+    [0] SCAN TABLE partsupp (~983040 rows)
+    [0] USING INDEX PK_16453675948498719279_1136 FOR IN-OPERATOR
+        [0] SEARCH TABLE _tmp_16453675948498719279_0136 AS part 
+             USING PRIMARY KEY 
+             (COL_0=?) 
+             (~1 row)
     [0] EXECUTE LIST SUBQUERY 1
-        [0] SEARCH TABLE partsupp USING PRIMARY KEY (ps_partkey=?) (~9 rows)
-    [0] EXECUTE LIST SUBQUERY 1
-    [1] SCAN TABLE _tmp_10323446611611446792_1136 (~1048576 rows)
     [0] USE TEMP B-TREE FOR GROUP BY
 ''
 buckets <= [1-3000]
@@ -3214,7 +3231,7 @@ limit 100
                     join on (true::bool)
                       join on (true::bool)
                         scan customer
-                        motion [policy: segment([ref(o_custkey)]), program: ReshardIfNeeded]
+                        motion [policy: segment([ref(o_custkey)]), program: [ReshardIfNeeded, TempTableKey(0)]]
                           projection (
                             orders.o_orderkey::int -> o_orderkey,
                             orders.bucket_id::int -> bucket_id,
@@ -3228,7 +3245,7 @@ limit 100
                             orders.o_comment::text -> o_comment
                           )
                             scan orders
-                      motion [policy: full, program: ReshardIfNeeded]
+                      motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0, 3)]]
                         projection (
                           lineitem.l_orderkey::int -> l_orderkey,
                           lineitem.l_partkey::int -> l_partkey,
@@ -3369,14 +3386,14 @@ SELECT
   sum ("lineitem"."COL_5"::double) as "sum_1"
 FROM
   "customer"
-  INNER JOIN "_tmp_14808243938195241585_0136" as "orders" ON true::bool
-  INNER JOIN "_tmp_14808243938195241585_1136" as "lineitem" ON true::bool
+  INNER JOIN "_tmp_4426625699077302140_0136" as "orders" ON true::bool
+  INNER JOIN "_tmp_4426625699077302140_1136" as "lineitem" ON true::bool
 WHERE
   "orders"."COL_0" in (
     SELECT
       "COL_0"
     FROM
-      "_tmp_14808243938195241585_3136"
+      "_tmp_4426625699077302140_3136"
   )
   and "customer"."c_custkey" = "orders"."COL_2"
   and "orders"."COL_0" = "lineitem"."COL_0"
@@ -3388,12 +3405,17 @@ GROUP BY
   "orders"."COL_4"
 ''
 plan:
-    [0] SCAN TABLE _tmp_14808243938195241585_0136 AS orders (~983040 rows)
+    [0] SEARCH TABLE _tmp_4426625699077302140_0136 AS orders 
+         USING PRIMARY KEY 
+         (COL_0=?) 
+         (~24 rows)
     [0] EXECUTE LIST SUBQUERY 1
-    [1] SCAN TABLE _tmp_14808243938195241585_3136 (~1048576 rows)
-        [0] SCAN TABLE _tmp_14808243938195241585_1136 AS lineitem (~1048576 rows)
-            [0] SEARCH TABLE customer USING PRIMARY KEY (c_custkey=?) (~1 row)
-    [0] USE TEMP B-TREE FOR GROUP BY
+    [1] SCAN TABLE _tmp_4426625699077302140_3136 (~1048576 rows)
+        [0] SEARCH TABLE customer USING PRIMARY KEY (c_custkey=?) (~1 row)
+            [0] SEARCH TABLE _tmp_4426625699077302140_1136 AS lineitem 
+                 USING PRIMARY KEY 
+                 (COL_0=?) 
+                 (~10 rows)
 ''
 buckets <= [1-3000]
 ''
@@ -3544,7 +3566,7 @@ projection (sum(sum_1::double::double)::double -> revenue)
       )
         join on (true::bool)
           scan lineitem
-          motion [policy: full, program: ReshardIfNeeded]
+          motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
             projection (
               part.p_partkey::int -> p_partkey,
               part.bucket_id::int -> bucket_id,
@@ -3598,7 +3620,7 @@ SELECT
   ) as "sum_1"
 FROM
   "lineitem"
-  INNER JOIN "_tmp_2966994350104906398_0136" as "part" ON true::bool
+  INNER JOIN "_tmp_1624903088870193813_0136" as "part" ON true::bool
 WHERE
   "part"."COL_0" = "lineitem"."l_partkey"
   and "part"."COL_4" = 'Brand#12'::text
@@ -3636,10 +3658,21 @@ WHERE
 ''
 plan:
     [0] SCAN TABLE lineitem (~1048576 rows)
-        [0] SCAN TABLE _tmp_2966994350104906398_0136 AS part (~1048576 rows)
     [0] EXECUTE LIST SUBQUERY 1
+        [0] SEARCH TABLE _tmp_1624903088870193813_0136 AS part 
+             USING PRIMARY KEY 
+             (COL_0=?) 
+             (~1 row)
     [0] EXECUTE LIST SUBQUERY 1
+        [0] SEARCH TABLE _tmp_1624903088870193813_0136 AS part 
+             USING PRIMARY KEY 
+             (COL_0=?) 
+             (~1 row)
     [0] EXECUTE LIST SUBQUERY 1
+        [0] SEARCH TABLE _tmp_1624903088870193813_0136 AS part 
+             USING PRIMARY KEY 
+             (COL_0=?) 
+             (~1 row)
 ''
 buckets <= [1-3000]
 ''

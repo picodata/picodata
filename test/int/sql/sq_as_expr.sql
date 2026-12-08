@@ -354,7 +354,7 @@ EXPLAIN SELECT "id" FROM "testing_space" ORDER BY "id" + (VALUES (1));
 ''
 projection (id::int)
   order by (id::int + ROW($0))
-    motion [policy: full, program: ReshardIfNeeded]
+    motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
       scan
         projection (testing_space.id::int -> id)
           scan testing_space
@@ -650,7 +650,7 @@ projection (gr_expr_1::int -> col_1)
         group by (ROW($0))
           scan testing_space
 subquery $0:
-  motion [policy: full, program: ReshardIfNeeded]
+  motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
     scan
       projection (t1.a::int -> a)
         scan t1
@@ -674,7 +674,7 @@ insert into t1 on conflict: fail
     values
       value ROW(ROW($1), 1::int, 1::int)
 subquery $0:
-  motion [policy: full, program: ReshardIfNeeded]
+  motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
     scan
       projection (t1.a::int -> a)
         scan t1
@@ -957,15 +957,15 @@ buckets <= [1-3000]
 │ 2. Query (WHOLE STORAGE) │
 ╰──────────────────────────╯
 ''
-SELECT "testing_space"."product_units" + ( SELECT "COL_0" FROM "_tmp_7383803878358511848_0136" ) as "gr_expr_1" FROM "testing_space" GROUP BY "testing_space"."product_units" + ( SELECT "COL_0" FROM "_tmp_7383803878358511848_0136" )
+SELECT "testing_space"."product_units" + ( SELECT "COL_0" FROM "_tmp_4071088613921664948_0136" ) as "gr_expr_1" FROM "testing_space" GROUP BY "testing_space"."product_units" + ( SELECT "COL_0" FROM "_tmp_4071088613921664948_0136" )
 ''
 plan:
     [0] SCAN TABLE testing_space (~1048576 rows)
     [0] USE TEMP B-TREE FOR GROUP BY
     [0] EXECUTE SCALAR SUBQUERY 1
-    [1] SCAN TABLE _tmp_7383803878358511848_0136 (~1048576 rows)
+    [1] SCAN TABLE _tmp_4071088613921664948_0136 (~1048576 rows)
     [0] EXECUTE SCALAR SUBQUERY 2
-    [2] SCAN TABLE _tmp_7383803878358511848_0136 (~1048576 rows)
+    [2] SCAN TABLE _tmp_4071088613921664948_0136 (~1048576 rows)
 ''
 buckets <= [1-3000]
 ''
@@ -1010,10 +1010,10 @@ buckets <= [1-3000]
 │ 2. Query (DYN-FILTERED STORAGE) │
 ╰─────────────────────────────────╯
 ''
-SELECT sum ("x"."a"::int) as "sum_1" FROM "gt" as "x" INNER JOIN "_tmp_17476589764363081630_0136" as "y" ON "x"."a" = "y"."COL_2"
+SELECT sum ("x"."a"::int) as "sum_1" FROM "gt" as "x" INNER JOIN "_tmp_12888077799988576296_0136" as "y" ON "x"."a" = "y"."COL_2"
 ''
 plan:
-    [0] SCAN TABLE _tmp_17476589764363081630_0136 AS y (~1048576 rows)
+    [0] SCAN TABLE _tmp_12888077799988576296_0136 AS y (~1048576 rows)
         [0] SEARCH TABLE gt AS x USING PRIMARY KEY (a=?) (~1 row)
 ''
 buckets <= [1-3000]

@@ -99,11 +99,11 @@ plan:
 │ 3. Query (DYN-FILTERED STORAGE) │
 ╰─────────────────────────────────╯
 ''
-SELECT "e"."a" as "gr_expr_1", "t2"."COL_2" as "gr_expr_2" FROM "t" as "e" INNER JOIN "_tmp_1885121119791730747_0136" as "t" ON "e"."a" = "t"."COL_2" INNER JOIN "_tmp_1885121119791730747_1136" as "t2" ON true::bool GROUP BY "e"."a", "t2"."COL_2"
+SELECT "e"."a" as "gr_expr_1", "t2"."COL_2" as "gr_expr_2" FROM "t" as "e" INNER JOIN "_tmp_14759532828135929557_0136" as "t" ON "e"."a" = "t"."COL_2" INNER JOIN "_tmp_14759532828135929557_1136" as "t2" ON true::bool GROUP BY "e"."a", "t2"."COL_2"
 ''
 plan:
-    [0] SCAN TABLE _tmp_1885121119791730747_0136 AS t (~1048576 rows)
-        [0] SCAN TABLE _tmp_1885121119791730747_1136 AS t2 (~1048576 rows)
+    [0] SCAN TABLE _tmp_14759532828135929557_0136 AS t (~1048576 rows)
+        [0] SCAN TABLE _tmp_14759532828135929557_1136 AS t2 (~1048576 rows)
             [0] SEARCH TABLE t AS e USING PRIMARY KEY (a=?) (~1 row)
     [0] USE TEMP B-TREE FOR GROUP BY
 ''

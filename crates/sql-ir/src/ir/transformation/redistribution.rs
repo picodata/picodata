@@ -209,6 +209,11 @@ pub enum MotionOpcode {
     /// motion policy.
     SerializeAsEmptyTable,
     RemoveDuplicates,
+    /// Set `temp_table_key` field of virtual table to the given argument,
+    /// see [`crate::ir::Plan::temp_table_key`]. The last variant: the plan id
+    /// hashes the variant index, so that an older router hashes the other
+    /// opcodes as this version does.
+    TempTableKey(Vec<ColumnPosition>),
 }
 
 impl Display for MotionOpcode {
@@ -217,6 +222,10 @@ impl Display for MotionOpcode {
             Self::PrimaryKey(positions) => {
                 let key_positions = positions.iter().map(ToString::to_string).join(", ");
                 write!(f, "PrimaryKey({key_positions})")
+            }
+            Self::TempTableKey(positions) => {
+                let key_positions = positions.iter().map(ToString::to_string).join(", ");
+                write!(f, "TempTableKey({key_positions})")
             }
             Self::AddMissingRowsForLeftJoin { .. } => {
                 write!(f, "AddMissingRowsForLeftJoin")

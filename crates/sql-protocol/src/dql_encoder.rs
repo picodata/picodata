@@ -80,8 +80,8 @@ pub struct DqlPacket<T, I, V, P> {
 pub struct DqlCacheMissPacket<'a, T, I, M> {
     pub table_schema_info: T,
     pub index_schema_info: I,
-    /// Column names and types of the virtual tables, by the name of the
-    /// temporary table.
+    /// Column names and types of the virtual tables and the positions of
+    /// their temp table key columns, by the name of the temporary table.
     pub vtables_metadata: M,
     pub sql: &'a str,
 }
@@ -169,7 +169,7 @@ pub(crate) mod test {
             self.encoder.sender_id = sender_id;
             self
         }
-        pub fn set_meta(mut self, meta: HashMap<String, Vec<(String, ColumnType)>>) -> Self {
+        pub fn set_meta(mut self, meta: HashMap<String, TestVTableMeta>) -> Self {
             self.encoder.meta = meta;
             self
         }
@@ -195,12 +195,15 @@ pub(crate) mod test {
         }
     }
 
+    /// Columns and the primary key columns of a virtual table.
+    pub type TestVTableMeta = (Vec<(String, ColumnType)>, Vec<usize>);
+
     #[derive(Default)]
     pub struct TestDQLDataSource {
         pub schema_info: (HashMap<u32, u64>, HashMap<[u32; 2], u64>),
         pub plan_id: u64,
         pub sender_id: u64,
-        pub meta: HashMap<String, Vec<(String, ColumnType)>>,
+        pub meta: HashMap<String, TestVTableMeta>,
         pub sql: String,
         pub request_id: String,
         pub vtables: HashMap<String, Vec<Vec<u64>>>,
@@ -246,17 +249,22 @@ pub(crate) mod test {
             '_,
             impl ExactSizeIterator<Item = (u32, u64)> + Clone + '_,
             impl ExactSizeIterator<Item = ([u32; 2], u64)> + Clone + '_,
-            impl ExactSizeIterator<Item = (&str, impl ExactSizeIterator<Item = (&str, ColumnType)>)>
-                + Clone
+            impl ExactSizeIterator<
+                    Item = (
+                        &str,
+                        impl ExactSizeIterator<Item = (&str, ColumnType)>,
+                        &[usize],
+                    ),
+                > + Clone
                 + '_,
         > {
             DqlCacheMissPacket {
                 table_schema_info: self.schema_info.0.iter().map(|(k, v)| (*k, *v)),
                 index_schema_info: self.schema_info.1.iter().map(|(k, v)| (*k, *v)),
-                vtables_metadata: self
-                    .meta
-                    .iter()
-                    .map(|(k, v)| (k.as_str(), v.iter().map(|(k, t)| (k.as_str(), *t)))),
+                vtables_metadata: self.meta.iter().map(|(k, (columns, temp_table_key))| {
+                    let columns = columns.iter().map(|(k, t)| (k.as_str(), *t));
+                    (k.as_str(), columns, temp_table_key.as_slice())
+                }),
                 sql: &self.sql,
             }
         }

@@ -133,7 +133,7 @@ WINDOW
 ──────────────────────────────────────────────────────────────────────
 ''
 projection (avg(t6.x::int::int) over (partition by (t6.x::int + ROW($0)) ) -> col_1, sum(t6.x::int::int) over (order by (t6.y::int + 2::int * ROW($2) + ROW($1)) ) -> col_2)
-  motion [policy: full, program: ReshardIfNeeded]
+  motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
     projection (t6.x::int -> x, t6.y::int -> y)
       scan t6
 subquery $0:
@@ -176,7 +176,7 @@ WINDOW
 ──────────────────────────────────────────────────────────────────────
 ''
 projection (row_number() over (partition by (t6.x::int + ROW($1)) ) -> col_1, sum(t6.y::int::int) over (partition by (t6.x::int + ROW($1)) ) -> col_2, max(t6.x::int::int) over (order by (t6.x::int + ROW($0)::int) ) -> col_3)
-  motion [policy: full, program: ReshardIfNeeded]
+  motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
     projection (t6.x::int -> x, t6.y::int -> y)
       scan t6
 subquery $0:

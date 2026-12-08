@@ -922,7 +922,7 @@ fn join_chain_3() {
         join on ((t1."sysFrom"::int = t2."sysFrom"::int and ROW(t2.id::int, t1.id::int) = ROW(1::int, 1::int)))
           scan test_space -> t1
           scan test_space -> t2
-        motion [policy: full, program: ReshardIfNeeded]
+        motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
           projection (t3.id::int -> id, t3."sysFrom"::int -> "sysFrom", t3."FIRST_NAME"::text -> "FIRST_NAME", t3.sys_op::int -> sys_op, t3.bucket_id::int -> bucket_id)
             scan test_space -> t3
     "#);
@@ -1822,11 +1822,11 @@ fn join_on_sq_reads_moved_inner() {
     projection (t1.a::int -> a)
       join on ((t1.b::int = t2.b::int and t2.a::int in ROW($0)))
         scan t5 -> t1
-        motion [policy: full, program: ReshardIfNeeded]
+        motion [policy: full, program: [ReshardIfNeeded, TempTableKey(1)]]
           projection (t2.bucket_id::int -> bucket_id, t2.a::int -> a, t2.b::int -> b)
             scan t5 -> t2
     subquery $0:
-      motion [policy: full, program: ReshardIfNeeded]
+      motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
         scan
           projection (t3.a::int -> a)
             scan t5 -> t3
@@ -1844,7 +1844,7 @@ fn join_on_segment_sq_reads_moved_inner() {
     projection (t1.a::int -> a)
       join on ((t1.b::int = t2.b::int and t2.a::int in ROW($0)))
         scan t5 -> t1
-        motion [policy: full, program: ReshardIfNeeded]
+        motion [policy: full, program: [ReshardIfNeeded, TempTableKey(1)]]
           projection (t2.bucket_id::int -> bucket_id, t2.a::int -> a, t2.b::int -> b)
             scan t5 -> t2
     subquery $0:
@@ -1866,7 +1866,7 @@ fn join_on_sq_reads_outer() {
     projection (t1.a::int -> a)
       join on ((t1.b::int = t2.b::int and t1.a::int in ROW($0)))
         scan t5 -> t1
-        motion [policy: full, program: ReshardIfNeeded]
+        motion [policy: full, program: [ReshardIfNeeded, TempTableKey(1)]]
           projection (t2.bucket_id::int -> bucket_id, t2.a::int -> a, t2.b::int -> b)
             scan t5 -> t2
     subquery $0:
@@ -2012,7 +2012,7 @@ fn join_on_sq_matches_new_inner_key() {
     projection (t1.a::int -> a)
       join on ((t1.a::int = t2.b::int and t2.b::int in ROW($0)))
         scan t5 -> t1
-        motion [policy: segment([ref(b)]), program: ReshardIfNeeded]
+        motion [policy: segment([ref(b)]), program: [ReshardIfNeeded, TempTableKey(1)]]
           projection (t2.bucket_id::int -> bucket_id, t2.a::int -> a, t2.b::int -> b)
             scan t5 -> t2
     subquery $0:
@@ -2034,7 +2034,7 @@ fn join_on_sq_resharded_by_new_inner_key() {
     projection (t1.a::int -> a)
       join on ((t1.a::int = t2.b::int and t2.b::int in ROW($0)))
         scan t5 -> t1
-        motion [policy: segment([ref(b)]), program: ReshardIfNeeded]
+        motion [policy: segment([ref(b)]), program: [ReshardIfNeeded, TempTableKey(1)]]
           projection (t2.bucket_id::int -> bucket_id, t2.a::int -> a, t2.b::int -> b)
             scan t5 -> t2
     subquery $0:
@@ -2057,11 +2057,11 @@ fn join_on_sq_matches_old_inner_key() {
     projection (t1.a::int -> a)
       join on ((t1.a::int = t2.b::int and t2.a::int in ROW($0)))
         scan t5 -> t1
-        motion [policy: segment([ref(b)]), program: ReshardIfNeeded]
+        motion [policy: segment([ref(b)]), program: [ReshardIfNeeded, TempTableKey(1)]]
           projection (t2.bucket_id::int -> bucket_id, t2.a::int -> a, t2.b::int -> b)
             scan t5 -> t2
     subquery $0:
-      motion [policy: full, program: ReshardIfNeeded]
+      motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
         scan
           projection (t3.a::int -> a)
             scan t5 -> t3
@@ -2079,11 +2079,11 @@ fn left_join_on_sq_reads_moved_inner() {
     projection (t1.a::int -> a)
       left join on ((t1.b::int = t2.b::int and t2.a::int in ROW($0)))
         scan t5 -> t1
-        motion [policy: full, program: ReshardIfNeeded]
+        motion [policy: full, program: [ReshardIfNeeded, TempTableKey(1)]]
           projection (t2.bucket_id::int -> bucket_id, t2.a::int -> a, t2.b::int -> b)
             scan t5 -> t2
     subquery $0:
-      motion [policy: full, program: ReshardIfNeeded]
+      motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
         scan
           projection (t3.a::int -> a)
             scan t5 -> t3
@@ -2103,7 +2103,7 @@ fn join_on_sq_bucket_id_of_moved_inner() {
     projection (t1.a::int -> a)
       join on ((t1.b::int = t2.b::int and t2.bucket_id::int in ROW($0)))
         scan t5 -> t1
-        motion [policy: full, program: ReshardIfNeeded]
+        motion [policy: full, program: [ReshardIfNeeded, TempTableKey(1)]]
           projection (t2.bucket_id::int -> bucket_id, t2.a::int -> a, t2.b::int -> b)
             scan t5 -> t2
     subquery $0:
@@ -2126,7 +2126,7 @@ fn join_on_single_sq_reads_moved_inner() {
     projection (t1.a::int -> a)
       join on ((t1.b::int = t2.b::int and t2.a::int in ROW($0)))
         scan t5 -> t1
-        motion [policy: full, program: ReshardIfNeeded]
+        motion [policy: full, program: [ReshardIfNeeded, TempTableKey(1)]]
           projection (t2.bucket_id::int -> bucket_id, t2.a::int -> a, t2.b::int -> b)
             scan t5 -> t2
     subquery $0:

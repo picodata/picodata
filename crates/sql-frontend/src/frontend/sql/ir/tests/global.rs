@@ -219,7 +219,7 @@ fn front_sql_global_tbl_sq4() {
     projection (hash_testing.product_code::text -> product_code)
       join on ((t.a::int = hash_testing.identification_number::int and hash_testing.product_code::text in ROW($0)))
         scan t
-        motion [policy: full, program: ReshardIfNeeded]
+        motion [policy: full, program: [ReshardIfNeeded, TempTableKey(1, 0)]]
           projection (hash_testing.identification_number::int -> identification_number, hash_testing.product_code::text -> product_code, hash_testing.product_units::bool -> product_units, hash_testing.sys_op::int -> sys_op, hash_testing.bucket_id::int -> bucket_id)
             scan hash_testing
     subquery $0:
@@ -670,7 +670,7 @@ fn front_sql_global_left_join1() {
       motion [policy: full, program: AddMissingRowsForLeftJoin]
         projection (global_t.a::int -> a, global_t.b::int -> b, t2.e::int -> e, t2.f::int -> f, t2.g::int -> g, t2.h::int -> h, t2.bucket_id::int -> bucket_id)
           join on (true::bool)
-            motion [policy: full, program: ReshardIfNeeded]
+            motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
               projection (global_t.a::int -> a, global_t.b::int -> b)
                 scan global_t
             scan t2
@@ -693,7 +693,7 @@ fn front_sql_global_left_join2() {
         motion [policy: full, program: AddMissingRowsForLeftJoin]
           projection (global_t.a::int -> a, global_t.b::int -> b, t2.e::int -> e, t2.f::int -> f, t2.g::int -> g, t2.h::int -> h, t2.bucket_id::int -> bucket_id)
             join on (true::bool)
-              motion [policy: full, program: ReshardIfNeeded]
+              motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
                 projection (global_t.a::int -> a, global_t.b::int -> b)
                   scan global_t
               scan t2
@@ -766,7 +766,7 @@ fn front_sql_global_left_join_sharded_subquery_in_condition() {
       motion [policy: full, program: AddMissingRowsForLeftJoin]
         projection (global_t.a::int -> a, global_t.b::int -> b, t2.e::int -> e, t2.f::int -> f, t2.g::int -> g, t2.h::int -> h, t2.bucket_id::int -> bucket_id)
           join on ((global_t.a::int = t2.e::int and t2.f::int <= ROW($0)))
-            motion [policy: full, program: ReshardIfNeeded]
+            motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
               projection (global_t.a::int -> a, global_t.b::int -> b)
                 scan global_t
             scan t2

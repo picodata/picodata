@@ -29,7 +29,7 @@ fn where_over_inner_join_moves_below_motion() {
       selection (true::bool)
         join on (t1."sysFrom"::int = t2."sysFrom"::int)
           scan test_space -> t1
-          motion [policy: full, program: ReshardIfNeeded]
+          motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
             projection (t2.id::int -> id, t2."sysFrom"::int -> "sysFrom", t2."FIRST_NAME"::text -> "FIRST_NAME", t2.sys_op::int -> sys_op, t2.bucket_id::int -> bucket_id)
               selection (t2.sys_op::int = 1::int)
                 scan test_space -> t2
@@ -46,7 +46,7 @@ fn between_halves_part_at_motion() {
       selection (true::bool)
         join on (5::int >= t5.a::int)
           scan t5
-          motion [policy: full, program: ReshardIfNeeded]
+          motion [policy: full, program: [ReshardIfNeeded, TempTableKey(1)]]
             projection (t3_2.bucket_id::int -> bucket_id, t3_2.a::int -> a, t3_2.b::int -> b)
               selection (5::int <= t3_2.b::int)
                 scan t3_2
@@ -65,7 +65,7 @@ fn left_join_on_stays_over_motion() {
     projection (t1.id::int -> id)
       left join on ((t1."sysFrom"::int = t2."sysFrom"::int and t2.sys_op::int = 1::int))
         scan test_space -> t1
-        motion [policy: full, program: ReshardIfNeeded]
+        motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
           projection (t2.id::int -> id, t2."sysFrom"::int -> "sysFrom", t2."FIRST_NAME"::text -> "FIRST_NAME", t2.sys_op::int -> sys_op, t2.bucket_id::int -> bucket_id)
             scan test_space -> t2
     "#);
@@ -85,7 +85,7 @@ fn missing_left_join_rows_keep_conjunct_over_motion() {
         motion [policy: full, program: AddMissingRowsForLeftJoin]
           projection (g.a::int -> a, g.b::int -> b, t5.bucket_id::int -> bucket_id, t5.a::int -> a, t5.b::int -> b)
             join on (g.a::int = t5.a::int)
-              motion [policy: full, program: ReshardIfNeeded]
+              motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
                 projection (g.a::int -> a, g.b::int -> b)
                   scan global_t -> g
               scan t5
@@ -107,7 +107,7 @@ fn where_over_left_join_inner_side_stays_over_motion() {
       selection (t2.sys_op::int = 1::int)
         left join on (t1."sysFrom"::int = t2."sysFrom"::int)
           scan test_space -> t1
-          motion [policy: full, program: ReshardIfNeeded]
+          motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
             projection (t2.id::int -> id, t2."sysFrom"::int -> "sysFrom", t2."FIRST_NAME"::text -> "FIRST_NAME", t2.sys_op::int -> sys_op, t2.bucket_id::int -> bucket_id)
               scan test_space -> t2
     "#);
@@ -127,12 +127,12 @@ fn owner_with_subquery_keeps_copies_over_motion() {
     projection (t1.id::int -> id)
       join on ((t1."sysFrom"::int = t2."sysFrom"::int and t2.sys_op::int = 1::int and t1.id::int + t2.id::int in ROW($0)))
         scan test_space -> t1
-        motion [policy: full, program: ReshardIfNeeded]
+        motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
           projection (t2.id::int -> id, t2."sysFrom"::int -> "sysFrom", t2."FIRST_NAME"::text -> "FIRST_NAME", t2.sys_op::int -> sys_op, t2.bucket_id::int -> bucket_id)
             selection (t2.sys_op::int = 1::int)
               scan test_space -> t2
     subquery $0:
-      motion [policy: full, program: ReshardIfNeeded]
+      motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
         scan
           projection (t5.a::int -> a)
             scan t5
@@ -153,11 +153,11 @@ fn subquery_conjunct_stays_over_motion() {
       selection (true::bool)
         join on ((t1."sysFrom"::int = t2."sysFrom"::int and t2.sys_op::int in ROW($0)))
           scan test_space -> t1
-          motion [policy: full, program: ReshardIfNeeded]
+          motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
             projection (t2.id::int -> id, t2."sysFrom"::int -> "sysFrom", t2."FIRST_NAME"::text -> "FIRST_NAME", t2.sys_op::int -> sys_op, t2.bucket_id::int -> bucket_id)
               scan test_space -> t2
     subquery $0:
-      motion [policy: full, program: ReshardIfNeeded]
+      motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
         scan
           projection (t5.a::int -> a)
             scan t5
@@ -180,7 +180,7 @@ fn where_over_join_subquery_goes_below_motion() {
           projection (t1.id::int -> id, t2.sys_op::int -> s)
             join on (t1."sysFrom"::int = t2."sysFrom"::int)
               scan test_space -> t1
-              motion [policy: full, program: ReshardIfNeeded]
+              motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
                 projection (t2.id::int -> id, t2."sysFrom"::int -> "sysFrom", t2."FIRST_NAME"::text -> "FIRST_NAME", t2.sys_op::int -> sys_op, t2.bucket_id::int -> bucket_id)
                   selection (t2.sys_op::int = 1::int)
                     scan test_space -> t2
@@ -201,7 +201,7 @@ fn kept_or_of_tuples_is_rebuilt_once() {
     projection (t1.id::int -> id)
       join on ((ROW(t1."sysFrom"::int, t1.id::int) = ROW(t2."sysFrom"::int, t2.id::int) and t1."FIRST_NAME"::text = 'a'::text) or (t1."sysFrom"::int = t2."sysFrom"::int and t1.id::int = 3::int))
         scan test_space -> t1
-        motion [policy: full, program: ReshardIfNeeded]
+        motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
           projection (t2.id::int -> id, t2."sysFrom"::int -> "sysFrom", t2."FIRST_NAME"::text -> "FIRST_NAME", t2.sys_op::int -> sys_op, t2.bucket_id::int -> bucket_id)
             selection (t2.sys_op::int = 1::int)
               scan test_space -> t2
@@ -229,7 +229,7 @@ fn where_over_left_join_single_outer_without_key_moves_below_motion() {
                     motion [policy: full, program: ReshardIfNeeded]
                       projection (sum(test_space.id::int::int)::decimal -> sum_1)
                         scan test_space
-          motion [policy: full, program: ReshardIfNeeded]
+          motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
             projection (t2.id::int -> id, t2."sysFrom"::int -> "sysFrom", t2."FIRST_NAME"::text -> "FIRST_NAME", t2.sys_op::int -> sys_op, t2.bucket_id::int -> bucket_id)
               scan test_space -> t2
     "#);
@@ -276,7 +276,7 @@ fn where_over_left_join_global_outer_stays_over_motion() {
         motion [policy: full, program: AddMissingRowsForLeftJoin]
           projection (g.a::int -> a, g.b::int -> b, t5.bucket_id::int -> bucket_id, t5.a::int -> a, t5.b::int -> b)
             join on (g.a::int = t5.a::int)
-              motion [policy: full, program: ReshardIfNeeded]
+              motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
                 projection (g.a::int -> a, g.b::int -> b)
                   scan global_t -> g
               scan t5

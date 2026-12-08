@@ -589,7 +589,7 @@ fn join_in_cte() {
         projection (t1."FIRST_NAME"::text -> "FIRST_NAME")
           join on (t1."FIRST_NAME"::text = t2.id::int::text)
             scan test_space -> t1
-            motion [policy: full, program: ReshardIfNeeded]
+            motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
               projection (t2.id::int -> id, t2."sysFrom"::int -> "sysFrom", t2."FIRST_NAME"::text -> "FIRST_NAME", t2.sys_op::int -> sys_op, t2.bucket_id::int -> bucket_id)
                 scan test_space -> t2
     "#);

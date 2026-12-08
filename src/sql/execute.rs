@@ -2,6 +2,7 @@ use crate::metrics::{
     record_storage_2nd_request, report_storage_cache_hit, report_storage_cache_miss,
 };
 use crate::preemption::scheduler_options;
+use crate::schema;
 use crate::sql::explain::ExplainQuery;
 use crate::sql::lock::{lock_temp_table, try_lock_temp_table, TempTableLease};
 use crate::sql::router::{
@@ -51,7 +52,9 @@ use sql_protocol::dml::insert::{
 };
 use sql_protocol::dml::update::{DecodedUpdateLocalPacket, DecodedUpdateSharedKeyPacket};
 use sql_protocol::dml::RawDmlPacket;
-use sql_protocol::dql::{DecodedDqlCacheMissPacket, DecodedDqlPacket, VTablesMetadata};
+use sql_protocol::dql::{
+    DecodedDqlCacheMissPacket, DecodedDqlPacket, VTableMetadata, VTablesMetadata,
+};
 use sql_protocol::dql_encoder::{ColumnType, DQLOptions, MsgpackEncode};
 use sql_protocol::error::ProtocolError;
 use sql_protocol::iterators::{MsgpackArrayIterator, MsgpackMapIterator, TupleIterator};
@@ -140,6 +143,10 @@ fn populate_table(
             ys.maybe_yield(&scheduler_opts)
                 .map_err(|e| SbroadError::Other(e.to_smolstr()))?;
             let tuple = tuple?;
+            // During rebalancing, a read with `read_preference` replica or
+            // any takes no vshard ref, so the rows of a moving bucket can
+            // come from two replicasets. The temp table key then rejects the
+            // duplicate. A failed query is better than a wrong result.
             space.insert(tuple).map_err(|e|
                 // It is possible that the temporary table was recreated by admin
                 // user with a different format. We should not panic in this case.
@@ -237,7 +244,7 @@ impl ExpandedPlanInfo for ProtocolCacheMissExecution<'_> {
 
     fn vtable_metadata(
         &self,
-    ) -> impl ExactSizeIterator<Item = Result<(&str, Vec<(&str, ColumnType)>), ProtocolError>> {
+    ) -> impl ExactSizeIterator<Item = Result<(&str, VTableMetadata<'_>), ProtocolError>> {
         self.vtable_metadata.clone()
     }
 
@@ -741,7 +748,13 @@ pub fn explain_execute(
     )
 }
 
-fn table_create_impl(name: &str, pk_name: &str, fields: Vec<Field>) -> Result<(), SbroadError> {
+/// `key` is the parts of the primary key: columns, or the `pk_name` field.
+fn table_create_impl(
+    name: &str,
+    pk_name: &str,
+    fields: Vec<Field>,
+    key: Vec<Part>,
+) -> Result<(), SbroadError> {
     // If the space already exists, it is possible that admin has
     // populated it with data (by mistake?). Clean the space up.
     drop_temp_table(name);
@@ -757,7 +770,7 @@ fn table_create_impl(name: &str, pk_name: &str, fields: Vec<Field>) -> Result<()
     let pk = IndexOptions {
         r#type: Some(IndexType::Tree),
         unique: Some(true),
-        parts: Some(vec![Part::new(pk_name.to_string(), FieldType::Unsigned)]),
+        parts: Some(key),
         if_not_exists: Some(false),
         ..Default::default()
     };
@@ -789,12 +802,13 @@ fn table_create_impl(name: &str, pk_name: &str, fields: Vec<Field>) -> Result<()
 
 /// Create a temporary table. It wraps all Space API with `with_su`
 /// since user may have no permissions to read/write tables.
-fn table_create(
-    name: &str,
-    pk_name: &str,
-    columns: &Vec<(&str, ColumnType)>,
-) -> Result<(), SbroadError> {
-    let mut fields: Vec<Field> = columns
+///
+/// The primary key is the primary key columns of the table, if it has them
+/// and an index takes their types, so that the local SQL planner knows they
+/// are unique. Otherwise it is the `pk_name` field, a row number.
+fn table_create(name: &str, pk_name: &str, meta: &VTableMetadata) -> Result<(), SbroadError> {
+    let mut fields: Vec<Field> = meta
+        .columns
         .iter()
         .map(|(name, column_type)| {
             match column_type {
@@ -815,9 +829,27 @@ fn table_create(
         })
         .collect();
 
+    let pk_parts: Option<Vec<Part>> = meta
+        .temp_table_key
+        .iter()
+        .map(|&pos| {
+            let field = fields.get(pos)?;
+            let field_type = schema::try_space_field_type_to_index_field_type(field.field_type)?;
+            Some(Part::new(field.name.clone(), field_type))
+        })
+        .collect();
+    let key = match pk_parts {
+        Some(parts) if !parts.is_empty() => {
+            for &pos in &meta.temp_table_key {
+                fields[pos].is_nullable = false;
+            }
+            parts
+        }
+        _ => vec![Part::new(pk_name.to_string(), FieldType::Unsigned)],
+    };
     fields.push(Field::unsigned(pk_name));
 
-    table_create_impl(name, pk_name, fields)
+    table_create_impl(name, pk_name, fields, key)
 }
 
 /// Helper function to materialize a virtual table on storage.

@@ -1078,7 +1078,7 @@ fn a_subquery_moved_into_the_on_of_a_pinned_join_stays_in_place() {
       selection (true::bool)
         join on ((ROW(x.a::int, y.b::int) = ROW(1::int, 1::int) and y.a::int in ROW($0)) or ROW(x.a::int, x.b::int, y.b::int) = ROW(1::int, 2::int, 1::int))
           scan t5 -> x
-          motion [policy: segment([ref(b)]), program: ReshardIfNeeded]
+          motion [policy: segment([ref(b)]), program: [ReshardIfNeeded, TempTableKey(1)]]
             projection (y.bucket_id::int -> bucket_id, y.a::int -> a, y.b::int -> b)
               selection (y.b::int = 1::int)
                 scan t5 -> y
@@ -1096,7 +1096,7 @@ fn a_subquery_moved_into_the_on_of_a_pinned_join_stays_in_place() {
       selection (true::bool)
         join on ((x.b::int = y.b::int and x.a::int = 1::int and y.a::int in ROW($0)) or (x.b::int = y.b::int and ROW(x.a::int, x.b::int) = ROW(1::int, 2::int)))
           scan t5 -> x
-          motion [policy: full, program: ReshardIfNeeded]
+          motion [policy: full, program: [ReshardIfNeeded, TempTableKey(1)]]
             projection (y.bucket_id::int -> bucket_id, y.a::int -> a, y.b::int -> b)
               scan t5 -> y
     subquery $0:
