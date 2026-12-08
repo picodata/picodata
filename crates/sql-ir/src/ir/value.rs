@@ -1019,38 +1019,6 @@ impl Value {
     }
 }
 
-pub trait ToHashString {
-    fn to_hash_string(&self) -> String;
-}
-
-impl<T: ToHashString> ToHashString for &T {
-    fn to_hash_string(&self) -> String {
-        T::to_hash_string(self)
-    }
-}
-
-impl ToHashString for Value {
-    fn to_hash_string(&self) -> String {
-        match self {
-            Value::Integer(v) => v.to_string(),
-            Value::Datetime(v) => v.to_string(),
-            // It is important to trim trailing zeros when converting to string.
-            // Otherwise, the hash from `1.000` and `1` would be different,
-            // though the values are the same.
-            // We don't use internal hash function because we calculate the hash
-            // from the string representation for all other types.
-            Value::Decimal(v) => v.trim().to_string(),
-            Value::Double(v) => v.to_string(),
-            Value::Boolean(v) => v.to_string(),
-            Value::String(v) => v.to_string(),
-            Value::Tuple(_) => self.to_string(),
-            Value::Uuid(v) => v.to_string(),
-            Value::Json(v) => v.to_string(),
-            Value::Null => "NULL".to_string(),
-        }
-    }
-}
-
 /// A helper enum to encode values into `MessagePack`.
 #[allow(clippy::module_name_repetitions)]
 #[derive(Debug, Serialize)]

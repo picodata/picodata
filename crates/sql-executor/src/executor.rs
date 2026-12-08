@@ -50,6 +50,7 @@ use vdbe::{SharedStmt, SqlError};
 
 pub mod bucket_discovery;
 pub mod engine;
+#[cfg(feature = "mock")]
 pub mod hash;
 pub mod ir;
 pub mod lru;

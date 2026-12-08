@@ -12,10 +12,10 @@ base64ct = { version = "1.5", features = ["alloc"] }
 bincode = "1.3"
 bitflags = { workspace = true }
 blake3 = "1.3"
-hash32 = "0.2"
+hash32 = { version = "0.2", optional = true }
 itertools = "0.10"
 lru = "0.18.2"
-rand = { workspace = true }
+rand = { workspace = true, optional = true }
 rmp = { workspace = true }
 rmp-serde = { workspace = true }
 rmpv = { workspace = true }
@@ -46,7 +46,7 @@ sql-explain = { path = "../sql-explain", features = ["mock"] }
 # The `mock` feature additionally pulls in the SQL frontend so that the
 # `test_helpers` module can parse SQL text into IR plans. Production builds
 # (mock off) never compile sql-frontend into this crate.
-mock = ["sql-ir/mock", "dep:sql-frontend", "sql-frontend?/mock"]
+mock = ["sql-ir/mock", "dep:sql-frontend", "sql-frontend?/mock", "dep:hash32", "dep:rand"]
 # Derive predicates from equality facts for bucket pruning.
 enrich_restrictions = ["sql-ir/enrich_restrictions"]
 
