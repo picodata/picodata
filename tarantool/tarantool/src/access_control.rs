@@ -100,8 +100,9 @@ impl SchemaObjectType {
 /// leads to undefined behavior.
 ///
 /// Another such example is that when using Grant or Revoke owner id must be set
-/// to current user because in this context the owner is the user who grants
-/// the permission (grantor). This works because for Grant or Revoke
+/// to the current effective user because in this context the owner is the user
+/// who grants the permission (grantor), i.e. the user whose privileges are
+/// checked by the C side. This works because for Grant or Revoke
 /// box_access_check_ddl is not enough. For proper permission check you need
 /// to additionally perform checks contained in priv_def_check C function.
 ///
@@ -122,7 +123,7 @@ pub fn box_access_check_ddl(
     if matches!(access, PrivType::Grant | PrivType::Revoke) {
         assert_eq!(
             owner_id,
-            crate::session::uid().expect("there must be current user"),
+            crate::session::euid().expect("there must be current user"),
             "This is incorrect use of the API. For grant and revoke owner_id must be current user (grantor)."
         )
     }
