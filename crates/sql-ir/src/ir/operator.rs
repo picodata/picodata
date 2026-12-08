@@ -1147,17 +1147,6 @@ impl Plan {
         self.add_projection(child, output, vec![], windows, is_distinct)
     }
 
-    /// Add a projection with the default planner settings.
-    ///
-    /// This is a shorthand for `add_proj(child, vec![], &[], false, false)`.
-    ///
-    /// # Errors
-    /// - `child` is not a relational node
-    /// - the child output cannot be converted into a projection output row
-    pub fn add_proj_with_default(&mut self, child: NodeId) -> Result<NodeId, SbroadError> {
-        self.add_proj(child, vec![], &[], false, false)
-    }
-
     /// Add a `SELECT *` projection preserving the child's column order, names,
     /// and types. Include the system shard column when `needs_shard_col` is true.
     /// The SQL backend expands `*` when needed to control system column visibility.

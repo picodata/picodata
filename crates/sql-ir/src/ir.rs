@@ -42,7 +42,6 @@ use crate::ir::node::{
     UnionAll, Update,
 };
 use crate::ir::operator::{Bool, OrderByElement, OrderByEntity};
-use crate::ir::relation::Column;
 use crate::ir::subtree_cloner::SubtreeCloner;
 use crate::ir::tree::traversal::{NodeIter, PostOrder};
 use crate::ir::undo::TransformationLog;
@@ -701,10 +700,6 @@ impl Nodes {
         self.arena136.iter()
     }
 
-    pub fn iter224(&self) -> Iter<'_, Node232> {
-        self.arena224.iter()
-    }
-
     /// Add new node to arena.
     /// # Panics
     ///
@@ -1149,10 +1144,6 @@ impl Plan {
         self.imported_nodes.extend(nodes);
     }
 
-    pub fn imported_nodes_len(&self) -> usize {
-        self.imported_nodes.len()
-    }
-
     /// For the end of the build: only the build passes need the nodes, and
     /// a cached plan has no use for the set.
     pub fn forget_imported_nodes(&mut self) {
@@ -1460,29 +1451,6 @@ impl Plan {
             Entity::Node,
             Some(format_smolstr!("expected scan node, got: {node:?}")),
         ))
-    }
-
-    /// Get relation in the plan by its name or returns error.
-    ///
-    /// # Errors
-    /// - invalid table name
-    /// - invalid column index
-    pub fn get_relation_column(
-        &self,
-        table_name: &str,
-        col_idx: usize,
-    ) -> Result<&Column, SbroadError> {
-        self.get_relation_or_error(table_name)?
-            .columns
-            .get(col_idx)
-            .ok_or_else(|| {
-                SbroadError::Invalid(
-                    Entity::Column,
-                    Some(format_smolstr!(
-                        "invalid column position {col_idx} for table {table_name}"
-                    )),
-                )
-            })
     }
 
     /// Check whether the expression subtree contains a scalar function
@@ -1943,15 +1911,6 @@ impl Plan {
         None
     }
 
-    /// Return Reference if this `node_id` refers to it,
-    /// otherwise return `None`.
-    pub fn get_sq_reference(&self, node_id: NodeId) -> Option<&SubQueryReference> {
-        if let Node::Expression(Expression::SubQueryReference(r)) = self.get_node(node_id).ok()? {
-            return Some(r);
-        }
-        None
-    }
-
     /// Get mutable expression type node
     ///
     /// # Errors
@@ -2154,31 +2113,6 @@ impl Plan {
         ))
     }
 
-    /// Gets `GroupBy` column by idx
-    ///
-    /// # Errors
-    /// - supplied index is out of range
-    /// - node is not `GroupBy`
-    pub fn get_groupby_col(
-        &self,
-        groupby_id: NodeId,
-        col_idx: usize,
-    ) -> Result<NodeId, SbroadError> {
-        let node = self.get_relation_node(groupby_id)?;
-        if let Relational::GroupBy(GroupBy { gr_exprs, .. }) = node {
-            let col_id = gr_exprs.get(col_idx).ok_or_else(|| {
-                SbroadError::UnexpectedNumberOfValues(format_smolstr!(
-                    "groupby column index out of range. Node: {node:?}"
-                ))
-            })?;
-            return Ok(*col_id);
-        }
-        Err(SbroadError::Invalid(
-            Entity::Node,
-            Some(format_smolstr!("Expected GroupBy node. Got: {node:?}")),
-        ))
-    }
-
     /// Gets `Projection` column by idx
     ///
     /// # Errors
@@ -2269,21 +2203,6 @@ impl Plan {
             .name_owned())
     }
 
-    /// Gets alias node name.
-    ///
-    /// # Errors
-    /// - node isn't `Alias`
-    pub fn get_alias_name(&self, alias_id: NodeId) -> Result<&str, SbroadError> {
-        if let Expression::Alias(Alias { name, .. }) = self.get_expression_node(alias_id)? {
-            return Ok(name);
-        }
-
-        Err(SbroadError::Invalid(
-            Entity::Expression,
-            Some("node is not Alias".into()),
-        ))
-    }
-
     /// Find whether we should cover the child expression with parentheses.
     /// For a pair of parent and child expression by default we cover
     /// all children with parentheses in order to save info about precedence
@@ -2317,14 +2236,6 @@ impl Plan {
         let need_parens = p_child < p_top || (p_child == p_top && !top.is_associative());
 
         Ok(need_parens)
-    }
-
-    /// Replace the plan slices with `slices`.
-    ///
-    /// This is used when rebuilding the execution layout after planner
-    /// transformations that add or remove stage boundaries.
-    pub fn set_slices(&mut self, slices: Vec<Vec<NodeId>>) {
-        self.slices = slices.into();
     }
 
     /// Return the root of the executable subtree located under a `Motion` node.

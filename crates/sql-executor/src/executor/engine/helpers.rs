@@ -68,33 +68,9 @@ pub mod vshard;
 
 pub use crate::utils::{normalize_ident, to_user};
 
-fn xx_hash(s: &str) -> SmolStr {
-    #[cfg(feature = "mock")]
-    {
-        SmolStr::from(s)
-    }
-    #[cfg(not(feature = "mock"))]
-    {
-        use std::hash::Hasher;
-        use twox_hash::XxHash3_64;
-
-        let mut hasher = XxHash3_64::default();
-        hasher.write(s.as_bytes());
-        let id = hasher.finish();
-        format_smolstr!("{id}")
-    }
-}
-
 #[must_use]
 pub fn table_name(plan_id: u64, node_id: NodeId) -> SmolStr {
     format_smolstr!("_tmp_{plan_id}_{node_id}")
-}
-
-/// Generate a primary key name for the specified motion node.
-#[must_use]
-pub fn pk_name(plan_id: &str, node_id: NodeId) -> SmolStr {
-    let base = xx_hash(plan_id);
-    format_smolstr!("PK_{base}_{node_id}")
 }
 
 /// Command to build a tuple suitable to be passed into Tarantool API functions.

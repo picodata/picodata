@@ -1,14 +1,8 @@
-use crate::{
-    ir::node::{MutNode, NodeId},
-    ir::{Entity, Node, Plan, SbroadError},
-};
+use crate::ir::{Entity, SbroadError};
 use serde::{Deserialize, Serialize};
 use smol_str::{format_smolstr, SmolStr};
 
-use super::{
-    ddl::ParamDef,
-    node::acl::{Acl, MutAcl},
-};
+use super::ddl::ParamDef;
 
 ::tarantool::define_str_enum! {
     /// Revoked or granted privilege.
@@ -198,38 +192,4 @@ pub enum AlterOption {
 pub enum AuditPolicyOption {
     On { user_name: SmolStr },
     Off { user_name: SmolStr },
-}
-
-impl Plan {
-    /// Get ACL node from the plan arena.
-    ///
-    /// # Errors
-    /// - the node index is absent in arena
-    /// - current node is not of ACL type
-    pub fn get_acl_node(&self, node_id: NodeId) -> Result<Acl<'_>, SbroadError> {
-        let node = self.get_node(node_id)?;
-        match node {
-            Node::Acl(acl) => Ok(acl),
-            _ => Err(SbroadError::Invalid(
-                Entity::Node,
-                Some(format_smolstr!("node is not ACL type: {node:?}")),
-            )),
-        }
-    }
-
-    /// Get a mutable ACL node from the plan arena.
-    ///
-    /// # Errors
-    /// - the node index is absent in arena
-    /// - current node is not of ACL type
-    pub fn get_mut_acl_node(&mut self, node_id: NodeId) -> Result<MutAcl<'_>, SbroadError> {
-        let node = self.get_mut_node(node_id)?;
-        match node {
-            MutNode::Acl(acl) => Ok(acl),
-            _ => Err(SbroadError::Invalid(
-                Entity::Node,
-                Some(format_smolstr!("node is not ACL type: {node:?}")),
-            )),
-        }
-    }
 }

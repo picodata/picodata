@@ -67,15 +67,6 @@ impl From<RelOwned> for NodeAligned {
 }
 
 impl RelOwned {
-    /// Whether the node stores its output tuple explicitly (see
-    /// `Relational::explicit_output`).
-    pub fn has_explicit_output(&self) -> bool {
-        matches!(
-            self,
-            RelOwned::Projection(_) | RelOwned::SelectWithoutScan(_) | RelOwned::Motion(_)
-        )
-    }
-
     pub fn arena_type(&self) -> ArenaType {
         match self {
             RelOwned::Union(_)
@@ -678,12 +669,6 @@ impl<'a> Relational<'a> {
 }
 
 impl<'a> Relational<'a> {
-    /// Whether the node stores its output tuple explicitly (see
-    /// [`Relational::explicit_output`]).
-    pub fn has_explicit_output(&self) -> bool {
-        self.explicit_output().is_some()
-    }
-
     /// Id of the explicit output tuple (a `Row` of aliases) of the node.
     ///
     /// Nodes whose columns are derived from their children or from the table
@@ -755,28 +740,6 @@ impl<'a> Relational<'a> {
         }
     }
 
-    pub fn children_len(&self) -> usize {
-        if matches!(
-            self,
-            Relational::Projection(Projection {
-                group_by: Some(_),
-                ..
-            }) | Relational::Projection(Projection {
-                having: Some(_),
-                ..
-            })
-        ) {
-            self.children().len() + 1
-        } else {
-            self.children().len()
-        }
-    }
-
-    /// Checks if the node is deletion.
-    #[must_use]
-    pub fn is_delete(&self) -> bool {
-        matches!(self, Relational::Delete { .. })
-    }
     /// Checks if the node is an insertion.
     #[must_use]
     pub fn is_insert(&self) -> bool {

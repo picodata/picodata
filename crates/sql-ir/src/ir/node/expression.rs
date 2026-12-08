@@ -538,10 +538,6 @@ impl Expression<'_> {
         matches!(self, Expression::Row(_))
     }
 
-    pub fn is_arithmetic(&self) -> bool {
-        matches!(self, Expression::Arithmetic(_))
-    }
-
     /// If applicable, check if the operator in the node is associative.
     /// The main use of this method is to put less paretheses in expressions.
     /// Take into account associativity in Tarantool SQL layer.
@@ -749,16 +745,6 @@ impl Expression<'_> {
     #[must_use]
     pub fn is_ref(&self) -> bool {
         matches!(self, Expression::Reference(_))
-    }
-
-    #[must_use]
-    pub fn is_subquery_ref(&self) -> bool {
-        matches!(self, Expression::SubQueryReference(_))
-    }
-
-    #[must_use]
-    pub fn is_unary(&self) -> bool {
-        matches!(self, Expression::Unary(_))
     }
 
     #[must_use]

@@ -14,7 +14,7 @@ use std::fmt::Formatter;
 use std::rc::Rc;
 use tarantool::index::Metadata as IndexMetadata;
 use tarantool::space::{Field, Space, SpaceEngineType, SpaceId, SystemSpace};
-use tarantool::tuple::{FieldType, KeyDef, KeyDefPart};
+use tarantool::tuple::FieldType;
 
 use crate::errors::{Action, Entity, SbroadError};
 use crate::ir::value::Value;
@@ -568,41 +568,6 @@ impl Table {
                 )),
             )),
         }
-    }
-
-    /// Get a sharding key definition for the table.
-    ///
-    /// # Errors
-    /// - Table internal inconsistency.
-    /// - Invalid sharding key position.
-    pub fn get_key_def(&self) -> Result<KeyDef, SbroadError> {
-        let mut parts = Vec::with_capacity(self.get_sk()?.len());
-        for pos in self.get_sk()? {
-            let column = self.columns.get(*pos).ok_or_else(|| {
-                SbroadError::NotFound(
-                    Entity::Column,
-                    format_smolstr!(
-                        "(distribution column) at position {} for Table {}",
-                        *pos,
-                        self.name
-                    ),
-                )
-            })?;
-            let field_no = u32::try_from(*pos).map_err(|e| {
-                SbroadError::Invalid(
-                    Entity::Table,
-                    Some(format_smolstr!("sharding key (position {pos}) error: {e}")),
-                )
-            })?;
-            let part = KeyDefPart {
-                field_no,
-                field_type: FieldType::from(column),
-                is_nullable: true,
-                ..Default::default()
-            };
-            parts.push(part);
-        }
-        KeyDef::new(&parts).map_err(|e| SbroadError::Invalid(Entity::Table, Some(e.to_smolstr())))
     }
 
     #[must_use]

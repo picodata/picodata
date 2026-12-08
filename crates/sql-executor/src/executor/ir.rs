@@ -42,23 +42,6 @@ pub enum QueryType {
     DML,
 }
 
-/// Connection type to the Tarantool instance.
-#[derive(Debug)]
-pub enum ConnectionType {
-    Read,
-    Write,
-}
-
-impl ConnectionType {
-    #[must_use]
-    pub fn is_readonly(&self) -> bool {
-        match self {
-            ConnectionType::Read => true,
-            ConnectionType::Write => false,
-        }
-    }
-}
-
 /// Effective state of a motion's `SerializeAsEmptyTable` opcode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SerializeAsEmptyState {
@@ -1260,25 +1243,6 @@ impl ExecutionPlan {
             Ok(QueryType::DML)
         } else {
             Ok(QueryType::DQL)
-        }
-    }
-
-    pub fn vtables_empty(&self) -> bool {
-        self.get_vtables().is_empty()
-    }
-
-    /// # Errors
-    /// - execution plan is invalid
-    pub fn connection_type(&self) -> Result<ConnectionType, SbroadError> {
-        match self.query_type()? {
-            QueryType::DML => Ok(ConnectionType::Write),
-            QueryType::DQL => {
-                if self.vtables_empty() {
-                    Ok(ConnectionType::Read)
-                } else {
-                    Ok(ConnectionType::Write)
-                }
-            }
         }
     }
 }

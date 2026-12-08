@@ -2409,20 +2409,6 @@ impl Expression<'_> {
             )),
         }
     }
-
-    /// Gets alias node name.
-    ///
-    /// # Errors
-    /// - node isn't `Alias`
-    pub fn get_alias_name(&self) -> Result<&str, SbroadError> {
-        match self {
-            Expression::Alias(Alias { name, .. }) => Ok(name.as_str()),
-            _ => Err(SbroadError::Invalid(
-                Entity::Node,
-                Some("node is not Alias type".into()),
-            )),
-        }
-    }
 }
 
 #[cfg(test)]

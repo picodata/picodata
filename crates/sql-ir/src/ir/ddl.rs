@@ -2,13 +2,13 @@ use crate::ir::types::UnrestrictedType;
 use crate::ir::value::Value;
 use crate::{
     errors::{Entity, SbroadError},
-    ir::node::{MutNode, NodeId},
+    ir::node::NodeId,
     ir::{Node, Plan},
 };
 use serde::{Deserialize, Serialize};
 use smol_str::{format_smolstr, SmolStr};
 
-use super::node::ddl::{Ddl, MutDdl};
+use super::node::ddl::Ddl;
 use super::types::ColumnDefType;
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -74,22 +74,6 @@ impl Plan {
         let node = self.get_node(node_id)?;
         match node {
             Node::Ddl(ddl) => Ok(ddl),
-            _ => Err(SbroadError::Invalid(
-                Entity::Node,
-                Some(format_smolstr!("node is not DDL type: {node:?}")),
-            )),
-        }
-    }
-
-    /// Get a mutable DDL node from the plan arena.
-    ///
-    /// # Errors
-    /// - the node index is absent in arena
-    /// - current node is not of DDL type
-    pub fn get_mut_ddl_node(&mut self, node_id: NodeId) -> Result<MutDdl<'_>, SbroadError> {
-        let node = self.get_mut_node(node_id)?;
-        match node {
-            MutNode::Ddl(ddl) => Ok(ddl),
             _ => Err(SbroadError::Invalid(
                 Entity::Node,
                 Some(format_smolstr!("node is not DDL type: {node:?}")),

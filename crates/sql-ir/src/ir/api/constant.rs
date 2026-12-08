@@ -5,25 +5,9 @@ use crate::ir::tree::traversal::{NodeIter, PostOrder};
 use crate::ir::tree::Snapshot;
 use crate::ir::value::Value;
 use crate::ir::{Nodes, Plan};
-use smol_str::format_smolstr;
 use std::collections::HashSet;
 
 impl Expression<'_> {
-    /// Gets value from const node
-    ///
-    /// # Errors
-    /// - node isn't constant type
-    pub fn as_const_value(&self) -> Result<Value, SbroadError> {
-        if let Expression::Constant(Constant { value }) = self {
-            return Ok(value.clone());
-        }
-
-        Err(SbroadError::Invalid(
-            Entity::Node,
-            Some("node is not Const type".into()),
-        ))
-    }
-
     /// Check whether the node is a constant expression.
     #[must_use]
     pub fn is_const(&self) -> bool {
@@ -83,31 +67,5 @@ impl Plan {
         }
 
         vec
-    }
-
-    /// Collect constant nodes as SQL parameters without mutating the plan.
-    ///
-    /// # Errors
-    /// - The plan is corrupted (collected constants point to invalid arena positions).
-    pub fn collect_const_params(
-        &self,
-        top_id: NodeId,
-        snapshot: Snapshot,
-    ) -> Result<(Vec<NodeId>, Vec<Value>), SbroadError> {
-        // TODO: ensure that constants.len() does not exceed the limit on the number of parameters
-        // in tarantool
-        let check_index = |num: usize| -> Result<(), SbroadError> {
-            let _: u16 = (num + 1).try_into().map_err(|_| {
-                SbroadError::Other(format_smolstr!("too many parameters in local sql: {num}"))
-            })?;
-            Ok(())
-        };
-        let constant_ids = self.get_const_list(top_id, snapshot);
-        let mut params = Vec::with_capacity(constant_ids.len());
-        for (num, const_id) in constant_ids.iter().enumerate() {
-            check_index(num)?;
-            params.push(self.as_const_value_ref(*const_id)?.clone());
-        }
-        Ok((constant_ids, params))
     }
 }

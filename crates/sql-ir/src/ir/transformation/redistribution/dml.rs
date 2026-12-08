@@ -1,7 +1,7 @@
 use crate::errors::{Entity, SbroadError};
 use crate::ir::node::relational::Relational;
 use crate::ir::node::{Delete, Insert, Motion, NodeId, Update};
-use crate::ir::operator::{ConflictStrategy, UpdateStrategy};
+use crate::ir::operator::UpdateStrategy;
 use crate::ir::relation::{Column, Table};
 use crate::ir::transformation::redistribution::MotionOpcode;
 use crate::ir::Plan;
@@ -23,29 +23,6 @@ impl Plan {
             return Ok(*child);
         }
         panic!("Expected DML node to get child from. Got {dml_node:?}.");
-    }
-
-    /// Return `ConflictStrategy` for given insert node
-    ///
-    /// # Errors
-    /// - node is not an `Insert`
-    pub fn insert_conflict_strategy(
-        &self,
-        insert_id: NodeId,
-    ) -> Result<&ConflictStrategy, SbroadError> {
-        let insert = self.get_relation_node(insert_id)?;
-        if let Relational::Insert(Insert {
-            conflict_strategy, ..
-        }) = insert
-        {
-            return Ok(conflict_strategy);
-        }
-        Err(SbroadError::Invalid(
-            Entity::Node,
-            Some(format_smolstr!(
-                "INSERT with id {insert_id:?} (conflict strategy))"
-            )),
-        ))
     }
 
     pub fn insert_motion_key(&self, insert_id: NodeId) -> Result<MotionKey, SbroadError> {

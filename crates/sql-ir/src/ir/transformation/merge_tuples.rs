@@ -220,18 +220,6 @@ impl Chain {
     fn is_empty(&self) -> bool {
         self.grouped.is_empty() && self.other.is_empty()
     }
-
-    /// Return boolean expression nodes grouped by the operator.
-    #[must_use]
-    pub fn get_grouped(&self) -> &HashMap<Bool, (Vec<NodeId>, Vec<NodeId>)> {
-        &self.grouped
-    }
-
-    /// Return "other" boolean expression nodes.
-    #[must_use]
-    pub fn get_other(&self) -> &Vec<NodeId> {
-        &self.other
-    }
 }
 
 fn add_rows_and_cond(
