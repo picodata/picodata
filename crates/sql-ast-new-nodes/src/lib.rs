@@ -457,25 +457,24 @@ impl<'q> AstState<'q> for Analyzed {
         left.resolved_fn() == right.resolved_fn()
     }
 
-    /// A window function is conservatively never equal to another: it cannot
-    /// be a grouping key, and the only cost of the `false` is a
-    /// Postgres-style "must appear in GROUP BY" rejection.
+    /// Grouping keys can contain subqueries with windows. ORDER BY needs to
+    /// reuse the projected window result before it can accept matches here.
     fn window_fn_eq(
-        _left: &WindowFunction<'q, Self>,
-        _right: &WindowFunction<'q, Self>,
-        _scope: &mut Self::EqScope,
+        left: &WindowFunction<'q, Self>,
+        right: &WindowFunction<'q, Self>,
+        scope: &mut Self::EqScope,
     ) -> bool {
-        false
+        scope.compare_windows
+            && left.resolved_fn() == right.resolved_fn()
+            && left.eq_with(right, scope)
     }
 
-    /// A statement with a `WINDOW` clause is never equal, for the same reason
-    /// as [`window_fn_eq`](AstState::window_fn_eq).
     fn named_window_eq(
-        _left: &NamedWindow<'q, Self>,
-        _right: &NamedWindow<'q, Self>,
-        _scope: &mut Self::EqScope,
+        left: &NamedWindow<'q, Self>,
+        right: &NamedWindow<'q, Self>,
+        scope: &mut Self::EqScope,
     ) -> bool {
-        false
+        scope.compare_windows && left.eq_with(right, scope)
     }
 
     fn enter_stmt<'a>(stmt: &'a MultisetStmt<'q, Self>, scope: &mut Self::RenderScope<'a>)

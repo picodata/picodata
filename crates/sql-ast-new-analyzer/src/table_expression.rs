@@ -60,7 +60,7 @@ impl<'q> Binder<'q> for From<'q, Raw> {
         // Detect duplicating FROM entry name if any.
         if let Some(name) = duplicated_name(&from_entries) {
             return Err(semantic_err(format_smolstr!(
-                r#"table "{name}" specified more than once"#
+                r#"table name "{name}" specified more than once"#
             )));
         }
 

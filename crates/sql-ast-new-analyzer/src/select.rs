@@ -18,7 +18,7 @@ use smol_str::format_smolstr;
 
 use sql_ast_new_nodes::error::AstResult;
 use sql_ast_new_nodes::expr::Expr;
-use sql_ast_new_nodes::scope::{EqDepths, Scope};
+use sql_ast_new_nodes::scope::Scope;
 use sql_ast_new_nodes::select::{
     ProjectionExpr, SelectList, SelectListElem, SelectListExprs, SelectStmt,
 };
@@ -298,13 +298,7 @@ impl<'q> Binder<'q> for SelectList<'q, Raw> {
                                 && frame
                                     .bound_grby_ref()
                                     .is_some_and(|grby| grby.contains_pos(expanded_pos + offset)))
-                                || frame.grouping_covers(
-                                    proj.expr_ref(),
-                                    EqDepths {
-                                        left: lvl,
-                                        right: depth,
-                                    },
-                                )
+                                || frame.grouping_covers(proj.expr_ref(), lvl, depth)
                         });
                         if grouped {
                             // Every aggregate call enclosing this asterisk belongs to

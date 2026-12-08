@@ -82,10 +82,17 @@ pub(crate) fn coerce_text_literal(expr: &mut Expr<'_, Analyzed>, to: Type) -> As
     if literal.kind != LiteralKind::Text {
         return Ok(false);
     }
-    let Some(target) = DerivedType::from(to)
-        .get()
-        .filter(|ty| ty.is_scalar() || *ty == UnrestrictedType::Json)
-    else {
+    // Picodata has no text-to-array conversion (`'{a,b}'::text[]` fails too),
+    // so a CAST wrapper would only fail at execution.
+    if matches!(to, Type::Array(_)) {
+        return Err(semantic_err(format_smolstr!(
+            "invalid input syntax for type {to}: \"{}\"",
+            unescape(literal.value)
+        )));
+    }
+    // Json is left to the runtime CAST, as in the old pipeline: it has no literal to fold
+    // into, and its parser needs a tarantool runtime.
+    let Some(target) = DerivedType::from(to).get().filter(|ty| ty.is_scalar()) else {
         return Ok(false);
     };
 
@@ -94,7 +101,7 @@ pub(crate) fn coerce_text_literal(expr: &mut Expr<'_, Analyzed>, to: Type) -> As
     let value = parse_str_as(&unescaped, target).map_err(|reason| {
         let reason = reason.map(|r| format!(": {r}")).unwrap_or_default();
         semantic_err(format_smolstr!(
-            "invalid input syntax for type {target}: \"{unescaped}\"{reason}"
+            "invalid input syntax for type {to}: \"{unescaped}\"{reason}"
         ))
     })?;
 

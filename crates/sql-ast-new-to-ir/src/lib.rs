@@ -22,9 +22,9 @@ use smol_str::{format_smolstr, SmolStr};
 
 use sql_ast_new_nodes::error::{ast_err, ast_invariant_err, AstErr, AstResult};
 use sql_ast_new_nodes::expr::{
-    Between, BinaryOp, BinaryOperation, BooleanOp, Case, Cast, CmpOp, Exists, Expr, ExprInner,
-    FunctionCall, FunctionCallArgs, InExpr, IsExpr, IsValue, Like, Literal, ResolvedFn, Substring,
-    TimeFunction, Trim, TrimKind, UnaryOp, UnaryOperation, ValuesRow,
+    Between, BinaryOp, BinaryOperation, BooleanOp, Case, Cast, CastSyntax, CmpOp, Exists, Expr,
+    ExprInner, FunctionCall, FunctionCallArgs, InExpr, IsExpr, IsValue, Like, Literal, ResolvedFn,
+    Substring, TimeFunction, Trim, TrimKind, UnaryOp, UnaryOperation, ValuesRow,
 };
 use sql_ast_new_nodes::multiset::{
     Cte, Limit, MultisetInner, MultisetStmt, OpDupElimination, Operation, OperationKind, OrderBy,
@@ -33,7 +33,7 @@ use sql_ast_new_nodes::multiset::{
 use sql_ast_new_nodes::select::{ProjectionExpr, SelectStmt};
 use sql_ast_new_nodes::table_expression::{
     AnalyzedCteOrTable, BoundVar, From, FromEntry, GroupBy, JoinKind, JoinedTable, OrdrByGrpByElem,
-    TableExpression, TableFactor, TableFactorInner,
+    TableExpression, TableFactor, TableFactorInner, TableFunction,
 };
 use sql_ast_new_nodes::window::{
     FrameBound, FrameBounds, FrameType, NamedWindows, WindowFrame, WindowFunction,
@@ -123,6 +123,8 @@ struct Frame {
     subqueries: Vec<NodeId>,
     /// WINDOW clause of this statement: `OVER w` reads it deep in an expression.
     named_windows: Vec<(SmolStr, NodeId)>,
+    /// Whether an OVER call was translated at this statement depth.
+    has_window_call: bool,
 }
 
 impl Ctx<'_> {
@@ -168,7 +170,12 @@ impl Ctx<'_> {
 enum ProjExpr<'q> {
     Orig(ProjectionExpr<'q, Analyzed>),
     /// Translated as a GROUP BY key; the select list clones its subtree.
-    Translated(NodeId, Option<Ident>, Option<ReferenceAsteriskSource>),
+    Translated {
+        key_id: NodeId,
+        name: Option<Ident>,
+        star: Option<ReferenceAsteriskSource>,
+        subqueries: Vec<NodeId>,
+    },
 }
 
 /// Lets `mem::take` pull an item out of [`Ctx::proj_exprs`].
@@ -192,6 +199,8 @@ impl<'q> AstTranslator<'q> for AnalyzedAst<'q> {
             ir.get_mut_relation_node(id)?.set_scan_name(Some(name))?;
         }
 
+        // The analyzer has checked the call and cast its arguments: lower it to subscripts.
+        ir.desugar_json_extract_path();
         ir.set_tier()?;
         Ok(ir)
     }
@@ -587,7 +596,7 @@ impl<'q> NodeTranslator<'q> for SortKey<'_, 'q> {
                 .ok_or_else(|| internal_err(format_smolstr!("expected a column")))?,
             OrdrByGrpByElem::Expr(expr) => expr.data_type(),
         };
-        check_sort_type(key_type)?;
+        check_sort_type(key_type, "ORDER BY")?;
         let expr_id = match key {
             OrdrByGrpByElem::Ordinal(pos) if nulls == OrderByNulls::Default => {
                 let entity = OrderByEntity::Index { value: pos + 1 };
@@ -735,12 +744,12 @@ impl<'q> NodeTranslator<'q> for SortKey<'_, 'q> {
 }
 
 /// Storage cannot compare arrays.
-fn check_sort_type(col_type: DerivedType) -> AstResult<()> {
+fn check_sort_type(col_type: DerivedType, clause: &str) -> AstResult<()> {
     if matches!(col_type.get(), Some(UnrestrictedType::Array(_))) {
         return Err(SbroadError::Invalid(
             Entity::Expression,
-            Some(SmolStr::new_static(
-                "Array is not supported as a sort type for ORDER BY",
+            Some(format_smolstr!(
+                "Array is not supported as a sort type for {clause}",
             )),
         )
         .into());
@@ -896,21 +905,14 @@ impl<'q> NodeTranslator<'q> for SelectStmt<'q, Analyzed> {
         let top_id = if let Ok(src_rel) = ir.get_top() {
             // Add projection node over some tuple source.
             let output = ir.nodes.add_row(out_vars);
-            let mut windows = Vec::new();
-            let mut read_sqs = Vec::new();
-            let tree = PostOrder::new(&ir.nodes, |node| ir.nodes.expr_iter(node, false), output);
-            for (_, node) in tree.expressions() {
-                match node {
-                    Expression::Over(Over { window, .. }) => windows.push(*window),
-                    Expression::SubQueryReference(SubQueryReference { rel_id, .. }) => {
-                        read_sqs.push(*rel_id)
-                    }
-                    _ => {}
-                }
-            }
-            // The subquery of a definition belongs to the projection only if a call reads it.
-            named_sqs.retain(|sq_id| read_sqs.contains(sq_id));
-            named_sqs.extend(ctx.take_subqueries()?);
+            let frame = ctx.frame_mut()?;
+            let windows = if frame.has_window_call {
+                collect_projection_windows(ir, output, &mut named_sqs)
+            } else {
+                named_sqs.clear();
+                Vec::new()
+            };
+            named_sqs.extend(std::mem::take(&mut frame.subqueries));
             ir.add_projection(src_rel, output, named_sqs, windows, is_distinct)?
         } else {
             // No tuple source add SelectWithoutScan
@@ -926,6 +928,29 @@ impl<'q> NodeTranslator<'q> for SelectStmt<'q, Analyzed> {
 
 // The helpers of `SelectStmt::translate` are out of line: dev builds would
 // keep their slots in its frame.
+
+/// Collect windows in output order and keep the definition subqueries they read.
+#[inline(never)]
+fn collect_projection_windows(
+    ir: &Plan,
+    output: NodeId,
+    named_sqs: &mut Vec<NodeId>,
+) -> Vec<NodeId> {
+    let mut windows = Vec::new();
+    let mut read_sqs = Vec::new();
+    let tree = PostOrder::new(&ir.nodes, |node| ir.nodes.expr_iter(node, false), output);
+    for (_, node) in tree.expressions() {
+        match node {
+            Expression::Over(Over { window, .. }) => windows.push(*window),
+            Expression::SubQueryReference(SubQueryReference { rel_id, .. }) => {
+                read_sqs.push(*rel_id)
+            }
+            _ => {}
+        }
+    }
+    named_sqs.retain(|sq_id| read_sqs.contains(sq_id));
+    windows
+}
 
 /// Translate FROM, WHERE, GROUP BY, HAVING and WINDOW; returns the node the
 /// GROUP BY keys read from. Ordinal GROUP BY keys are translated out of
@@ -989,7 +1014,12 @@ fn translate_select_list<'q>(
                 let (expr, _) = proj.into_parts();
                 (expr.translate(ir, ctx)?, name, star)
             }
-            ProjExpr::Translated(key_id, name, star) => {
+            ProjExpr::Translated {
+                key_id,
+                name,
+                star,
+                subqueries,
+            } => {
                 // The key reads the GroupBy child; its projected copy reads the top.
                 let expr_id = SubtreeCloner::clone_subtree(ir, key_id)?;
                 let grby_child = grby_child.ok_or_else(|| {
@@ -997,6 +1027,8 @@ fn translate_select_list<'q>(
                 })?;
                 let top_id = ir.get_top()?;
                 ir.replace_target_in_subtree(expr_id, grby_child, top_id)?;
+                // The clone still reads the subqueries of the grouping key.
+                ctx.frame_mut()?.subqueries.extend(subqueries);
                 (expr_id, name, star)
             }
         };
@@ -1072,7 +1104,10 @@ impl<'q> NodeTranslator<'q> for WindowDef<'q> {
         } else {
             let partition = partition_by
                 .into_iter()
-                .map(|expr| expr.translate(ir, ctx))
+                .map(|expr| {
+                    check_sort_type(expr.data_type(), "PARTITION BY")?;
+                    expr.translate(ir, ctx)
+                })
                 .collect::<AstResult<_>>()?;
             Some(partition)
         };
@@ -1087,6 +1122,7 @@ impl<'q> NodeTranslator<'q> for WindowDef<'q> {
                             "expected no ordinal in a window ORDER BY"
                         )));
                     };
+                    check_sort_type(key.data_type(), "ORDER BY")?;
                     let expr_id = key.translate(ir, ctx)?;
                     let order_type = match direction {
                         OrderByDirection::Desc => Some(OrderByType::Desc),
@@ -1095,11 +1131,8 @@ impl<'q> NodeTranslator<'q> for WindowDef<'q> {
                         OrderByDirection::Asc => Some(OrderByType::Asc),
                     };
                     if nulls != OrderByNulls::Default {
-                        let operand = if named {
-                            expr_id
-                        } else {
-                            SubtreeCloner::clone_subtree(ir, expr_id)?
-                        };
+                        // Column reduction rewrites each sort key's references in place.
+                        let operand = SubtreeCloner::clone_subtree(ir, expr_id)?;
                         // `x IS NULL` sorts NULLs last.
                         let mut nulls_id = ir.add_unary(Unary::IsNull, operand)?;
                         if nulls == OrderByNulls::First {
@@ -1156,10 +1189,20 @@ impl<'q> NodeTranslator<'q> for WindowFrame<'q, Analyzed> {
             FrameType::Rows => IrFrameType::Rows,
             FrameType::Range => IrFrameType::Range,
         };
+        let mut translate_bound = |bound: FrameBound<'q, Analyzed>| {
+            if self.ty == FrameType::Range
+                && matches!(bound, FrameBound::Preceding(_) | FrameBound::Following(_))
+            {
+                return Err(unsupported_err(format_smolstr!(
+                    "RANGE must use only UNBOUNDED or CURRENT ROW"
+                )));
+            }
+            bound.translate(ir, ctx)
+        };
         let bound = match self.bounds {
-            FrameBounds::Single(bound) => Bound::Single(bound.translate(ir, ctx)?),
+            FrameBounds::Single(bound) => Bound::Single(translate_bound(bound)?),
             FrameBounds::Between(from, to) => {
-                Bound::Between(from.translate(ir, ctx)?, to.translate(ir, ctx)?)
+                Bound::Between(translate_bound(from)?, translate_bound(to)?)
             }
         };
         Ok(IrFrame { ty, bound })
@@ -1222,19 +1265,18 @@ impl<'q> NodeTranslator<'q> for OrdrByGrpByElem<'q, Analyzed> {
                 let (expr, _) = proj.into_parts();
                 let sq_cnt = ctx.frame_mut()?.subqueries.len();
                 let key_id = expr.translate(ir, ctx)?;
-                // shortcut: the select-list copy of the key would read a subquery
-                // owned by GroupBy, lift once the copy reads the key instead.
-                if ctx.frame_mut()?.subqueries.len() != sq_cnt {
-                    return Err(unsupported_err(format_smolstr!(
-                        "GROUP BY ordinal of an item with a subquery is not supported"
-                    )));
-                }
-                ctx.proj_exprs[pos] = ProjExpr::Translated(key_id, name, star);
+                let subqueries = ctx.frame_mut()?.subqueries[sq_cnt..].to_vec();
+                ctx.proj_exprs[pos] = ProjExpr::Translated {
+                    key_id,
+                    name,
+                    star,
+                    subqueries,
+                };
                 Ok(key_id)
             }
             // Repeated ordinal: group by a copy of the key.
-            ProjExpr::Translated(key_id, name, star) => {
-                ctx.proj_exprs[pos] = ProjExpr::Translated(key_id, name, star);
+            translated @ ProjExpr::Translated { key_id, .. } => {
+                ctx.proj_exprs[pos] = translated;
                 Ok(SubtreeCloner::clone_subtree(ir, key_id)?)
             }
         }
@@ -1412,10 +1454,22 @@ impl<'q> NodeTranslator<'q> for TableFactor<'q, Analyzed> {
                 }
                 ir.set_top(scan_id)?;
             }
-            TableFactorInner::Function(_) => {
-                return Err(unsupported_err(format_smolstr!(
-                    "table functions are not supported"
-                )))
+            TableFactorInner::Function(func) => {
+                let TableFunction {
+                    call,
+                    with_ordinality,
+                    columns,
+                } = *func;
+                // The arguments read the join chain left of the scan through the top.
+                let call_id = call.translate(ir, ctx)?;
+                // The scan adds the ordinality column itself.
+                let len = columns.len() - usize::from(with_ordinality);
+                let column_types = columns.into_iter().take(len).map(|c| c.r#type).collect();
+                let scan_id = ir.add_scan_function(call_id, column_types, with_ordinality)?;
+                ir.get_mut_relation_node(scan_id)?
+                    .set_scan_name(self.alias.map(Ident::take))?;
+                ctx.attach_subqueries(ir, scan_id)?;
+                ir.set_top(scan_id)?;
             }
         }
         Ok(())
@@ -1518,7 +1572,11 @@ fn translate_binary_operation<'q>(
     ir: &mut Plan,
     ctx: &mut Ctx<'q>,
 ) -> AstResult<NodeId> {
-    let (left, right, op) = operation.into_parts();
+    let (mut left, mut right, op) = operation.into_parts();
+    if let BinaryOp::Comparison(_) = op {
+        drop_numeric_coercion(&mut left);
+        drop_numeric_coercion(&mut right);
+    }
     let right_is_and = matches!(
         right.inner_ref(),
         ExprInner::BinaryOperation(inner) if inner.op == BinaryOp::Boolean(BooleanOp::And)
@@ -1598,10 +1656,30 @@ fn translate_cast<'q>(
     let is_identity = cast.identity_child().is_some();
     let (child, ty, _) = cast.into_parts();
     let child_id = child.translate(ir, ctx)?;
-    if is_identity {
+    // Not for arrays: stored untyped, their elements still need converting.
+    if is_identity && !matches!(ty, CastType::Array(_)) {
         Ok(child_id)
     } else {
         Ok(ir.add_cast(child_id, ty)?)
+    }
+}
+
+/// Old pipeline parity: a compared operand loses the numeric cast the analyzer
+/// coerced it with, as the storage compares numbers by value. Bucket discovery
+/// then sees a bare sharding key, and the optimizer a bare operand against a
+/// subquery (`ReferenceInfo::new`). A row loses it in every element.
+fn drop_numeric_coercion(expr: &mut Expr<'_, Analyzed>) {
+    match expr.inner_mut() {
+        ExprInner::Row(row) => row.parts_mut().iter_mut().for_each(drop_numeric_coercion),
+        ExprInner::Cast(cast) => {
+            let (child, ty, syntax) = cast.parts_mut();
+            if *syntax == CastSyntax::Implicit
+                && matches!(ty, CastType::Integer | CastType::Double | CastType::Decimal)
+            {
+                *expr = std::mem::take(child.as_mut());
+            }
+        }
+        _ => {}
     }
 }
 
@@ -1637,12 +1715,10 @@ fn translate_function_call<'q>(
         }
         // The parser rejects DISTINCT for a scalar function.
         ResolvedFn::Scalar(function) => ir.add_stable_function(&function, children, None)?,
-        // The analyzer accepts a table function only in FROM.
+        // The analyzer accepts a table function only in FROM, as a scan's call.
         ResolvedFn::Table(function) => {
-            return Err(internal_err(format_smolstr!(
-                "table function {} outside FROM",
-                function.name
-            )))
+            let function = Function::new_stable(function.name.into(), DerivedType::unknown(), true);
+            ir.add_stable_function(&function, children, None)?
         }
     };
     if let MutExpression::ScalarFunction(ScalarFunction { func_type: ty, .. }) =
@@ -1673,13 +1749,9 @@ fn translate_in<'q>(
     ir: &mut Plan,
     ctx: &mut Ctx<'q>,
 ) -> AstResult<NodeId> {
-    let (is_not, left, rhs) = in_expr.into_parts();
-    // shortcut: CAST(row) is no IN list, lift once the cast moves into the subquery.
-    if matches!(rhs.inner_ref(), ExprInner::Cast(_)) {
-        return Err(unsupported_err(format_smolstr!(
-            "IN over a differently typed subquery is not supported"
-        )));
-    }
+    let (is_not, mut left, mut rhs) = in_expr.into_parts();
+    drop_numeric_coercion(&mut left);
+    drop_numeric_coercion(&mut rhs);
     let left = left.translate(ir, ctx)?;
     let rhs = rhs.translate(ir, ctx)?;
     let in_id = ir.add_cond(left, Bool::In, rhs)?;
@@ -1783,7 +1855,10 @@ fn translate_between<'q>(
     ir: &mut Plan,
     ctx: &mut Ctx<'q>,
 ) -> AstResult<NodeId> {
-    let (is_not, left, center, right) = between.into_parts();
+    let (is_not, mut left, mut center, mut right) = between.into_parts();
+    for operand in [&mut left, &mut center, &mut right] {
+        drop_numeric_coercion(operand);
+    }
     let left = left.translate(ir, ctx)?;
     let center = center.translate(ir, ctx)?;
     let right = right.translate(ir, ctx)?;
@@ -1927,6 +2002,7 @@ fn translate_window_function<'q>(
     ir.cast_fn_args(stable_func, &targets)?;
     let filter = filter.map(|expr| expr.translate(ir, ctx)).transpose()?;
     let window = window.translate(ir, ctx)?;
+    ctx.frame_mut()?.has_window_call = true;
     Ok(ir.nodes.push(
         Over {
             stable_func,

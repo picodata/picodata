@@ -410,12 +410,14 @@ pub enum ParameterStyle {
 }
 
 /// `CAST(child AS type)`, `child::type` and `type 'child'` build the same node;
-/// the syntax is kept only to render the expression back faithfully.
+/// the syntax is kept to render the expression back faithfully.
 #[derive(PartialEq)]
 pub enum CastSyntax {
     Call,
     Postfix,
     TypedLiteral,
+    /// A coercion the analyzer adds, rendered as [`CastSyntax::Call`].
+    Implicit,
 }
 
 pub struct Cast<'q, State: AstState<'q>> {
@@ -662,7 +664,7 @@ impl<'q> RawExpr<'q> {
     pub fn in_expr(is_not: bool, left: Self, rhs: Self) -> AstResult<Self> {
         if !matches!(rhs.inner_ref(), ExprInner::Row(_) | ExprInner::SubQuery(_)) {
             return Err(ast_err(format_smolstr!(
-                "IN expression must have query or a list of values as right child"
+                "syntax error: IN expression must have query or a list of values as right child"
             )));
         }
         Ok(Self::new(ExprInner::In(InExpr {

@@ -124,7 +124,7 @@ use smol_str::{format_smolstr, SmolStr};
 use sql_ast_new_nodes::error::{ast_err, ast_invariant_err, AstErr, AstResult};
 use sql_ast_new_nodes::expr::Expr;
 use sql_ast_new_nodes::multiset::MultisetInner;
-use sql_ast_new_nodes::scope::{Depth, EqDepths, FrameView, Scope};
+use sql_ast_new_nodes::scope::{Depth, FrameView, Scope};
 use sql_ast_new_nodes::table_expression::{AttributeView, BoundVar, From};
 use sql_ast_new_nodes::{
     Analyzed, AnalyzedAst, AstNodeId, DqlStmt, NamedEntity, Node, Raw, RawAst, SqlOption,
@@ -653,13 +653,7 @@ impl<'q> BinderCtx<'q> {
             let Some(frame) = self.frames.get_mut(lvl) else {
                 continue;
             };
-            if !frame.grouping_covers(
-                expr,
-                EqDepths {
-                    left: lvl,
-                    right: expr_depth,
-                },
-            ) {
+            if !frame.grouping_covers(expr, lvl, expr_depth) {
                 continue;
             }
             frame.target_vars.truncate(mark.frame);

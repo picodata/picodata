@@ -336,14 +336,11 @@ impl Display for FrameKind {
 #[derive(Debug, Clone)]
 pub enum WindowFrame<Id> {
     /// An offset must have type `int` exactly (untyped literals and parameters
-    /// are still nudged towards it). The rule of the legacy IR pipeline.
+    /// are still nudged towards it).
     IntOnly {
         kind: FrameKind,
         offsets: Vec<Expr<Id>>,
     },
-    /// An offset takes anything assignment-castable to `int`:
-    /// `numeric` and `double` get a cast.
-    Rows(Vec<Expr<Id>>),
     /// An offset is checked against the type of the window's single
     /// effective ORDER BY column, inherited from a base window or not.
     Range {

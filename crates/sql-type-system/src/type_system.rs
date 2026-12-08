@@ -204,6 +204,15 @@ impl<Id: Hash + Eq + Clone> TypeReport<Id> {
         self.0.types.get(id).copied()
     }
 
+    /// Get the type parameter `idx` (from zero) was reported with: the client one, if any.
+    pub fn get_param_type(&self, idx: u16) -> Option<Type> {
+        self.0
+            .params
+            .iter()
+            .find(|(i, _)| *i == idx)
+            .map(|(_, ty)| *ty)
+    }
+
     /// Report expression type.
     fn report(&mut self, id: &Id, ty: Type) {
         self.0.types.insert(id.clone(), ty);
@@ -434,13 +443,11 @@ impl<'a, Id: Hash + Eq + Clone> TypeAnalyzerCore<'a, Id> {
         Some(report.clone())
     }
 
-    /// Type frame offsets as `int`. `castable` allows `numeric` and `double`
-    /// offsets with a cast, else an offset must have type `int` exactly.
+    /// Require frame offsets to have type `int`.
     fn analyze_int_offsets(
         &mut self,
         kind: FrameKind,
         offsets: &[Expr<Id>],
-        castable: bool,
     ) -> Result<TypeReport<Id>, Error> {
         let mut report = TypeReport::new();
         for offset in offsets {
@@ -449,12 +456,8 @@ impl<'a, Id: Hash + Eq + Clone> TypeAnalyzerCore<'a, Id> {
             let offset_report = self.analyze(offset, Type::Integer)?;
             let offset_type = offset_report.get_type(&offset.id);
             report.extend(offset_report);
-            match offset_type {
-                Type::Integer => {}
-                Type::Numeric | Type::Double if castable => report.cast(&offset.id, Type::Integer),
-                _else => {
-                    return Err(ErrorKind::IncorrectFrameArgumentType(kind, offset_type).into())
-                }
+            if offset_type != Type::Integer {
+                return Err(ErrorKind::IncorrectFrameArgumentType(kind, offset_type).into());
             }
         }
         Ok(report)
@@ -743,10 +746,7 @@ impl<'a, Id: Hash + Eq + Clone> TypeAnalyzerCore<'a, Id> {
         if let Some(frame) = frame {
             let frame_report = match &**frame {
                 WindowFrame::IntOnly { kind, offsets } => {
-                    self.analyze_int_offsets(*kind, offsets, false)?
-                }
-                WindowFrame::Rows(offsets) => {
-                    self.analyze_int_offsets(FrameKind::Rows, offsets, true)?
+                    self.analyze_int_offsets(*kind, offsets)?
                 }
                 WindowFrame::Range { order_col, offsets } => {
                     self.analyze_range_offsets(order_col, offsets)?

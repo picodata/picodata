@@ -33,8 +33,7 @@ impl<'q, State: AstState<'q>> Expr<'q, State> {
     /// Structural comparison, from the default scope. The entry point for a
     /// single pair of expressions; `==` is the same comparison for raw nodes.
     ///
-    /// Deliberately partial in [`Analyzed`]: window functions never compare
-    /// equal, so this is not the reflexive relation `Eq` would promise.
+    /// In [`Analyzed`], the default scope treats window functions as unequal.
     pub fn structural_eq(&self, other: &Self) -> bool {
         self.eq_with(other, &mut State::EqScope::default())
     }

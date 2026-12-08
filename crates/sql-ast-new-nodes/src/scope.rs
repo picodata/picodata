@@ -46,6 +46,8 @@ pub struct CteRef {
 pub struct EqDepths {
     pub left: Depth,
     pub right: Depth,
+    /// GROUP BY matching compares windows inside the key's subqueries.
+    pub compare_windows: bool,
 }
 
 impl EqDepths {

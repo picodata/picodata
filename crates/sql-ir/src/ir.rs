@@ -2992,16 +2992,15 @@ impl Plan {
         self.add_order_by(target_sq_id, new_order_by_elements)
     }
 
-    /// Check whether `OrderBy` elements contain aggregates.
+    /// Check whether `OrderBy` elements contain aggregates, windows or volatile calls.
     ///
-    /// This includes direct aggregate expressions and index-based ordering that
-    /// points to an aggregate expression in the final projection.
+    /// Index-based ordering is checked against the final projection.
     ///
     /// # Errors
     /// - `order_by_id` is invalid or not an `OrderBy`
     /// - `final_proj_id` is invalid
     /// - an `ORDER BY` index points outside the final projection output
-    fn order_by_contains_aggregates_or_volatile(
+    fn order_by_prevents_limit_pushdown(
         &self,
         order_by_id: NodeId,
         final_proj_id: NodeId,
@@ -3022,14 +3021,8 @@ impl Plan {
         let final_proj_output_list = self.get_row_list(final_proj_output)?;
 
         for order_by_elem in order_by_elements {
-            match order_by_elem.entity {
-                OrderByEntity::Expression { expr_id } => {
-                    if self.contains_aggregates(expr_id, true)?
-                        || self.contains_volatile(expr_id, true)?
-                    {
-                        return Ok(true);
-                    }
-                }
+            let expr_id = match order_by_elem.entity {
+                OrderByEntity::Expression { expr_id } => expr_id,
                 OrderByEntity::Index { value } => {
                     let output_idx = value.checked_sub(1).ok_or_else(|| {
                         SbroadError::Invalid(
@@ -3045,13 +3038,15 @@ impl Plan {
                             )),
                         ));
                     };
-                    let expr_id = self.get_alias_child(*alias_id)?;
-                    if self.contains_aggregates(expr_id, true)?
-                        || self.contains_volatile(expr_id, true)?
-                    {
-                        return Ok(true);
-                    }
+                    self.get_alias_child(*alias_id)?
                 }
+            };
+            if self.contains_function(expr_id, true, |function| {
+                function.is_window
+                    || Expression::is_aggr_name(&function.name)
+                    || matches!(function.volatility_type, VolatilityType::Volatile)
+            })? {
+                return Ok(true);
             }
         }
 
@@ -3203,8 +3198,9 @@ impl Plan {
                 }
                 Relational::OrderBy(_) => {
                     if let Some(final_proj_id) = final_proj_id {
-                        met_aggregates |= self
-                            .order_by_contains_aggregates_or_volatile(curr_node, final_proj_id)?;
+                        if self.order_by_prevents_limit_pushdown(curr_node, final_proj_id)? {
+                            break;
+                        }
                     }
                     order_by_id = Some(curr_node);
                 }

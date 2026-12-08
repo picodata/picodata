@@ -37,7 +37,9 @@ impl<'q, State: AstState<'q>> Expr<'q, State> {
             ExprInner::Is(_) => Precedence::Is,
             ExprInner::Cast(cast) => match cast.syntax {
                 CastSyntax::Postfix => Precedence::Postfix,
-                CastSyntax::Call | CastSyntax::TypedLiteral => Precedence::Atom,
+                CastSyntax::Call | CastSyntax::TypedLiteral | CastSyntax::Implicit => {
+                    Precedence::Atom
+                }
             },
             ExprInner::Index(_) => Precedence::Postfix,
             ExprInner::Nil
@@ -391,7 +393,7 @@ impl<'q, State: AstState<'q>> Render<'q, State> for Cast<'q, State> {
         // cast states the type, a typed child would read as a chained cast.
         let child = self.child.inner_ref();
         match self.syntax {
-            CastSyntax::Call => {
+            CastSyntax::Call | CastSyntax::Implicit => {
                 f.write_str("CAST(")?;
                 child.render(f, scope)?;
                 write!(f, " AS {})", CastTypeSql(self.ty))

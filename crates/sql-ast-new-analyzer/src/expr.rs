@@ -1285,7 +1285,6 @@ impl ExprTypeDeriver for Expr<'_, Analyzed> {
                     }
                     ExprInner::SubQuery(_) => {
                         let rhs_id = rhs.id();
-
                         if let Some(d_type) = type_report.get_cast(&rhs_id) {
                             add_cast(rhs, d_type)?;
                         } else {
@@ -1322,9 +1321,22 @@ impl ExprTypeDeriver for Expr<'_, Analyzed> {
                         )));
                     }
                 }
-                if child.data_type().get().is_some_and(|ty| ty == cast_ty) {
+                // An array cast is kept even then: arrays are stored untyped, and
+                // `_pico_array_cast` converts every element at execution.
+                if !matches!(cast_ty, UnrestrictedType::Array(_))
+                    && child.data_type().get().is_some_and(|ty| ty == cast_ty)
+                {
                     // The child's type is similar to CAST type.
                     // So we can get rid of the entire CAST node.
+                    // A literal or parameter got here through a coercion to
+                    // this very type: it is the user's cast, and must survive
+                    // the translator dropping coercions of compared operands.
+                    if let ExprInner::Cast(coercion) = child.inner_mut() {
+                        let (_, _, syntax) = coercion.parts_mut();
+                        if *syntax == CastSyntax::Implicit {
+                            *syntax = CastSyntax::Call;
+                        }
+                    }
                     *self = std::mem::take(child);
                 }
             }
@@ -1355,6 +1367,13 @@ impl ExprTypeDeriver for Expr<'_, Analyzed> {
         };
 
         if let Some(d_type) = type_report.get_cast(&curr_id) {
+            // The report types a coerced parameter as the target, its own type is the client one.
+            if let ExprInner::Parameter(param) = self.inner_ref() {
+                let own_type = type_report.get_param_type(param.0.saturating_sub(1));
+                if let Some(ty) = own_type {
+                    self.meta_mut().data_type = ty.into();
+                }
+            }
             // A text literal is folded into the target type here.
             // Only what could not be folded still needs a CAST wrapper.
             if !coerce_text_literal(self, d_type)? {
@@ -1384,7 +1403,7 @@ fn add_cast(expr: &mut Expr<'_, Analyzed>, d_type: Type) -> AstResult<()> {
         ExprInner::Cast(Cast::from_parts(
             Box::new(Expr::default()),
             cast_type,
-            CastSyntax::Call,
+            CastSyntax::Implicit,
         )),
     );
 

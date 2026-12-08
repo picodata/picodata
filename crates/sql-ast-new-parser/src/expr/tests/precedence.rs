@@ -266,7 +266,7 @@ fn in_is_non_associative() {
 // is an error.
 #[test]
 fn in_rhs_is_closed() {
-    insta::assert_snapshot!(expr_err("a IN (1, 2) + b"), @"IN expression must have query or a list of values as right child");
+    insta::assert_snapshot!(expr_err("a IN (1, 2) + b"), @"syntax error: IN expression must have query or a list of values as right child");
 }
 
 // The matching tier (BETWEEN/IN/LIKE/ILIKE/SIMILAR) binds tighter

@@ -888,6 +888,24 @@ fn in_subquery_coerced_pins_rhs_cast() {
     );
 }
 
+/// A comparison with a subquery is coerced like any other; the translator
+/// drops the cast (`drop_numeric_coercion`).
+#[test]
+fn subquery_comparison_coerced_is_cast() {
+    insta::assert_snapshot!(
+        analyzed("SELECT b IN (SELECT c FROM t1) FROM t1", &[]),
+        @"SELECT (CAST(t1.b AS double) IN (SELECT t1.c::double FROM t1)::double)::bool FROM t1"
+    );
+    insta::assert_snapshot!(
+        analyzed("SELECT b = (SELECT c FROM t1) FROM t1", &[]),
+        @"SELECT (CAST(t1.b AS double) = (SELECT t1.c::double FROM t1)::double)::bool FROM t1"
+    );
+    insta::assert_snapshot!(
+        analyzed("SELECT c = (SELECT b FROM t1) FROM t1", &[]),
+        @"SELECT (t1.c::double = CAST((SELECT t1.b::int FROM t1) AS double))::bool FROM t1"
+    );
+}
+
 #[test]
 fn in_subquery_multi_column_error() {
     insta::assert_snapshot!(

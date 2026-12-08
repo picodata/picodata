@@ -41,7 +41,7 @@ use sql_ast_new_nodes::window::{
 use sql_ast_new_nodes::{Analyzed, AstNodeId, Ident, Raw};
 use sql_ir::ir::aggregates::AggregateKind;
 use sql_ir::ir::metadata::Metadata;
-use sql_type_system::expr::WindowFrame as TypeWindowFrame;
+use sql_type_system::expr::{FrameKind, WindowFrame as TypeWindowFrame};
 
 use crate::frame::{BoundWindow, Stage};
 use crate::{
@@ -602,7 +602,10 @@ fn bind_window_frame<'q, M: Metadata>(
         return Ok((Some(Box::new(WindowFrame { ty, bounds })), None));
     }
     let frame_t = match ty {
-        FrameType::Rows => TypeWindowFrame::Rows(bound_offsets),
+        FrameType::Rows => TypeWindowFrame::IntOnly {
+            kind: FrameKind::Rows,
+            offsets: bound_offsets,
+        },
         FrameType::Range => {
             // `validate_range_frame` has checked that the effective ORDER BY
             // has exactly one column.

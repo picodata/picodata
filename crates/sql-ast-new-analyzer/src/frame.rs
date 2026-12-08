@@ -145,9 +145,18 @@ impl<'q> Stmt<'q> {
     }
 
     /// Whether `expr` is one of this level's expression grouping keys.
-    /// `depths.left` is this level, `depths.right` the depth `expr` is written at.
-    pub(crate) fn grouping_covers(&self, expr: &Expr<'q, Analyzed>, mut depths: EqDepths) -> bool {
+    pub(crate) fn grouping_covers(
+        &self,
+        expr: &Expr<'q, Analyzed>,
+        key_depth: Depth,
+        expr_depth: Depth,
+    ) -> bool {
         self.bound_grby_ref().is_some_and(|group_by| {
+            let mut depths = EqDepths {
+                left: key_depth,
+                right: expr_depth,
+                compare_windows: true,
+            };
             group_by
                 .0
                 .iter()

@@ -420,10 +420,8 @@ raw_display!(NamedWindow);
 /// Structural comparison, one impl per node for both states.
 ///
 /// The two entries from the rest of the walk go through
-/// [`AstState::window_fn_eq`] and [`AstState::named_window_eq`], which is
-/// where [`Analyzed`]'s windows-never-equal rule lives; the
-/// impls below are the [`Raw`] side of those hooks and the shared
-/// recursion under them.
+/// [`AstState::window_fn_eq`] and [`AstState::named_window_eq`] so [`Analyzed`]
+/// can restrict window comparison to grouping keys.
 mod structural_eq {
     use std::iter::zip;
 

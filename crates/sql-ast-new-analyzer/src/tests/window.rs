@@ -59,6 +59,20 @@ fn group_by_alias_or_ordinal_of_window_error() {
     );
 }
 
+/// A subquery of a grouping key may have windows. The select item spelling
+/// the same key matches it only if windows compare, and then `b` is grouped.
+#[test]
+fn window_in_subquery_of_grouping_key() {
+    for query in [
+        "SELECT b + (SELECT sum(a) OVER () FROM t3 LIMIT 1) FROM t1 \
+         GROUP BY b + (SELECT sum(a) OVER () FROM t3 LIMIT 1)",
+        "SELECT b + (SELECT sum(a) OVER w FROM t3 WINDOW w AS () LIMIT 1) FROM t1 \
+         GROUP BY b + (SELECT sum(a) OVER w FROM t3 WINDOW w AS () LIMIT 1)",
+    ] {
+        analyzed(query, &[]);
+    }
+}
+
 #[test]
 fn window_in_having_error() {
     insta::assert_snapshot!(
@@ -699,7 +713,10 @@ fn frame_offset_outer_references() {
         @"SELECT (SELECT count(*) OVER (ROWS t1.a::int PRECEDING)::int FROM t3 LIMIT 1)::int FROM t1 GROUP BY t1.a::int"
     );
     insta::assert_snapshot!(
-        analyzed("SELECT (SELECT count(*) OVER (ROWS sum(t1.a) PRECEDING) FROM t3) FROM t1", &[]),
+        analyzed(
+            "SELECT (SELECT count(*) OVER (ROWS CAST(sum(t1.a) AS int) PRECEDING) FROM t3) FROM t1",
+            &[]
+        ),
         @"SELECT (SELECT count(*) OVER (ROWS CAST(sum(t1.a::int) AS int) PRECEDING)::int FROM t3)::int FROM t1"
     );
     insta::assert_snapshot!(
@@ -823,18 +840,31 @@ fn frame_offset_subquery_and_param() {
     );
 }
 
-/// A ROWS offset takes anything Postgres would assignment-cast to bigint:
-/// `numeric` and `double` are accepted with a cast to int, other types are
-/// rejected with Postgres' message (with this dialect's type names).
+/// ROWS offsets must have type int, which untyped literals can infer.
 #[test]
 fn rows_offset_types() {
     insta::assert_snapshot!(
-        analyzed("SELECT count(*) OVER (ORDER BY b ROWS 1.5 PRECEDING) FROM t1", &[]),
-        @"SELECT count(*) OVER (ORDER BY t1.b::int ASC ROWS CAST(1.5 AS int) PRECEDING)::int FROM t1"
+        analyze_error("SELECT count(*) OVER (ORDER BY b ROWS 1.5 PRECEDING) FROM t1", &[]),
+        @"argument of ROWS must be type int, not type numeric"
     );
     insta::assert_snapshot!(
-        analyzed("SELECT count(*) OVER (ORDER BY b ROWS 1e0 PRECEDING) FROM t1", &[]),
-        @"SELECT count(*) OVER (ORDER BY t1.b::int ASC ROWS CAST(1e0 AS int) PRECEDING)::int FROM t1"
+        analyze_error("SELECT count(*) OVER (ORDER BY b ROWS 1e0 PRECEDING) FROM t1", &[]),
+        @"argument of ROWS must be type int, not type double"
+    );
+    insta::assert_snapshot!(
+        analyze_error(
+            "SELECT count(*) OVER w FROM t1 \
+             WINDOW w AS (ROWS BETWEEN 1 PRECEDING AND 1 + 0.5 FOLLOWING)",
+            &[]
+        ),
+        @"argument of ROWS must be type int, not type numeric"
+    );
+    insta::assert_snapshot!(
+        analyze_error(
+            "SELECT count(*) OVER (w ROWS 1.5 PRECEDING) FROM t1 WINDOW w AS (ORDER BY a)",
+            &[]
+        ),
+        @"argument of ROWS must be type int, not type numeric"
     );
     // The offset literal is read as the `int` the frame asks for right here,
     // the way Postgres constant-folds it during analysis.
@@ -1179,13 +1209,12 @@ fn range_offset_parameter_types() {
         ),
         @"RANGE with offset PRECEDING/FOLLOWING is not supported for column type numeric and offset type text"
     );
-    // ROWS takes what Postgres would assignment-cast to bigint.
     insta::assert_snapshot!(
-        analyzed(
+        analyze_error(
             "SELECT count(*) OVER (ROWS $1 PRECEDING) FROM t1",
             &[DerivedType::new(UnrestrictedType::Double)]
         ),
-        @"SELECT count(*) OVER (ROWS CAST($1 AS int) PRECEDING)::int FROM t1"
+        @"argument of ROWS must be type int, not type double"
     );
     insta::assert_snapshot!(
         analyze_error(
@@ -1874,22 +1903,6 @@ fn window_output_alias() {
     );
 }
 
-#[test]
-#[ignore = "Coercion to int of floating point number in `ROWS <float_num>` frame diverges with PG"]
-fn coerce_to_int_float_rows_frame() {
-    insta::assert_snapshot!(
-        analyzed("SELECT DISTINCT count(*) OVER (w ROWS 1.5 PRECEDING) FROM t1 WINDOW w AS (ORDER BY a)", &[]),
-        // Result may not make sense, anyway keep it to avoid it to be lost
-        @"SELECT DISTINCT count(*) OVER (w ROWS 2 PRECEDING) FROM t1 WINDOW w AS (ORDER BY a)"
-    );
-
-    insta::assert_snapshot!(
-        analyzed("SELECT DISTINCT count(*) OVER (w ROWS 2.7e0 PRECEDING) FROM t1 WINDOW w AS (ORDER BY a)", &[]),
-        // Result may not make sense, anyway keep it to avoid it to be lost
-        @"SELECT DISTINCT count(*) OVER (w ROWS 3 PRECEDING) FROM t1 WINDOW w AS (ORDER BY a)"
-    );
-}
-
 // ------------- Equality -------------
 
 /// Two window calls are equal when their functions, arguments, FILTERs and
@@ -1897,7 +1910,7 @@ fn coerce_to_int_float_rows_frame() {
 /// in the select list. Arguments compare by meaning (`t1.a` is `a`).
 /// Postgres accepts every query here.
 #[test]
-#[ignore = "Window function calls never compare equal"]
+#[ignore = "ORDER BY needs to reuse the projected window result"]
 fn distinct_order_by_same_window_call() {
     insta::assert_snapshot!(
         analyzed("SELECT DISTINCT row_number() OVER () FROM t1 ORDER BY row_number() OVER ()", &[]),
@@ -1970,6 +1983,18 @@ fn distinct_order_by_same_window_call() {
             &[]
         ),
         @"SELECT DISTINCT row_number() OVER (PARTITION BY t1.e::string ORDER BY t1.b::int DESC)::int FROM t1 ORDER BY row_number() OVER (PARTITION BY t1.e::string ORDER BY t1.b::int DESC)::int ASC"
+    );
+}
+
+#[test]
+fn distinct_order_by_window_must_use_projection() {
+    insta::assert_snapshot!(
+        analyze_error(
+            "SELECT DISTINCT b, count(*) OVER (PARTITION BY b) AS n FROM t1 \
+             ORDER BY count(*) OVER (PARTITION BY b), b",
+            &[]
+        ),
+        @"semantic error: for SELECT DISTINCT, ORDER BY expressions must appear in select list"
     );
 }
 
@@ -2196,11 +2221,12 @@ fn outer_ungrouped_column_in_inner_window_error() {
     );
     insta::assert_snapshot!(
         analyze_error(
-            "SELECT (SELECT count(*) OVER (ROWS t1.c PRECEDING) FROM t3 LIMIT 1) FROM t1 \
+            "SELECT (SELECT count(*) OVER (ROWS t1.b PRECEDING) FROM t3 LIMIT 1) FROM t1 \
             GROUP BY a",
             &[]
         ),
-        @r#"semantic error: column "t1.c" must appear in the GROUP BY clause or be used in an aggregate function"#
+        @"semantic error: column \"t1.b\" must appear in the GROUP BY clause \
+          or be used in an aggregate function"
     );
 }
 

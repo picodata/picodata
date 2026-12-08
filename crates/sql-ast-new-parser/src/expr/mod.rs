@@ -393,8 +393,7 @@ fn connect_escape<'q>(left: Operand<'q>, right: RawExpr<'q>) -> AstResult<RawExp
                  a parenthesized expression cannot take an ESCAPE clause"
         ))),
         _ => Err(syntax_err(format_smolstr!(
-            "ESCAPE can go only after LIKE or SIMILAR expressions, got: {}",
-            left_expr.inner_ref().kind_name()
+            "ESCAPE can go only after LIKE or SIMILAR expressions"
         ))),
     }
 }

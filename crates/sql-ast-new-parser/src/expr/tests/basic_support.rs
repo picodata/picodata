@@ -591,7 +591,7 @@ fn like_with_escape() {
 fn escape_without_like_fails() {
     insta::assert_snapshot!(
         expr_err("'a' ESCAPE 'b'"),
-        @"syntax error: ESCAPE can go only after LIKE or SIMILAR expressions, got: Literal"
+        @"syntax error: ESCAPE can go only after LIKE or SIMILAR expressions"
     );
 }
 
@@ -882,7 +882,7 @@ fn not_in_subquery() {
 fn in_non_row_fails() {
     insta::assert_snapshot!(
         expr_err("a IN b"),
-        @"IN expression must have query or a list of values as right child"
+        @"syntax error: IN expression must have query or a list of values as right child"
     );
 }
 

@@ -1311,11 +1311,9 @@ fn order_by_duplicate_names_of_asterisk() {
     }
 }
 
-/// Storage cannot compare arrays, so an array sort key is rejected: a column
-/// by name, by position, under NULLS ordering and as a hidden key, and an
-/// expression read in place.
+/// Storage cannot compare arrays. Query and window ORDER BY reject array keys.
 #[test]
-fn order_by_array_column() {
+fn order_by_rejects_array_sort_keys() {
     let mut meta = catalog();
     meta.add_sharded(
         "arr",
@@ -1336,6 +1334,10 @@ fn order_by_array_column() {
         "SELECT a FROM arr ORDER BY ARRAY[a]",
         "SELECT a FROM arr ORDER BY ARRAY[a] NULLS LAST",
         "SELECT a FROM arr ORDER BY (SELECT xs FROM arr LIMIT 1)",
+        "SELECT count(*) OVER (ORDER BY a, ARRAY[a]) FROM arr",
+        "SELECT count(*) OVER w FROM (SELECT ARRAY[1,2] AS arr FROM t1) t \
+         WINDOW w AS (ORDER BY arr)",
+        "SELECT count(*) OVER (w ORDER BY xs NULLS FIRST) FROM arr WINDOW w AS (PARTITION BY a)",
     ] {
         let err = analyzed(query, &[], &meta).translate().unwrap_err();
         assert_eq!(
@@ -1347,6 +1349,7 @@ fn order_by_array_column() {
     for query in [
         "SELECT * FROM arr ORDER BY 1",
         "SELECT a FROM arr ORDER BY ARRAY[a][1] DESC",
+        "SELECT count(*) OVER (ORDER BY xs[1]) FROM arr",
     ] {
         analyzed(query, &[], &meta).translate().unwrap();
     }
@@ -1622,6 +1625,12 @@ fn expression_subquery() {
     for query in [
         "SELECT a AS a FROM t1 WHERE a IN (SELECT a AS a FROM t3)",
         "SELECT a AS a FROM t1 WHERE a NOT IN (SELECT a AS a FROM t3)",
+        // Differently typed (int vs double): no cast on either side, compared as is,
+        // like the old pipeline.
+        "SELECT a AS a FROM t1 WHERE c IN (SELECT a AS a FROM t3)",
+        "SELECT a AS a FROM t1 WHERE a IN (SELECT c AS c FROM t1)",
+        "SELECT a AS a FROM t1 WHERE a = (SELECT c AS c FROM t1)",
+        "SELECT a AS a FROM t1 WHERE c = (SELECT a AS a FROM t3)",
         "SELECT a AS a FROM t1 WHERE EXISTS (SELECT a AS a, b AS b FROM t3)",
         "SELECT a AS a FROM t1 WHERE NOT EXISTS (SELECT a AS a FROM t3)",
         "SELECT a AS a FROM t1 WHERE a = (SELECT a AS a FROM t3)",
@@ -1637,6 +1646,27 @@ fn expression_subquery() {
         "SELECT a AS a FROM t1 WHERE a IN (SELECT a AS a FROM t3 WHERE a IN (SELECT a AS a FROM t4))",
     ] {
         assert_same_as_old(query);
+    }
+}
+
+/// The optimizer takes only a bare operand against a subquery, not a cast one.
+#[test]
+fn expression_subquery_coerced_optimizes() {
+    let meta = catalog();
+    for query in [
+        "SELECT a AS a FROM t1 WHERE a IN (SELECT c AS c FROM t1)",
+        "SELECT a AS a FROM t1 WHERE a = (SELECT c AS c FROM t1)",
+        "SELECT a AS a FROM t1 WHERE c = (SELECT a AS a FROM t3)",
+        "SELECT a AS a FROM t1 WHERE a IN (SELECT a AS a FROM t3 UNION SELECT c AS c FROM t1)",
+        // An integer left operand against a decimal sum.
+        "SELECT a AS a FROM t1 WHERE a IN (SELECT sum(a) FROM t3)",
+        "SELECT a AS a FROM t1 WHERE a IN (SELECT sum(a) OVER () FROM t3)",
+        "SELECT a AS a FROM t1 WHERE a IN (SELECT sum(a) FILTER (WHERE a > 1) OVER () FROM t3)",
+        "SELECT a AS a FROM t1 WHERE a IN (SELECT sum(a) OVER (PARTITION BY b) FROM t3)",
+        "SELECT a AS a FROM t1 WHERE a = (SELECT sum(a) FROM t3)",
+    ] {
+        let mut plan = analyzed(query, &[], &meta).translate().unwrap();
+        plan.optimize().unwrap_or_else(|e| panic!("{query}: {e}"));
     }
 }
 
@@ -1658,26 +1688,41 @@ fn row_compared_with_subquery() {
 #[test]
 fn expression_subquery_unsupported() {
     let meta = catalog();
+    let query = "SELECT a AS a FROM t1 WHERE EXISTS (SELECT a AS a FROM t3 WHERE t3.a = t1.a)";
+    assert!(analyzed(query, &[], &meta).translate().is_err(), "{query}");
+}
+
+#[test]
+fn group_by_ordinal_of_expression_subquery() {
+    let meta = catalog();
     for query in [
-        // Correlated: the old pipeline rejects it too.
-        "SELECT a AS a FROM t1 WHERE EXISTS (SELECT a AS a FROM t3 WHERE t3.a = t1.a)",
-        // The analyzer casts the subquery to the common type.
-        "SELECT a AS a FROM t1 WHERE c IN (SELECT a AS a FROM t3)",
-        // The old pipeline groups by the constant `1` instead.
         "SELECT (SELECT 1 AS y) AS x FROM t1 GROUP BY 1",
+        "SELECT a IN (SELECT a FROM t3) AS x, count(*) OVER () FROM t1 GROUP BY x, 1 ORDER BY x",
+        // The projected copy of the key reads its subquery too.
+        "SELECT b + (SELECT max(a) FROM t3) AS x, count(*) FROM t1 GROUP BY x",
+        "SELECT b + (SELECT max(a) FROM t3) AS x, count(*) FROM t1 GROUP BY 1",
     ] {
-        assert!(analyzed(query, &[], &meta).translate().is_err(), "{query}");
+        let mut plan = analyzed(query, &[], &meta).translate().unwrap();
+        plan.optimize().unwrap_or_else(|e| panic!("{query}: {e}"));
     }
 }
 
-/// The analyzer casts a scalar subquery to the common type; the old pipeline
-/// compares as is.
 #[test]
-fn scalar_subquery_mixed_types_diverges_from_old() {
-    let meta = catalog();
-    let query = "SELECT a AS a FROM t1 WHERE c = (SELECT a AS a FROM t3)";
-    assert!(new_arena(query, &meta).contains("Cast [to = double]"));
-    assert!(!old_arena(query, &meta).contains("Cast"));
+fn table_function() {
+    for query in [
+        "SELECT value AS v FROM generate_series(1, 3)",
+        "SELECT * FROM generate_series(1, 3, 2) WITH ORDINALITY AS g",
+        "SELECT g.value AS v, g.ordinality AS o FROM generate_series(1, 3) WITH ORDINALITY AS g",
+        "SELECT value AS v FROM unnest(ARRAY[1, 2])",
+        "SELECT * FROM unnest(ARRAY[1], ARRAY['a']) WITH ORDINALITY",
+        // The arguments read the join chain on the left.
+        "SELECT t1.a AS a, s.value AS v FROM t1 JOIN generate_series(1, t1.a) AS s ON true",
+        "SELECT s.value AS v FROM t1 JOIN t3 ON t1.a = t3.a LEFT \
+         JOIN generate_series(t1.a, t3.a) AS s ON true",
+        "SELECT value AS v FROM generate_series(1, (SELECT max(a) AS m FROM t3))",
+    ] {
+        assert_same_as_old(query);
+    }
 }
 
 // -------------------------------- VALUES --------------------------------
@@ -1746,16 +1791,8 @@ fn numeric_coercions_diverge_from_old() {
     let meta = catalog();
     for (query, explicit) in [
         (
-            "SELECT a AS a FROM t1 WHERE c = a",
-            "SELECT a AS a FROM t1 WHERE c = CAST(a AS double)",
-        ),
-        (
             "SELECT a + c AS x FROM t1",
             "SELECT CAST(a AS double) + c AS x FROM t1",
-        ),
-        (
-            "SELECT a AS a FROM t1 WHERE c = 1",
-            "SELECT a AS a FROM t1 WHERE c = CAST(1 AS double)",
         ),
         (
             "SELECT CASE WHEN g THEN a ELSE c END AS x FROM t1",
@@ -1764,18 +1801,6 @@ fn numeric_coercions_diverge_from_old() {
         (
             "SELECT CASE WHEN g THEN c ELSE a END AS x FROM t1",
             "SELECT CASE WHEN g THEN c ELSE CAST(a AS double) END AS x FROM t1",
-        ),
-        (
-            "SELECT a AS a FROM t1 WHERE c = 9007199254740993",
-            "SELECT a AS a FROM t1 WHERE c = CAST(9007199254740993 AS double)",
-        ),
-        (
-            "SELECT count(*) FILTER (WHERE c = 1) OVER () AS x FROM t1",
-            "SELECT count(*) FILTER (WHERE c = CAST(1 AS double)) OVER () AS x FROM t1",
-        ),
-        (
-            "SELECT count(*) OVER (PARTITION BY a = c) AS x FROM t1",
-            "SELECT count(*) OVER (PARTITION BY CAST(a AS double) = c) AS x FROM t1",
         ),
     ] {
         let new = new_arena(query, &meta);
@@ -1789,20 +1814,44 @@ fn numeric_coercions_diverge_from_old() {
     }
 }
 
-/// Coercion intentionally rounds 2^53 + 1 to 2^53 before comparison.
+/// A compared operand drops its numeric coercion, as in the old pipeline: the
+/// storage compares numbers by value, and a sharding key stays bare for bucket
+/// discovery. An explicit cast stays, of a literal or parameter too: the
+/// rounded value is what compares.
+#[test]
+fn numeric_comparisons_same_as_old() {
+    for query in [
+        "SELECT a AS a FROM t1 WHERE c = a",
+        "SELECT a AS a FROM t1 WHERE c = 1",
+        "SELECT a AS a FROM t1 WHERE a = 1e0",
+        "SELECT a AS a FROM t1 WHERE a = 1.5",
+        "SELECT a AS a FROM t1 WHERE c = 9007199254740993",
+        "SELECT a AS a FROM t1 WHERE (a, c) = (1e0, 1)",
+        "SELECT a AS a FROM t1 WHERE a IN (1, 1.5)",
+        "SELECT a AS a FROM t1 WHERE a BETWEEN 1e0 AND 1.5",
+        "SELECT t1.a AS a FROM t1 JOIN t3 ON t1.c = t3.a",
+        "SELECT a AS a FROM t1 WHERE CAST(a AS double) = c",
+        "SELECT a AS a FROM t1 WHERE a = 9007199254740993::double",
+        "SELECT a AS a FROM t1 WHERE a = CAST(2.0000000000000001 AS double)",
+        "SELECT a AS a FROM t1 WHERE a IN (9007199254740993::double)",
+        "SELECT a AS a FROM t1 WHERE a BETWEEN 1::double AND 9007199254740993::double",
+        "SELECT count(*) FILTER (WHERE c = 1) OVER () AS x FROM t1",
+        "SELECT count(*) OVER (PARTITION BY a = c) AS x FROM t1",
+    ] {
+        assert_typed_same_as_old(query);
+    }
+}
+
+/// Coercion intentionally rounds 2^53 + 1 to 2^53 in arithmetic.
 #[test]
 fn numeric_coercion_rounds_large_integer() {
     use sql_ir::ir::node::Node32;
     use sql_ir::ir::value::Value;
 
     let meta = catalog();
-    let mut ir = analyzed(
-        "SELECT a AS a FROM t1 WHERE c = 9007199254740993",
-        &[],
-        &meta,
-    )
-    .translate()
-    .unwrap();
+    let mut ir = analyzed("SELECT c + 9007199254740993 AS x FROM t1", &[], &meta)
+        .translate()
+        .unwrap();
     ir.cast_constants().unwrap();
     assert!(ir.nodes.iter32_with_ids().any(|(_, node)| {
         matches!(node, Node32::Constant(c) if c.value == Value::from(9007199254740992.0))
@@ -1867,18 +1916,33 @@ fn cast_operand_parameter() {
     );
 }
 
-/// A client-typed parameter keeps its type under an implicit cast.
+/// A client-typed parameter keeps its type under an implicit cast, and
+/// compares without one, as in the old pipeline.
 #[test]
 fn implicit_cast_operand_parameter() {
     let meta = catalog();
     let int = [DerivedType::new(UnrestrictedType::Integer)];
-    let arena = analyzed("SELECT a AS a FROM t1 WHERE $1 = 1.5", &int, &meta)
+    let arena = analyzed("SELECT $1 + 1.5 AS x", &int, &meta)
         .translate()
         .unwrap()
         .formatted_arena()
         .unwrap();
     assert!(arena.contains("Cast"), "{arena}");
     assert!(!arena.contains("unknown"), "{arena}");
+
+    // An explicit cast of it stays: the rounded value is what compares.
+    for query in [
+        "SELECT a AS a FROM t1 WHERE $1 = 1.5",
+        "SELECT a AS a FROM t1 WHERE c = $1::double",
+    ] {
+        let new = analyzed(query, &int, &meta).translate().unwrap();
+        let old = transform_into_plan_old(query, &int, &meta).unwrap();
+        pretty_assertions::assert_eq!(
+            normalized(&new.formatted_arena().unwrap()),
+            normalized(&old.formatted_arena().unwrap()),
+            "{query}"
+        );
+    }
 }
 
 #[test]
@@ -1914,19 +1978,10 @@ fn in_list() {
         "SELECT a AS a FROM t1 WHERE a IN (1, 2)",
         "SELECT a AS a FROM t1 WHERE a NOT IN (b, 1)",
         "SELECT a AS a FROM t1 WHERE e IN ('x', f)",
+        "SELECT a AS a FROM t1 WHERE c IN (a, b)",
     ] {
         assert_typed_same_as_old(query);
     }
-}
-
-/// The analyzer casts IN list items to the common type; the old pipeline
-/// compares as is.
-#[test]
-fn in_list_mixed_types_diverges_from_old() {
-    let meta = catalog();
-    let query = "SELECT a AS a FROM t1 WHERE c IN (a, b)";
-    assert!(new_arena(query, &meta).contains("Cast [to = double]"));
-    assert!(!old_arena(query, &meta).contains("Cast"));
 }
 
 #[test]
@@ -2255,6 +2310,24 @@ fn window_specification() {
 }
 
 #[test]
+fn window_rejects_array_partition_keys() {
+    let meta = catalog();
+    for query in [
+        "SELECT count(*) OVER (PARTITION BY b, ARRAY[a]) FROM t1",
+        "SELECT count(*) OVER (w) FROM t1 WINDOW w AS (PARTITION BY ARRAY[b])",
+        "SELECT count(*) OVER w FROM (SELECT ARRAY[b] AS xs FROM t1) AS t \
+         WINDOW w AS (PARTITION BY xs)",
+    ] {
+        let err = analyzed(query, &[], &meta).translate().unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "invalid expression: Array is not supported as a sort type for PARTITION BY",
+            "{query}"
+        );
+    }
+}
+
+#[test]
 fn window_frame() {
     for frame in [
         "ROWS UNBOUNDED PRECEDING",
@@ -2271,8 +2344,6 @@ fn window_frame() {
         "ORDER BY a RANGE UNBOUNDED PRECEDING",
         "ORDER BY a RANGE CURRENT ROW",
         "ORDER BY a RANGE BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING",
-        "ORDER BY a RANGE 1 PRECEDING",
-        "ORDER BY a RANGE BETWEEN 1 PRECEDING AND 1 FOLLOWING",
     ] {
         assert_same_as_old(&format!("SELECT count(*) OVER ({frame}) AS x FROM t1"));
     }
@@ -2285,8 +2356,6 @@ fn named_window() {
         "SELECT count(*) OVER w AS x FROM t1 WINDOW w AS (PARTITION BY a)",
         "SELECT count(*) OVER w AS x FROM t1 WINDOW w AS (ORDER BY a)",
         "SELECT count(*) OVER w AS x FROM t1 WINDOW w AS (ORDER BY a DESC)",
-        "SELECT count(*) OVER w AS x FROM t1 WINDOW w AS (ORDER BY a NULLS FIRST)",
-        "SELECT count(*) OVER w AS x FROM t1 WINDOW w AS (ORDER BY a DESC NULLS LAST)",
         "SELECT count(*) OVER w AS x FROM t1 WINDOW w AS (PARTITION BY a \
          ORDER BY e ROWS 1 PRECEDING)",
         "SELECT count(*) OVER w AS x FROM t1 \
@@ -2300,6 +2369,40 @@ fn named_window() {
          WINDOW w AS (PARTITION BY b)",
     ] {
         assert_same_as_old(query);
+    }
+}
+
+/// Separate keys let column reduction remap each reference once.
+#[test]
+fn named_window_nulls_order_diverges_from_old() {
+    let meta = catalog();
+    for order in ["a NULLS FIRST", "a DESC NULLS LAST"] {
+        let query = format!("SELECT count(*) OVER w AS x FROM t1 WINDOW w AS (ORDER BY {order})");
+        assert_ne!(
+            normalized(&new_arena(&query, &meta)),
+            normalized(&old_arena(&query, &meta)),
+            "{query}"
+        );
+    }
+
+    let optimized = |mut ir: Plan| normalized(&ir.optimize().unwrap().formatted_arena().unwrap());
+    for (query, inline) in [
+        (
+            "SELECT b, row_number() OVER w AS r FROM t1 WINDOW w AS (ORDER BY b DESC NULLS FIRST)",
+            "SELECT b, row_number() OVER (ORDER BY b DESC NULLS FIRST) AS r FROM t1",
+        ),
+        (
+            "SELECT count(*) OVER w AS x, sum(a) OVER w AS y FROM t1 \
+             WINDOW w AS (PARTITION BY c ORDER BY e DESC NULLS LAST)",
+            "SELECT count(*) OVER (PARTITION BY c ORDER BY e DESC NULLS LAST) AS x, \
+             sum(a) OVER (PARTITION BY c ORDER BY e DESC NULLS LAST) AS y FROM t1",
+        ),
+    ] {
+        pretty_assertions::assert_eq!(
+            optimized(analyzed(query, &[], &meta).translate().unwrap()),
+            optimized(transform_into_plan_old(inline, &[], &meta).unwrap()),
+            "{query}"
+        );
     }
 }
 
@@ -2339,6 +2442,16 @@ fn window_subqueries() {
     ] {
         assert_same_as_old(query);
     }
+}
+
+#[test]
+fn select_list_window_in_subquery() {
+    let query = "SELECT (SELECT row_number() OVER () AS r FROM t3) AS x FROM t1 \
+                 WINDOW w AS (PARTITION BY (SELECT a FROM t4))";
+    let arena = new_arena(query, &catalog());
+    assert_eq!(arena.matches("Window id:").count(), 1, "{arena}");
+    assert_eq!(arena.matches("Subquery_id").count(), 1, "{arena}");
+    assert!(!arena.contains("Relation: t4"), "{arena}");
 }
 
 #[test]
@@ -2395,7 +2508,6 @@ fn window_literals_and_parameters() {
         "SELECT count(*) OVER (ORDER BY $1) AS x FROM t1",
         "SELECT count(*) OVER w AS x FROM t1 WINDOW w AS (PARTITION BY $1)",
         "SELECT count(*) OVER (ROWS '1' PRECEDING) AS x FROM t1",
-        "SELECT count(*) OVER (ORDER BY a RANGE $1 PRECEDING) AS x FROM t1",
         "SELECT count(pico_instance_uuid()) OVER () AS x FROM t1",
     ] {
         assert_same_as_old(query);
@@ -2426,6 +2538,37 @@ fn window_and_query_order_by() {
         "SELECT b AS b FROM t1 ORDER BY row_number() OVER (ORDER BY (SELECT a AS a FROM t3))",
     ] {
         assert_same_as_old(query);
+    }
+}
+
+#[test]
+fn window_sort_key_blocks_limit_pushdown() {
+    let meta = catalog();
+    for (key, pushes_limit) in [
+        ("b", true),
+        ("row_number() OVER (PARTITION BY b ORDER BY b)", false),
+        ("last_value(b) OVER (PARTITION BY b ORDER BY b) + 1", false),
+    ] {
+        let query = format!("SELECT b FROM t1 ORDER BY {key} DESC LIMIT 1");
+        let new = analyzed(&query, &[], &meta).translate().unwrap();
+        let old = transform_into_plan_old(&query, &[], &meta).unwrap();
+        for mut plan in [new, old] {
+            let plan = plan.optimize().unwrap();
+            let top = plan.get_top().unwrap();
+            let motion_id = PostOrder::new(&plan.nodes, |node| plan.nodes.rel_iter(node), top)
+                .find(|(id, _)| matches!(plan.get_relation_node(*id), Ok(Relational::Motion(_))))
+                .expect("expected a motion below LIMIT")
+                .0;
+            let local_root = plan.get_motion_child(motion_id).unwrap();
+            assert_eq!(
+                matches!(
+                    plan.get_relation_node(local_root).unwrap(),
+                    Relational::Limit(_)
+                ),
+                pushes_limit,
+                "{query}"
+            );
+        }
     }
 }
 
@@ -2852,32 +2995,22 @@ fn window_in_between() {
     assert_same_as_old("SELECT row_number() OVER () BETWEEN 1 AND 2 AS x FROM t1");
 }
 
-/// Old offsets are int-only; new takes the PostgreSQL rule of the analyzer.
 #[test]
-fn window_frame_offset_types_diverge_from_old() {
+fn window_rejects_range_offsets() {
     let meta = catalog();
-    for (query, new_marker, old_marker) in [
-        (
-            "SELECT count(*) OVER (ORDER BY c RANGE 1 PRECEDING) AS x FROM t1",
-            "Cast [to = double]",
-            "Constant [value = 1]",
-        ),
-        (
-            "SELECT count(*) OVER (ORDER BY c RANGE $1 PRECEDING) AS x FROM t1",
-            "Parameter [type = double",
-            "Parameter [type = int",
-        ),
-    ] {
-        assert!(new_arena(query, &meta).contains(new_marker), "{query}");
-        assert!(old_arena(query, &meta).contains(old_marker), "{query}");
-    }
     for query in [
-        "SELECT count(*) OVER (ROWS 1.5 PRECEDING) AS x FROM t1",
-        "SELECT count(*) OVER (ORDER BY c RANGE 1.5 PRECEDING) AS x FROM t1",
+        "SELECT count(*) OVER (ORDER BY c RANGE 1.5 PRECEDING) FROM t1",
+        "SELECT count(*) OVER (ORDER BY a RANGE BETWEEN 1 PRECEDING AND CURRENT ROW) FROM t1",
+        "SELECT count(*) OVER w FROM t1 \
+         WINDOW w AS (ORDER BY a RANGE BETWEEN CURRENT ROW AND 1 FOLLOWING)",
+        "SELECT count(*) OVER (w RANGE $1 PRECEDING) FROM t1 WINDOW w AS (ORDER BY c)",
     ] {
-        analyzed(query, &[], &meta).translate().unwrap();
-        let err = transform_into_plan_old(query, &[], &meta).err();
-        assert!(err.expect(query).to_string().contains("not type numeric"));
+        let err = analyzed(query, &[], &meta).translate().unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "RANGE must use only UNBOUNDED or CURRENT ROW",
+            "{query}"
+        );
     }
 }
 

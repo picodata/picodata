@@ -225,13 +225,13 @@ fn left_join_simple() {
 #[test]
 fn join_multiple_definition_same_tbl_factor() {
     let query = "select t1.a from t1 INNER JOIN (SELECT c AS a, d AS b FROM t2) t1 USING (a);";
-    insta::assert_snapshot!(analyze_error(query, &[]), @r#"semantic error: table "t1" specified more than once"#);
+    insta::assert_snapshot!(analyze_error(query, &[]), @r#"semantic error: table name "t1" specified more than once"#);
 }
 
 #[test]
 fn left_join_multiple_definition_same_tbl_factor() {
     let query = "select t1.a from t1 LEFT JOIN (SELECT c AS a, d AS b FROM t2) t1 USING (a);";
-    insta::assert_snapshot!(analyze_error(query, &[]), @r#"semantic error: table "t1" specified more than once"#);
+    insta::assert_snapshot!(analyze_error(query, &[]), @r#"semantic error: table name "t1" specified more than once"#);
 }
 
 /// CROSS JOIN has no condition, and the later joins see both of its sides.
