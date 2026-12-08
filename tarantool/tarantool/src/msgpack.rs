@@ -77,6 +77,9 @@ pub fn skip_value(cur: &mut (impl Read + Seek)) -> Result<()> {
     Ok(())
 }
 
+/// Nested values skip the check of [`skip_value`]: a value that ends past the
+/// buffer fails the next read, or the check after the outermost value. The
+/// check takes three seeks, more than skipping a small value itself.
 fn skip_value_inner(cur: &mut (impl Read + Seek)) -> Result<()> {
     match rmp::decode::read_marker(cur)? {
         Marker::FixPos(_) | Marker::FixNeg(_) | Marker::Null | Marker::True | Marker::False => {}
@@ -109,39 +112,39 @@ fn skip_value_inner(cur: &mut (impl Read + Seek)) -> Result<()> {
         }
         Marker::FixArray(len) => {
             for _ in 0..len {
-                skip_value(cur)?;
+                skip_value_inner(cur)?;
             }
         }
         Marker::Array16 => {
             let len = read_be!(cur, u16)?;
             for _ in 0..len {
-                skip_value(cur)?;
+                skip_value_inner(cur)?;
             }
         }
         Marker::Array32 => {
             let len = read_be!(cur, u32)?;
             for _ in 0..len {
-                skip_value(cur)?;
+                skip_value_inner(cur)?;
             }
         }
         Marker::FixMap(len) => {
             let len = len * 2;
             for _ in 0..len {
-                skip_value(cur)?;
+                skip_value_inner(cur)?;
             }
         }
         Marker::Map16 => {
             // Multiply by 2, because we skip key, value pairs.
             let len = u32::from(read_be!(cur, u16)?) * 2;
             for _ in 0..len {
-                skip_value(cur)?;
+                skip_value_inner(cur)?;
             }
         }
         Marker::Map32 => {
             // Multiply by 2, because we skip key, value pairs.
             let len = u64::from(read_be!(cur, u32)?) * 2;
             for _ in 0..len {
-                skip_value(cur)?;
+                skip_value_inner(cur)?;
             }
         }
         Marker::FixExt1 => {
@@ -1188,5 +1191,52 @@ mod tests {
         let mut buffer = Cursor::new(b"\x91\x92\xa0\xa0more stuff");
         skip_value(&mut buffer).unwrap();
         assert_eq!(remaining_slice(&buffer), b"more stuff");
+
+        // \x92: header array of length 2
+        // \xa5ab\x01: string of length 5 with 3 bytes, the last element
+        // inside it, so reading the second element fails
+        let mut buffer = Cursor::new(b"\x92\xa5ab\x01");
+        let e = skip_value(&mut buffer).unwrap_err();
+        #[rustfmt::skip]
+        assert_eq!(e.to_string(), "msgpack read error: failed to read MessagePack marker");
+
+        // \x91: header array of length 1
+        // \x92: header array of length 2
+        // \x01: 1
+        // \xa5ab: string of length 5 with 2 bytes, the last value
+        let mut buffer = Cursor::new(b"\x91\x92\x01\xa5ab");
+        let e = skip_value(&mut buffer).unwrap_err();
+        #[rustfmt::skip]
+        assert_eq!(e.to_string(), "msgpack read error: failed to read MessagePack data");
+
+        // \x82: header map of 2 pairs
+        // \x01\xa5ab: key 1, string of length 5 with 2 bytes and the next key
+        // \x02\x03: inside the string
+        let mut buffer = Cursor::new(b"\x82\x01\xa5ab\x02\x03");
+        let e = skip_value(&mut buffer).unwrap_err();
+        #[rustfmt::skip]
+        assert_eq!(e.to_string(), "msgpack read error: failed to read MessagePack marker");
+
+        // \x81: header map of 1 pair
+        // \x01\xa5ab: key 1, string of length 5 with 2 bytes, the last value
+        let mut buffer = Cursor::new(b"\x81\x01\xa5ab");
+        let e = skip_value(&mut buffer).unwrap_err();
+        #[rustfmt::skip]
+        assert_eq!(e.to_string(), "msgpack read error: failed to read MessagePack data");
+
+        // \x92: header array of length 2
+        // \xd6\x01\x02\x03: ext of 4 bytes with type 1 and 2 bytes, the second
+        // element inside it
+        let mut buffer = Cursor::new(b"\x92\xd6\x01\x02\x03");
+        let e = skip_value(&mut buffer).unwrap_err();
+        #[rustfmt::skip]
+        assert_eq!(e.to_string(), "msgpack read error: failed to read MessagePack marker");
+
+        // \x91: header array of length 1
+        // \xd5\x01\x02: ext of 2 bytes with type 1 and 1 byte, the last value
+        let mut buffer = Cursor::new(b"\x91\xd5\x01\x02");
+        let e = skip_value(&mut buffer).unwrap_err();
+        #[rustfmt::skip]
+        assert_eq!(e.to_string(), "msgpack read error: failed to read MessagePack data");
     }
 }

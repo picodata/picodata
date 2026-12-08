@@ -67,6 +67,9 @@
 
 ### Changed
 
+- `msgpack::skip_value` checks once, after the whole value, that it ends
+  within the buffer. Before, it checked after every nested value, with three
+  seeks each time, which took about a third of the time on small values.
 - `network::client::Client` reads as many bytes as its buffer holds and splits
   them into responses. Before, it read the size and the body of each response
   separately, with at least two syscalls per response over plain TCP.
