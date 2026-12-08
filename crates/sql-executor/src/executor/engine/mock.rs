@@ -5,7 +5,6 @@ use std::cmp::Ordering;
 use std::collections::hash_map::Entry;
 use std::collections::HashMap;
 use std::fmt::Debug;
-use std::time::Duration;
 
 use crate::backend::sql::tree::{OrderedSyntaxNodes, SyntaxPlan};
 use crate::errors::{Entity, SbroadError};
@@ -153,7 +152,6 @@ pub struct RouterConfigurationMock {
     /// Views by name: the text of the query and the explicit column names.
     views: HashMap<SmolStr, (SmolStr, Vec<SmolStr>)>,
     bucket_count: u64,
-    sharding_column: SmolStr,
 }
 
 impl Metadata for RouterConfigurationMock {
@@ -192,14 +190,6 @@ impl Metadata for RouterConfigurationMock {
                 SmolStr::new(fn_name),
             )),
         }
-    }
-
-    fn waiting_timeout(&self) -> Duration {
-        Duration::default()
-    }
-
-    fn sharding_column(&self) -> &str {
-        self.sharding_column.as_str()
     }
 }
 
@@ -1206,7 +1196,6 @@ impl RouterConfigurationMock {
             tables,
             views: HashMap::new(),
             bucket_count: 10000,
-            sharding_column: "bucket_id".into(),
         }
     }
 

@@ -14,7 +14,6 @@
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
-use std::time::Duration;
 
 use smol_str::{format_smolstr, SmolStr, ToSmolStr};
 
@@ -381,14 +380,6 @@ impl Metadata for MockCatalog {
         self.functions
             .get(fn_name)
             .ok_or_else(|| SbroadError::NotFound(Entity::SQLFunction, SmolStr::new(fn_name)))
-    }
-
-    fn waiting_timeout(&self) -> Duration {
-        Duration::default()
-    }
-
-    fn sharding_column(&self) -> &str {
-        "bucket_id"
     }
 }
 

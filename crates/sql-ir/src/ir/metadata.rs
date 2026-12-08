@@ -1,7 +1,6 @@
 //! Cluster metadata trait.
 
 use std::rc::Rc;
-use std::time::Duration;
 
 use crate::errors::SbroadError;
 use crate::ir::function::Function;
@@ -61,10 +60,4 @@ pub trait Metadata: Sized {
     /// # Errors
     /// - Failed to get function by name from the metadata.
     fn function(&self, fn_name: &str) -> Result<&Function, SbroadError>;
-
-    /// Get the wait timeout for the query execution.
-    fn waiting_timeout(&self) -> Duration;
-
-    /// Get the name of the sharding column (usually it is `bucket_id`).
-    fn sharding_column(&self) -> &str;
 }

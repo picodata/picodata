@@ -315,7 +315,6 @@ mod tests {
     use sql::ir::node::{CreateIndex, CreateTable, RenameIndex};
     use sql::ir::relation::{Column, ColumnRole, Table};
     use sql::ir::types::{DerivedType, UnrestrictedType};
-    use std::time::Duration;
     use tarantool::space::FieldType;
 
     /// `RouterMetadata` reads the tables from the catalog cache of the raft
@@ -345,14 +344,6 @@ mod tests {
         fn function(&self, fn_name: &str) -> Result<&Function, SbroadError> {
             self.0.function(fn_name)
         }
-
-        fn waiting_timeout(&self) -> Duration {
-            self.0.waiting_timeout()
-        }
-
-        fn sharding_column(&self) -> &str {
-            self.0.sharding_column()
-        }
     }
 
     /// The SQL that creates the table on upgrade must define the same
@@ -360,7 +351,7 @@ mod tests {
     #[::tarantool::test]
     fn sql_create_matches_the_definition() {
         let _storage = Catalog::for_tests();
-        let metadata = BootstrapMetadata(RouterMetadata::new());
+        let metadata = BootstrapMetadata(RouterMetadata);
 
         let plan =
             frontend::sql::transform_into_plan(PicoView::SQL_CREATE, &[], &metadata).unwrap();

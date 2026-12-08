@@ -357,9 +357,8 @@ impl RouterRuntime {
     /// - If the cache cannot be initialized.
     #[expect(clippy::new_without_default)]
     pub fn new() -> Self {
-        let metadata = RouterMetadata::default();
         let runtime = PLAN_CACHE.with(|cache| RouterRuntime {
-            metadata: RefCell::new(metadata),
+            metadata: RefCell::new(RouterMetadata),
             ir_cache: cache.clone(),
             is_audit_enabled_func: audit::policy::is_dml_audit_enabled_for_user,
         });
@@ -840,38 +839,12 @@ impl Vshard for Tier {
     }
 }
 
-/// Router runtime configuration.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Router metadata: the tables, views and functions from the catalog cache.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[allow(clippy::module_name_repetitions)]
-pub struct RouterMetadata {
-    /// Execute response waiting timeout.
-    pub waiting_timeout: Duration,
-
-    /// Query cache capacity.
-    pub cache_capacity: usize,
-
-    /// Bucket column name.
-    pub sharding_column: &'static str,
-}
-
-impl Default for RouterMetadata {
-    fn default() -> Self {
-        Self::new()
-    }
-}
+pub struct RouterMetadata;
 
 pub const DEFAULT_QUERY_TIMEOUT: Duration = Duration::from_secs(360);
-
-impl RouterMetadata {
-    #[must_use]
-    pub fn new() -> Self {
-        RouterMetadata {
-            waiting_timeout: DEFAULT_QUERY_TIMEOUT,
-            cache_capacity: DEFAULT_CAPACITY,
-            sharding_column: DEFAULT_BUCKET_ID_COLUMN_NAME,
-        }
-    }
-}
 
 /// Map of the builtin SQL functions by name. It does not change, so it is
 /// built once and not for each [`RouterMetadata`].
@@ -949,15 +922,6 @@ impl Metadata for RouterMetadata {
                 SmolStr::new(fn_name),
             )),
         }
-    }
-
-    /// Get response waiting timeout for executor.
-    fn waiting_timeout(&self) -> Duration {
-        self.waiting_timeout
-    }
-
-    fn sharding_column(&self) -> &str {
-        self.sharding_column
     }
 }
 

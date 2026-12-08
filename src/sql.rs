@@ -1989,8 +1989,7 @@ fn ddl_ir_node_to_op_or_result(
             // again from the text each time the view is used. As in
             // PostgreSQL, the user must be able to read the tables of the
             // view to create it.
-            let metadata = RouterMetadata::new();
-            let plan = sql::frontend::sql::build_view_plan(name, &query, columns, &metadata)?;
+            let plan = sql::frontend::sql::build_view_plan(name, &query, columns, &RouterMetadata)?;
             // The plan of a view is inlined into queries unoptimized, but
             // the optimizer checks the query too, e.g. that the columns are
             // in GROUP BY. A view that fails these checks fails every query.
