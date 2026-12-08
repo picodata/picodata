@@ -32,9 +32,9 @@ use crate::{
     },
 };
 use smol_str::{format_smolstr, SmolStr, ToSmolStr};
-use std::{cmp::Ordering, collections::HashMap, rc::Rc, sync::OnceLock};
+use std::{rc::Rc, sync::OnceLock};
 
-use super::{BlockExecData, BlockQuery, BlockRuntimeHook, Metadata, Router, Vshard};
+use super::{BlockExecData, BlockQuery, BlockRuntimeHook, Router, Vshard};
 use crate::executor::Port;
 use crate::ir::node::Node;
 use crate::ir::value::{EncodedValue, MsgPackValue};
@@ -1652,81 +1652,6 @@ pub fn filter_vtable(plan: &mut ExecutionPlan, bucket_ids: &[u64]) -> Result<(),
     Ok(())
 }
 
-/// A common function for all engines to calculate the sharding key value from a tuple.
-///
-/// # Errors
-/// - The space was not found in the metadata.
-/// - The sharding key are not present in the space.
-pub fn sharding_key_from_tuple<'tuple>(
-    conf: &impl Metadata,
-    space: &str,
-    tuple: &'tuple [Value],
-) -> Result<Vec<&'tuple Value>, SbroadError> {
-    let sharding_positions = conf.sharding_positions_by_space(space)?;
-    let mut sharding_tuple = Vec::with_capacity(sharding_positions.len());
-    let table_col_amount = conf.table(space)?.columns.len();
-    if table_col_amount == tuple.len() {
-        // The tuple contains a "bucket_id" column.
-        for position in &sharding_positions {
-            let value = tuple.get(*position).ok_or_else(|| {
-                SbroadError::NotFound(
-                    Entity::ShardingKey,
-                    format_smolstr!("position {position:?} in the tuple {tuple:?}"),
-                )
-            })?;
-            sharding_tuple.push(value);
-        }
-        Ok(sharding_tuple)
-    } else if table_col_amount == tuple.len() + 1 {
-        // The tuple doesn't contain the "bucket_id" column.
-        let table = conf.table(space)?;
-        let bucket_position = table.get_bucket_id_position()?.ok_or_else(|| {
-            SbroadError::Invalid(
-                Entity::Space,
-                Some("global space does not have a sharding key!".into()),
-            )
-        })?;
-
-        // If the "bucket_id" splits the sharding key, we need to shift the sharding
-        // key positions of the right part by one.
-        // For example, we have a table with columns a, bucket_id, b, and the sharding
-        // key is (a, b). Then the sharding key positions are (0, 2).
-        // If someone gives us a tuple (42, 666) we should tread is as (42, null, 666).
-        for position in &sharding_positions {
-            let corrected_pos = match position.cmp(&bucket_position) {
-                Ordering::Less => *position,
-                Ordering::Equal => {
-                    return Err(SbroadError::Invalid(
-                        Entity::Tuple,
-                        Some(format_smolstr!(
-                            r#"the tuple {tuple:?} contains a "bucket_id" position {position} in a sharding key {sharding_positions:?}"#
-                        )),
-                    ));
-                }
-                Ordering::Greater => *position - 1,
-            };
-            let value = tuple.get(corrected_pos).ok_or_else(|| {
-                SbroadError::NotFound(
-                    Entity::ShardingKey,
-                    format_smolstr!("position {corrected_pos:?} in the tuple {tuple:?}"),
-                )
-            })?;
-            sharding_tuple.push(value);
-        }
-        Ok(sharding_tuple)
-    } else {
-        Err(SbroadError::Invalid(
-            Entity::Tuple,
-            Some(format_smolstr!(
-                "the tuple {:?} was expected to have {} filed(s), got {}.",
-                tuple,
-                table_col_amount - 1,
-                tuple.len()
-            )),
-        ))
-    }
-}
-
 pub struct UpdateArgs<'vtable_tuple> {
     pub key_tuple: Vec<EncodedValue<'vtable_tuple>>,
     pub ops: Vec<[EncodedValue<'vtable_tuple>; 3]>,
@@ -1851,45 +1776,6 @@ pub fn build_delete_args<'t>(
         }
     }
     Ok(delete_tuple)
-}
-
-/// A common function for all engines to calculate the sharding key value from a `map`
-/// of { `column_name` -> value }. Used as a helper function of `extract_sharding_keys_from_map`
-/// that is called from `calculate_bucket_id`. `map` must contain a value for each sharding
-/// column that is present in `space`.
-///
-/// # Errors
-/// - The space was not found in the metadata.
-/// - The sharding key is not present in the space.
-pub fn sharding_key_from_map<'rec, S: ::std::hash::BuildHasher>(
-    conf: &impl Metadata,
-    space: &str,
-    map: &'rec HashMap<SmolStr, Value, S>,
-) -> Result<Vec<&'rec Value>, SbroadError> {
-    let sharding_key = conf.sharding_key_by_space(space)?;
-    let quoted_map = map
-        .keys()
-        .map(|k| (k.to_smolstr(), k.as_str()))
-        .collect::<HashMap<SmolStr, &str>>();
-    let mut tuple = Vec::with_capacity(sharding_key.len());
-    for quoted_column in &sharding_key {
-        if let Some(column) = quoted_map.get(quoted_column) {
-            let value = map.get(*column).ok_or_else(|| {
-                SbroadError::NotFound(
-                    Entity::ShardingKey,
-                    format_smolstr!("column {column:?} in the map {map:?}"),
-                )
-            })?;
-            tuple.push(value);
-        } else {
-            return Err(SbroadError::NotFound(
-                Entity::ShardingKey,
-                format_smolstr!(
-                    "(quoted) column {quoted_column:?} in the quoted map {quoted_map:?} (original map: {map:?})"
-                )));
-        }
-    }
-    Ok(tuple)
 }
 
 /// Writes the column metadata of the subtree `top_id` to `port`.

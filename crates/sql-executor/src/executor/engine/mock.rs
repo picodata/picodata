@@ -9,10 +9,7 @@ use std::time::Duration;
 
 use crate::backend::sql::tree::{OrderedSyntaxNodes, SyntaxPlan};
 use crate::errors::{Entity, SbroadError};
-use crate::executor::engine::{
-    helpers::{sharding_key_from_map, sharding_key_from_tuple},
-    KeyBuf, Router, Sharding, Vshard,
-};
+use crate::executor::engine::{KeyBuf, Router, Sharding, Vshard};
 use crate::executor::hash::bucket_id_by_tuple;
 use crate::executor::ir::ExecutionPlan;
 use crate::executor::lru::{Cache as _, LRUCache, DEFAULT_CAPACITY};
@@ -203,16 +200,6 @@ impl Metadata for RouterConfigurationMock {
 
     fn sharding_column(&self) -> &str {
         self.sharding_column.as_str()
-    }
-
-    fn sharding_key_by_space(&self, space: &str) -> Result<Vec<SmolStr>, SbroadError> {
-        let table = self.table(space)?;
-        table.get_sharding_column_names()
-    }
-
-    fn sharding_positions_by_space(&self, space: &str) -> Result<Vec<usize>, SbroadError> {
-        let table = self.table(space)?;
-        Ok(table.get_sk()?.to_vec())
     }
 }
 
@@ -1595,22 +1582,6 @@ impl Router for RouterRuntimeMock {
             .get(&values_id)
             .unwrap_or_else(|| panic!("Virtual table for values with id {values_id} not found."))
             .clone())
-    }
-
-    fn extract_sharding_key_from_map<'rec>(
-        &self,
-        space: SmolStr,
-        args: &'rec HashMap<SmolStr, Value>,
-    ) -> Result<Vec<&'rec Value>, SbroadError> {
-        sharding_key_from_map(&*self.metadata().lock(), &space, args)
-    }
-
-    fn extract_sharding_key_from_tuple<'rec>(
-        &self,
-        space: SmolStr,
-        rec: &'rec [Value],
-    ) -> Result<Vec<&'rec Value>, SbroadError> {
-        sharding_key_from_tuple(&*self.metadata().lock(), &space, rec)
     }
 
     fn get_current_tier_name(&self) -> Result<Option<SmolStr>, SbroadError> {

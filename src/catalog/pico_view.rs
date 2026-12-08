@@ -353,14 +353,6 @@ mod tests {
         fn sharding_column(&self) -> &str {
             self.0.sharding_column()
         }
-
-        fn sharding_key_by_space(&self, space: &str) -> Result<Vec<SmolStr>, SbroadError> {
-            self.table(space)?.get_sharding_column_names()
-        }
-
-        fn sharding_positions_by_space(&self, space: &str) -> Result<Vec<usize>, SbroadError> {
-            Ok(self.table(space)?.get_sk()?.to_vec())
-        }
     }
 
     /// The SQL that creates the table on upgrade must define the same

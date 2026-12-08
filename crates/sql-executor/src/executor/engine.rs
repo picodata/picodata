@@ -300,26 +300,6 @@ pub trait Router: QueryCache {
     /// - The user can't be determined (e.g. the session is closed).
     fn get_user_name() -> Result<String, SbroadError>;
 
-    /// Extract a list of the sharding key values from a map for the given space.
-    ///
-    /// # Errors
-    /// - Columns are not present in the sharding key of the space.
-    fn extract_sharding_key_from_map<'rec>(
-        &self,
-        space: SmolStr,
-        args: &'rec HashMap<SmolStr, Value>,
-    ) -> Result<Vec<&'rec Value>, SbroadError>;
-
-    /// Extract a list of the sharding key values from a tuple for the given space.
-    ///
-    /// # Errors
-    /// - Internal error in the table (should never happen, but we recheck).
-    fn extract_sharding_key_from_tuple<'rec>(
-        &self,
-        space: SmolStr,
-        args: &'rec [Value],
-    ) -> Result<Vec<&'rec Value>, SbroadError>;
-
     fn new_port<'p>(&self) -> impl Port<'p>;
 
     /// Materialize result motion node to virtual table

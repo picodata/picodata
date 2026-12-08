@@ -550,34 +550,6 @@ impl Table {
         }
     }
 
-    /// Get a vector of the sharding column names.
-    ///
-    /// # Errors
-    /// - Table internal inconsistency.
-    pub fn get_sharding_column_names(&self) -> Result<Vec<SmolStr>, SbroadError> {
-        let sk = self.get_sk()?;
-        let mut names: Vec<SmolStr> = Vec::with_capacity(sk.len());
-        for pos in sk {
-            names.push(
-                self.columns
-                    .get(*pos)
-                    .ok_or_else(|| {
-                        SbroadError::NotFound(
-                            Entity::Column,
-                            format_smolstr!(
-                                "(distribution column) at position {} for Table {}",
-                                *pos,
-                                self.name
-                            ),
-                        )
-                    })?
-                    .name
-                    .clone(),
-            );
-        }
-        Ok(names)
-    }
-
     /// Get sharding key if this table is sharded.
     ///
     /// # Errors

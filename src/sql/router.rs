@@ -7,7 +7,6 @@ use smol_str::{format_smolstr, SmolStr, ToSmolStr};
 use sql::errors::SbroadErrorInner;
 use sql::errors::{Action, Entity, SbroadError};
 use sql::executor::engine::helpers::{materialize_motion, materialize_values};
-use sql::executor::engine::helpers::{sharding_key_from_map, sharding_key_from_tuple};
 use sql::executor::engine::{
     get_builtin_functions, BlockExecData, KeyBuf, QueryCache, Router, Sharding, Vshard,
 };
@@ -508,22 +507,6 @@ impl Router for RouterRuntime {
         materialize_motion(self, plan, *motion_node_id, buckets)
     }
 
-    fn extract_sharding_key_from_map<'rec>(
-        &self,
-        space: SmolStr,
-        args: &'rec HashMap<SmolStr, Value>,
-    ) -> Result<Vec<&'rec Value>, SbroadError> {
-        sharding_key_from_map(&*self.metadata().lock(), &space, args)
-    }
-
-    fn extract_sharding_key_from_tuple<'rec>(
-        &self,
-        space: SmolStr,
-        args: &'rec [Value],
-    ) -> Result<Vec<&'rec Value>, SbroadError> {
-        sharding_key_from_tuple(&*self.metadata().lock(), &space, args)
-    }
-
     fn get_current_tier_name(&self) -> Result<Option<SmolStr>, SbroadError> {
         Ok(Some(SmolStr::new_static(get_current_tier_name()?)))
     }
@@ -975,17 +958,6 @@ impl Metadata for RouterMetadata {
 
     fn sharding_column(&self) -> &str {
         self.sharding_column
-    }
-
-    /// Get sharding key's column names by a space name
-    fn sharding_key_by_space(&self, space: &str) -> Result<Vec<SmolStr>, SbroadError> {
-        let table = self.table(space)?;
-        table.get_sharding_column_names()
-    }
-
-    fn sharding_positions_by_space(&self, space: &str) -> Result<Vec<usize>, SbroadError> {
-        let table = self.table(space)?;
-        Ok(table.get_sk()?.to_vec())
     }
 }
 

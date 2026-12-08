@@ -390,14 +390,6 @@ impl Metadata for MockCatalog {
     fn sharding_column(&self) -> &str {
         "bucket_id"
     }
-
-    fn sharding_key_by_space(&self, space: &str) -> Result<Vec<SmolStr>, SbroadError> {
-        self.table(space)?.get_sharding_column_names()
-    }
-
-    fn sharding_positions_by_space(&self, space: &str) -> Result<Vec<usize>, SbroadError> {
-        Ok(self.table(space)?.get_sk()?.to_vec())
-    }
 }
 
 #[cfg(test)]

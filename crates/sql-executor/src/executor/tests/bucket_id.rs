@@ -88,16 +88,6 @@ fn bucket_id_from_join() {
 }
 
 #[test]
-fn sharding_key_from_tuple1() {
-    let coordinator = RouterRuntimeMock::new();
-    let tuple = vec![Value::from("123"), Value::from(1)];
-    let sharding_key = coordinator
-        .extract_sharding_key_from_tuple("t1".into(), &tuple)
-        .unwrap();
-    assert_eq!(sharding_key, vec![&Value::from("123"), &Value::from(1)]);
-}
-
-#[test]
 fn explicit_select_bucket_id_from_subquery_under_limit() {
     let input = r#"explain (logical) select * from (
                             select "test_space"."bucket_id" as "bucket_id",

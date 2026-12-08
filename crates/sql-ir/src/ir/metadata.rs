@@ -1,6 +1,5 @@
 //! Cluster metadata trait.
 
-use smol_str::SmolStr;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -68,17 +67,4 @@ pub trait Metadata: Sized {
 
     /// Get the name of the sharding column (usually it is `bucket_id`).
     fn sharding_column(&self) -> &str;
-
-    /// Provides vector of the sharding key column names or an error
-    ///
-    /// # Errors
-    /// - Metadata does not contain space
-    /// - Metadata contains incorrect sharding key format
-    fn sharding_key_by_space(&self, space: &str) -> Result<Vec<SmolStr>, SbroadError>;
-
-    /// Provides vector of the sharding key column positions in a tuple or an error
-    ///
-    /// # Errors
-    /// - Metadata does not contain space
-    fn sharding_positions_by_space(&self, space: &str) -> Result<Vec<usize>, SbroadError>;
 }
