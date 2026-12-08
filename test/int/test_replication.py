@@ -533,12 +533,9 @@ def test_master_dead_before_switchover_loses_writes_not_replicated_yet(cluster: 
     Retriable().call(check_read_only, i4)
     assert i4.eval("return box.space.mytable:get(1)") == [1, "not replicated yet"]
 
-    # Online doesn't mean caught up: the old master may not even subscribe to
-    # the new master yet.
-    def check_replicated(i: Instance, key: int, value: str):
-        assert i.eval("return box.space.mytable:get(...)", key) == [key, value]
-
-    Retriable().call(check_replicated, i4, 2, "after switchover")
+    # The governor makes the instance Online only after it syncs with the new
+    # master, so the new master's row is already here.
+    assert i4.eval("return box.space.mytable:get(2)") == [2, "after switchover"]
 
     # But the write is from an old term, so the others reject it, and it
     # doesn't get to the new master, nor to the replica.
@@ -561,8 +558,10 @@ def test_master_dead_before_switchover_loses_writes_not_replicated_yet(cluster: 
         assert (current_state, target_state) == ("Online", "Online"), i.name
     Retriable().call(check_writable, i5)
     i5.eval("box.space.mytable:insert{3, 'after rejoin'}")
-    Retriable().call(check_replicated, i4, 3, "after rejoin")
-    Retriable().call(check_replicated, i6, 3, "after rejoin")
+    vclock = i5.get_vclock()
+    for i in [i4, i6]:
+        i.wait_vclock(vclock)
+        assert i.eval("return box.space.mytable:get(3)") == [3, "after rejoin"]
 
 
 def test_master_fenced_on_quorum_loss_promotes_itself_back(cluster: Cluster):
