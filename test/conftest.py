@@ -962,6 +962,10 @@ class Instance:
     env: dict[str, str] = field(default_factory=dict)
     process: subprocess.Popen | None = None
     raft_id: int = INVALID_RAFT_ID
+    # The process and the incarnation when wait_online() last saw the instance
+    # Online. None if it did not see it Online yet.
+    _last_online_pid: int | None = None
+    _last_online_incarnation: int = 0
     _on_output_callbacks: list[Callable[[bytes], None]] = field(default_factory=list)
 
     iproto_tls: tuple[Path, Path, Path] | None = None
@@ -1618,6 +1622,9 @@ class Instance:
     def remove_data(self):
         log.info(f"removing instance_dir of {self}")
         shutil.rmtree(self.instance_dir)
+        # A new instance starts again from incarnation 1.
+        self._last_online_pid = None
+        self._last_online_incarnation = 0
 
     def get_metrics(self) -> dict[str, Metric]:
         response = requests.get(f"http://{self.http_listen}/metrics")
@@ -1981,6 +1988,7 @@ class Instance:
 
         if self.process is None:
             raise ProcessDead("process was not started")
+        pid = self.process.pid
 
         start = time.monotonic()
         deadline = start + timeout
@@ -2032,6 +2040,14 @@ class Instance:
                 assert state == "Online"
                 if expected_incarnation is not None:
                     assert incarnation == expected_incarnation
+                elif self._last_online_pid not in (None, pid):
+                    # Restarted after a kill, a crash or a shutdown without a
+                    # quorum: until the instance catches up, its own raft
+                    # storage still says Online with the old incarnation. Each
+                    # restart requests Online again and gets a new incarnation.
+                    assert incarnation > self._last_online_incarnation
+                self._last_online_pid = pid
+                self._last_online_incarnation = incarnation
 
                 # Success!
                 elapsed = time.monotonic() - start
