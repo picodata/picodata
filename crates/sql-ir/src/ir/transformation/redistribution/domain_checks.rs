@@ -184,19 +184,19 @@ impl Plan {
         taken: &mut Vec<(NodeId, NodeId)>,
         state: &mut PlanningState,
     ) -> Result<NodeId, SbroadError> {
+        // The Motion that adds back the LEFT join rows its input lacks goes
+        // over the join itself, not here: a conjunct taken below it would
+        // not filter them.
+        debug_assert!(
+            !program
+                .0
+                .iter()
+                .any(|op| matches!(op, MotionOpcode::AddMissingRowsForLeftJoin { .. })),
+            "a Motion adding missing LEFT join rows takes no operand conjuncts"
+        );
         let checks = self.motion_input_checks(input, policy, state)?;
-        // Such a Motion adds back the LEFT join rows its input lacks: a
-        // conjunct taken below it would not filter them.
-        let adds_rows = program
-            .0
-            .iter()
-            .any(|op| matches!(op, MotionOpcode::AddMissingRowsForLeftJoin { .. }));
-        let clauses = if adds_rows {
-            Vec::new()
-        } else {
-            let clauses = self.motion_operand_clauses(parent, input, policy, state)?;
-            self.keep_operand_chains(clauses, checks.len())?
-        };
+        let clauses = self.motion_operand_clauses(parent, input, policy, state)?;
+        let clauses = self.keep_operand_chains(clauses, checks.len())?;
         if checks.is_empty() && clauses.is_empty() {
             return self.add_motion(input, policy, program, &mut state.aliases);
         }

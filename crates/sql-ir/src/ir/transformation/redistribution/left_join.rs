@@ -1,10 +1,8 @@
 //! Left Join trasformation logic when outer child has Global distribution
 //! and inner child has Segment or Any distribution.
 
-use smol_str::format_smolstr;
-
 use crate::{
-    errors::{Entity, SbroadError},
+    errors::SbroadError,
     ir::{
         distribution::Distribution,
         node::{relational::MutRelational, Join, NodeId},
@@ -13,16 +11,18 @@ use crate::{
     },
 };
 
-use super::{MotionOpcode, MotionPolicy, Program, Strategy};
+use super::{MotionOpcode, MotionPolicy, Program};
 use crate::ir::transformation::PlanningState;
 
 impl Plan {
-    pub(super) fn calculate_strategy_for_left_join_with_global_tbl(
+    /// Returns the Motion that adds the missing rows: it goes over the join,
+    /// and the caller hands it to the join's parent.
+    pub(super) fn add_motions_for_left_join_with_global_tbl(
         &mut self,
         join_id: NodeId,
         join_kind: &JoinKind,
         state: &mut PlanningState,
-    ) -> Result<Option<Strategy>, SbroadError> {
+    ) -> Result<Option<NodeId>, SbroadError> {
         let is_left_join = matches!(join_kind, JoinKind::LeftOuter);
         let is_outer_global = matches!(
             self.rel_distr_ref(self.get_rel_child(join_id, 0)?)?,
@@ -40,13 +40,6 @@ impl Plan {
             *kind = JoinKind::Inner;
         }
         self.set_rel_output_distribution(join_id)?;
-
-        let Some(parent_id) = self.find_parent_rel(join_id)? else {
-            return Err(SbroadError::Invalid(
-                Entity::Plan,
-                Some(format_smolstr!("join ({join_id:?}) has no parent!")),
-            ));
-        };
 
         let outer_id = self.get_first_rel_child(join_id)?;
 
@@ -86,10 +79,12 @@ impl Plan {
         let motion_op = MotionOpcode::AddMissingRowsForLeftJoin {
             motion_id: outer_child_motion_id,
         };
-        let mut strategy = Strategy::new(parent_id);
-
-        strategy.upsert_child(join_id, MotionPolicy::Full, Program(vec![motion_op]));
-
-        Ok(Some(strategy))
+        let motion_id = self.add_motion_with_domain_checks(
+            join_id,
+            &MotionPolicy::Full,
+            Program(vec![motion_op]),
+            state,
+        )?;
+        Ok(Some(motion_id))
     }
 }

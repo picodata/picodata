@@ -624,3 +624,43 @@ SELECT g.a, r.id, l.id FROM lf_g AS g LEFT JOIN lf_r AS r ON g.a = r.k JOIN lf_l
 1, 1, 5,
 2, 6, 2,
 2, 6, 6
+
+-- TEST: left-join-over-values-join-keeps-unmatched-rows
+-- SQL:
+SELECT v0."COLUMN_1", v1."COLUMN_1", r.id FROM (VALUES (FALSE)) AS v0 JOIN (VALUES (2)) AS v1 ON TRUE LEFT JOIN lf_r AS r ON v0."COLUMN_1" WHERE NOT v0."COLUMN_1";
+-- EXPECTED:
+false, 2, null
+
+-- TEST: left-join-over-global-values-join-keeps-unmatched-rows
+-- SQL:
+SELECT g.a, v."COLUMN_1", r.id FROM lf_g AS g JOIN (VALUES (7)) AS v ON TRUE LEFT JOIN lf_r AS r ON g.a = 100 WHERE g.b = 2;
+-- EXPECTED:
+2, 7, null
+
+-- TEST: left-join-over-global-join-keeps-unmatched-rows
+-- SQL:
+SELECT g.a, g2.a, r.id FROM lf_g AS g JOIN lf_g AS g2 ON g.a = g2.a LEFT JOIN lf_r AS r ON g.a = 100 WHERE g.b = 2;
+-- EXPECTED:
+2, 2, null
+
+-- TEST: global-left-join-where-on-inner-side
+-- SQL:
+SELECT g.a, r.id FROM lf_g AS g LEFT JOIN lf_r AS r ON g.a = r.k WHERE r.id IS NULL;
+-- EXPECTED:
+4, null
+
+-- TEST: global-left-join-under-inner-join-where-on-inner-side
+-- SQL:
+SELECT g.a, r.id, l.id FROM lf_g AS g LEFT JOIN lf_r AS r ON g.a = r.k JOIN lf_l AS l ON g.b = l.op WHERE r.id IS NULL;
+-- UNORDERED:
+4, null, 1,
+4, null, 4,
+4, null, 5
+
+-- TEST: global-left-join-under-group-by
+-- SQL:
+SELECT r.op, count(*) FROM lf_g AS g LEFT JOIN lf_r AS r ON g.a = r.k GROUP BY r.op;
+-- UNORDERED:
+1, 2,
+2, 1,
+null, 2

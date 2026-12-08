@@ -1974,30 +1974,32 @@ impl Plan {
     }
 
     /// Derive the motion policy for the inner child and sub-queries in the join node.
+    /// A Motion put over the join itself goes to `old_new`.
     ///
     /// # Errors
     /// - Failed to calculate distributions in the join condition tree.
     fn resolve_join_conflicts(
         &mut self,
         rel_id: NodeId,
-        cond_id: NodeId,
-        join_kind: &JoinKind,
         gathered_by_windows: &AHashSet<NodeId>,
+        old_new: &mut AHashMap<NodeId, NodeId>,
         cache: &mut MotionsCache,
         state: &mut PlanningState,
     ) -> Result<(), SbroadError> {
         let Relational::Join(Join {
             left: outer,
             right: inner,
+            condition: cond_id,
+            kind: join_kind,
             ..
         }) = self.get_relation_node(rel_id)?
         else {
             unreachable!("Relation should be Join")
         };
-        let (outer, inner) = (*outer, *inner);
+        let (outer, inner, cond_id, join_kind) = (*outer, *inner, *cond_id, *join_kind);
         let outer_width = self.join_input_width(outer, &cache.join_widths)?;
         let inner_width = self.join_input_width(inner, &cache.join_widths)?;
-        let joined_inner_width = joined_inner_width(join_kind, inner_width);
+        let joined_inner_width = joined_inner_width(&join_kind, inner_width);
         let is_wide = outer_width + joined_inner_width > MAX_JOIN_TABLES;
 
         // A left input which already fills the join leaves no room for even
@@ -2032,7 +2034,7 @@ impl Plan {
         // Its subqueries wait for the Motions of the children, as in the other
         // joins: their policies then see where the joined rows are.
         if let Some(mut strategy) =
-            self.calculate_strategy_for_single_distribution(rel_id, join_kind, state)?
+            self.calculate_strategy_for_single_distribution(rel_id, &join_kind, state)?
         {
             if is_wide {
                 let width_after_motion = |id, width| match strategy.children_policy.get(&id) {
@@ -2056,13 +2058,13 @@ impl Plan {
             );
         }
 
-        if let Some(strategy) =
-            self.calculate_strategy_for_left_join_with_global_tbl(rel_id, join_kind, state)?
+        if let Some(motion_id) =
+            self.add_motions_for_left_join_with_global_tbl(rel_id, &join_kind, state)?
         {
-            self.insert_motion_nodes(strategy, state)?;
             // The join runs on each storage over its rows of the inner child,
             // so a subquery of the condition needs all its rows there.
             self.adjust_sqs_of_rel_node(rel_id, &AHashSet::new(), state)?;
+            old_new.insert(rel_id, motion_id);
             return Ok(());
         }
 
@@ -3197,8 +3199,10 @@ impl Plan {
                 }
             }
         }
-        // Map of { old relational child -> new relational child }
-        // used to fix Union nodes.
+        // Map of { old relational child -> new relational child }: a node
+        // that puts a node over itself (Union, Limit, a global left Join)
+        // records it here, and its parent relinks to it when the walk
+        // reaches the parent.
         let mut old_new: AHashMap<NodeId, NodeId> = AHashMap::new();
         let mut values_covered = AHashSet::new();
         let mut cache = MotionsCache::default();
@@ -3293,14 +3297,11 @@ impl Plan {
                 RelOwned::SelectWithoutScan(SelectWithoutScan { output, .. }) => {
                     self.add_motions_for_global(id, output, state)?;
                 }
-                RelOwned::Join(Join {
-                    condition, kind, ..
-                }) => {
+                RelOwned::Join(_) => {
                     self.add_motions_for_join(
                         id,
-                        condition,
-                        &kind,
                         &gathered_by_windows,
+                        &mut old_new,
                         &mut cache,
                         state,
                     )?;
@@ -3430,15 +3431,14 @@ impl Plan {
         // We clone it because immutable reference won't allow us to change plan later.
         let node = self.get_relation_node(id)?.get_rel_owned();
 
-        // Some transformations (Union) need to add new nodes above
-        // themselves, because we don't store parent references,
+        // Some transformations (Union, a global left Join) need to add new
+        // nodes above themselves, because we don't store parent references,
         // we update child reference when DFS reaches parent node.
         for child_id in &node.children() {
             if let Some(new_id) = old_new.get(child_id) {
                 self.change_child(id, *child_id, *new_id)?;
-                if let Some(output) = self.get_relation_node(id)?.explicit_output() {
-                    self.replace_target_in_subtree(output, *child_id, *new_id)?;
-                }
+                // A join is read by the filter or the condition of its parent too.
+                self.replace_target_in_relational(id, *child_id, *new_id)?;
                 old_new.remove(child_id);
             }
         }
@@ -3504,13 +3504,12 @@ impl Plan {
     fn add_motions_for_join(
         &mut self,
         id: NodeId,
-        condition: NodeId,
-        kind: &JoinKind,
         gathered_by_windows: &AHashSet<NodeId>,
+        old_new: &mut AHashMap<NodeId, NodeId>,
         cache: &mut MotionsCache,
         state: &mut PlanningState,
     ) -> Result<(), SbroadError> {
-        self.resolve_join_conflicts(id, condition, kind, gathered_by_windows, cache, state)?;
+        self.resolve_join_conflicts(id, gathered_by_windows, old_new, cache, state)?;
         // The global-left strategy may have turned a left join into an inner one.
         let Relational::Join(Join {
             left, right, kind, ..

@@ -278,3 +278,26 @@ fn where_over_left_join_global_outer_stays_over_motion() {
               scan t5
     ");
 }
+
+/// Kept: the same for a conjunct of the `WHERE` right above the parent
+/// join. Below the Motion `IS NULL` would see only matched rows, and the
+/// Motion would add back the rows it rejects.
+#[test]
+fn where_over_parent_join_stays_over_missing_rows_motion() {
+    let plan = plan(
+        r#"SELECT g.a FROM global_t g LEFT JOIN t5 ON g.a = t5.a
+        JOIN "t" ON g.b = "t"."b" WHERE t5.b IS NULL"#,
+    );
+    insta::assert_snapshot!(plan, @r"
+    projection (unnamed_join.a::int -> a)
+      join on ((unnamed_join.b::int = t.b::int and unnamed_join.b::int is null))
+        motion [policy: full, program: AddMissingRowsForLeftJoin]
+          projection (g.a::int -> a, g.b::int -> b, t5.bucket_id::int -> bucket_id, t5.a::int -> a, t5.b::int -> b)
+            join on (g.a::int = t5.a::int)
+              motion [policy: full, program: ReshardIfNeeded]
+                projection (g.a::int -> a, g.b::int -> b)
+                  scan global_t -> g
+              scan t5
+        scan t
+    ");
+}
