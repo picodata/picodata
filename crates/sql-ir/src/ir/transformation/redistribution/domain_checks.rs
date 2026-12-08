@@ -194,7 +194,8 @@ impl Plan {
         let clauses = if adds_rows {
             Vec::new()
         } else {
-            self.motion_operand_clauses(parent, input, policy, state)?
+            let clauses = self.motion_operand_clauses(parent, input, policy, state)?;
+            self.keep_operand_chains(clauses, checks.len())?
         };
         if checks.is_empty() && clauses.is_empty() {
             return self.add_motion(input, policy, program, &mut state.aliases);
@@ -289,6 +290,29 @@ impl Plan {
             }
         }
         Ok(())
+    }
+
+    /// The `clauses` that go below a Motion with `checks` domain checks, all in
+    /// one condition, by the rule of `Plan::keep_chains`: a clause with an
+    /// `OR` goes only alone and only when its owner drops it, as a copy adds
+    /// its chains to those left above. The others stay above.
+    ///
+    /// # Errors
+    /// - Reading an expression node fails.
+    #[inline(never)]
+    fn keep_operand_chains(
+        &self,
+        clauses: Vec<OperandClause>,
+        checks: usize,
+    ) -> Result<Vec<OperandClause>, SbroadError> {
+        let alone = clauses.len() + checks == 1;
+        let mut kept = Vec::with_capacity(clauses.len());
+        for clause in clauses {
+            if (alone && clause.take) || !self.has_dnf_branches(clause.clause)? {
+                kept.push(clause);
+            }
+        }
+        Ok(kept)
     }
 
     /// The conjuncts that filter the join `parent`'s operand `input` alone,

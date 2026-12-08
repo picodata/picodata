@@ -217,9 +217,11 @@ test-rs-sql:
 		-E 'package(sql-planner) & test(/redistribution::single_bucket::colocated_subquery_in_update_and_delete/)' \
 		-E 'package(sql-planner) & test(/redistribution::sharding_key_decimal_parameter_is_not_a_pin/)' \
 		-E 'package(sql-planner) & test(/redistribution::operand_filters/)' \
+		-E 'package(sql-planner) & test(/redistribution::sq_in_list_of_joined_keys_takes_segment/)' \
 		-E 'package(sql-executor) & test(/executor::bucket_discovery/)' \
 		-E 'package(sql-executor) & test(/executor::tests::facts_proof/)' \
 		-E 'package(sql-executor) & test(/executor::tests::exec_plan::exec_plan_motion_input/)' \
+		-E 'package(sql-executor) & test(/executor::tests::exec_plan::value_lists_keep_their_route_after_push_down/)' \
 		-E 'package(sql-executor) & test(/selection_long_in_list_survives_rebuilt_condition/)' \
 		-E 'package(sql-executor) & test(/nested_between_keeps_the_text_linear/)' \
 		-E 'package(sql-executor) & test(/selection_tuple_inequality_survives_rebuilt_condition/)'

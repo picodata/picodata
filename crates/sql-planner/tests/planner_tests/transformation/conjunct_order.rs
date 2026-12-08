@@ -572,11 +572,11 @@ fn an_on_copy_of_a_dropped_where_pin_comes_first() {
 
 #[test]
 fn value_lists_move_as_written_after_their_guard() {
-    // `NOT IN` is one conjunct and an `IN` inside `OR` stays a list: both go
-    // into the `ON` as written, after `y.b > 0`.
+    // `NOT IN` is one conjunct: it goes into the `ON` as written, after
+    // `y.b > 0`. An `IN` inside `OR` stays a list in its new place too.
     let sql = local_sql(
         r#"SELECT x.a FROM x JOIN y ON x.a = y.a
-           WHERE y.b > 0 AND 10 / y.b NOT IN (1, 2) AND (y.c IN (3, 4) OR y.d = 5)"#,
+           WHERE y.b > 0 AND 10 / y.b NOT IN (1, 2)"#,
     );
     assert_snapshot!(sql, @r#"
     SELECT
@@ -586,10 +586,24 @@ fn value_lists_move_as_written_after_their_guard() {
       INNER JOIN "y" ON "x"."a" = "y"."a"
       and "y"."b" > 0::int
       and not 10::int / "y"."b" in (1::int, 2::int)
-      and (
-        "y"."c" in (3::int, 4::int)
-        or "y"."d" = 5::int
-      )
+    "#);
+    let sql =
+        local_sql(r#"SELECT s.a FROM (SELECT a, c, d FROM y) s WHERE s.c IN (3, 4) OR s.d = 5"#);
+    assert_snapshot!(sql, @r#"
+    SELECT
+      "s"."a"
+    FROM
+      (
+        SELECT
+          "y"."a",
+          "y"."c",
+          "y"."d"
+        FROM
+          "y"
+        WHERE
+          "y"."c" in (3::int, 4::int)
+          or "y"."d" = 5::int
+      ) as "s"
     "#);
 }
 

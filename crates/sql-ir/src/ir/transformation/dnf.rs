@@ -187,6 +187,29 @@ fn call_expr_tree_to_dnf(
 }
 
 impl Plan {
+    /// Whether [`Plan::get_dnf_chains`] splits `top_id` into more than one
+    /// chain: an `OR` is reachable from it through `AND`s.
+    ///
+    /// # Errors
+    /// - Reading an expression node fails.
+    pub(crate) fn has_dnf_branches(&self, top_id: NodeId) -> Result<bool, SbroadError> {
+        // No recursion: an `IN` list is an `OR` chain as deep as it is long.
+        let mut todo = vec![top_id];
+        while let Some(id) = todo.pop() {
+            if let Expression::Bool(BoolExpr {
+                op, left, right, ..
+            }) = self.get_expression_node(id)?
+            {
+                match op {
+                    Bool::Or => return Ok(true),
+                    Bool::And => todo.extend([*left, *right]),
+                    _ => {}
+                }
+            }
+        }
+        Ok(false)
+    }
+
     /// Get the DNF "AND" chains from the expression tree.
     /// Returns `None` when the DNF expansion would exceed [`MAX_DNF_CHAINS`].
     pub fn get_dnf_chains(&self, top_id: NodeId) -> Result<Option<VecDeque<Chain>>, SbroadError> {
