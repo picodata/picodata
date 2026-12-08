@@ -150,6 +150,22 @@ SELECT pico_log_level_map();
 
 #### plugin
 
+- Plugins can extend the built-in WebUI with their own pages. Declare pages
+  in the manifest's `webui` section (`slug`, `title`, `entry`, and optional
+  `auth`) and package their assets under `assets/webui/` in the plugin's
+  installation directory. Enabled plugins appear in the navigation sidebar,
+  with pages available at `/plugin/<plugin>/<slug>`. Picodata serves their
+  assets at `/plugin-ui/<plugin>/<version>/` and loads each page from an ES
+  module exporting an `HTMLElement` class. Pages use the WebUI session by
+  default (`auth: cluster`); `auth: plugin` lets a page manage its own
+  authentication and open without a WebUI login. Navigation titles support
+  translations, and pages can supply custom SVG icons.
+  Also added `@picodata/ui-kit` with the plugin WebUI SDK types and shared design
+  tokens. The host provides each page with the current theme, locale, API
+  base URL, session token, and session refresh through `webuiSdk`.
+  `@picodata/webui-sdk-dev` supplies the same SDK contract and a mounting
+  helper for standalone local previews.
+
 - A plugin can write its own events to the instance audit log through `picodata_plugin::audit!`
   macro or by defining their own specialized one using `picodata_plugin::define_audit!`. To
   accommodate plugin events, audit log events now include a `subsystem` field: core picodata
@@ -434,15 +450,6 @@ SELECT pico_log_level_map();
   cards, explaining how the percentage is calculated and why it can
   include memory not yet returned by the allocator or change after an
   instance restart
-
-- Added `@picodata/ui-kit` with the public WebUI SDK types and design tokens
-  generated from the host theme. Plugins can use the host's colors, shadows,
-  border radius, and Montserrat font without copying theme values or depending
-  on React or MUI. The independently versioned package is published to the
-  Picodata Nexus npm registry on stable Picodata releases.
-
-- Add `@picodata/webui-sdk-dev` for running plugin pages outside the Picodata
-  shell with configurable SDK context and custom element mounting helpers.
 
 ### Bug fixes
 
