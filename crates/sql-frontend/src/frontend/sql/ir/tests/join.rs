@@ -23,11 +23,11 @@ fn multi_join1() {
             scan t1
               projection (hash_testing.identification_number::int -> identification_number, hash_testing.product_code::text -> product_code)
                 scan hash_testing
-            motion [policy: full, program: ReshardIfNeeded]
+            motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
               scan t2
                 projection (test_space.id::int -> id)
                   scan test_space
-          motion [policy: full, program: ReshardIfNeeded]
+          motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
             scan t3
               projection (test_space.id::int -> id)
                 scan test_space
@@ -71,7 +71,7 @@ fn multi_join3() {
             motion [policy: full, program: ReshardIfNeeded]
               projection (t2.e::int -> e, t2.f::int -> f, t2.g::int -> g, t2.h::int -> h, t2.bucket_id::int -> bucket_id)
                 scan t2
-          motion [policy: full, program: ReshardIfNeeded]
+          motion [policy: full, program: [ReshardIfNeeded, TempTableKey(1)]]
             projection (t3.bucket_id::int -> bucket_id, t3.a::int -> a, t3.b::int -> b)
               scan t3_2 -> t3
         motion [policy: full, program: ReshardIfNeeded]
@@ -92,10 +92,10 @@ fn multi_join4() {
       join on (t1.a::text = t3.a::text)
         join on (t1.a::text = t2.a::text)
           scan t1
-          motion [policy: full, program: ReshardIfNeeded]
+          motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0, 2)]]
             projection (t2.a::text -> a, t2.bucket_id::int -> bucket_id, t2.b::int -> b)
               scan t1 -> t2
-        motion [policy: full, program: ReshardIfNeeded]
+        motion [policy: full, program: [ReshardIfNeeded, TempTableKey(1)]]
           projection (t3.bucket_id::int -> bucket_id, t3.a::text -> a, t3.b::int -> b)
             scan t3
     ");
@@ -197,7 +197,7 @@ fn cross_join() {
     projection (t1.a::int -> a, t3.b::int -> b)
       join on (true::bool)
         scan t1_2 -> t1
-        motion [policy: full, program: ReshardIfNeeded]
+        motion [policy: full, program: [ReshardIfNeeded, TempTableKey(1)]]
           projection (t3.bucket_id::int -> bucket_id, t3.a::text -> a, t3.b::int -> b)
             scan t3
     ");
@@ -216,7 +216,7 @@ fn cross_join_chain() {
         join on (true::bool)
           scan t1_2 -> t1
           scan global_t -> g
-        motion [policy: full, program: ReshardIfNeeded]
+        motion [policy: full, program: [ReshardIfNeeded, TempTableKey(1)]]
           projection (t3.bucket_id::int -> bucket_id, t3.a::text -> a, t3.b::int -> b)
             scan t3
     ");

@@ -1474,7 +1474,7 @@ DO $$ BEGIN RETURN QUERY SELECT * FROM t ORDER BY pk; END $$;
 ''
 projection (pk::int, a::int, b::int)
   order by (pk::int)
-    motion [policy: full, program: ReshardIfNeeded]
+    motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
       scan
         projection (t.pk::int -> pk, t.a::int -> a, t.b::int -> b)
           scan t

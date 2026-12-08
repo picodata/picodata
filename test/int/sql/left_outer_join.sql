@@ -262,7 +262,7 @@ projection ("T1"."A"::int -> "A", "T2"."B"::int -> "B")
     scan "T1"
       projection (arithmetic_space.a::int -> "A")
         scan arithmetic_space
-    motion [policy: full, program: ReshardIfNeeded]
+    motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
       scan "T2"
         projection (arithmetic_space2.id::int -> "B")
           scan arithmetic_space2
@@ -307,7 +307,7 @@ projection (t1."A"::int -> "A", t2."B"::int -> "B")
     scan t1
       projection (arithmetic_space.id::int -> "A")
         scan arithmetic_space
-    motion [policy: full, program: ReshardIfNeeded]
+    motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
       scan t2
         projection (arithmetic_space2.id::int -> "B")
           scan arithmetic_space2
@@ -482,11 +482,11 @@ plan:
 │ 2. Query (DYN-FILTERED STORAGE) │
 ╰─────────────────────────────────╯
 ''
-SELECT "lc"."ck" as "gr_expr_1", count ("lo"."COL_0"::int) as "count_1" FROM "lc" LEFT JOIN "_tmp_8071728944755768300_0136" as "lo" ON "lc"."ck" = "lo"."COL_2" GROUP BY "lc"."ck"
+SELECT "lc"."ck" as "gr_expr_1", count ("lo"."COL_0"::int) as "count_1" FROM "lc" LEFT JOIN "_tmp_14718029838966826921_0136" as "lo" ON "lc"."ck" = "lo"."COL_2" GROUP BY "lc"."ck"
 ''
 plan:
     [0] SCAN TABLE lc (~1048576 rows)
-        [0] SCAN TABLE _tmp_8071728944755768300_0136 AS lo (~262144 rows)
+        [0] SCAN TABLE _tmp_14718029838966826921_0136 AS lo (~262144 rows)
 ''
 ╭───────────────────╮
 │ 3. Query (ROUTER) │

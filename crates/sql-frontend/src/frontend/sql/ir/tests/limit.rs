@@ -109,7 +109,7 @@ fn join() {
                   motion [policy: full, program: ReshardIfNeeded]
                     projection (t2.e::int -> e, t2.f::int -> f, t2.g::int -> g, t2.h::int -> h, t2.bucket_id::int -> bucket_id)
                       scan t2
-                motion [policy: full, program: ReshardIfNeeded]
+                motion [policy: full, program: [ReshardIfNeeded, TempTableKey(1)]]
                   projection (t3.bucket_id::int -> bucket_id, t3.a::text -> a, t3.b::int -> b)
                     scan t3
               motion [policy: full, program: ReshardIfNeeded]
@@ -177,7 +177,7 @@ fn explicit_select_bucket_id_from_cte_under_limit() {
       projection (x.bucket_id::int -> bucket_id, x.id::int -> id)
         scan cte x($0)
     subquery $0:
-      motion [policy: full, program: ReshardIfNeeded]
+      motion [policy: full, program: [ReshardIfNeeded, TempTableKey(1)]]
         projection (test_space.bucket_id::int -> bucket_id, test_space.id::int -> id)
           scan test_space
     ");

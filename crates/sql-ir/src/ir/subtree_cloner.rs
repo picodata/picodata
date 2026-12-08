@@ -236,6 +236,7 @@ impl SubtreeCloner {
                             *motion_id = self.get_new_id(*motion_id)?;
                         }
                         MotionOpcode::PrimaryKey(_)
+                        | MotionOpcode::TempTableKey(_)
                         | MotionOpcode::RemoveDuplicates
                         | MotionOpcode::ReshardIfNeeded
                         | MotionOpcode::SerializeAsEmptyTable => {}

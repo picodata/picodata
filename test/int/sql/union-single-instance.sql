@@ -166,7 +166,7 @@ explain select row_number() over () from t union select 1;
 motion [policy: full, program: RemoveDuplicates]
   union
     projection (row_number() over () -> col_1)
-      motion [policy: full, program: ReshardIfNeeded]
+      motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
         projection (t.a::int -> a)
           scan t
     projection (1::int -> col_1)
@@ -188,7 +188,7 @@ explain select count(*) over win from t WINDOW win as () union select 1;
 motion [policy: full, program: RemoveDuplicates]
   union
     projection (count(*) over () -> col_1)
-      motion [policy: full, program: ReshardIfNeeded]
+      motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
         projection (t.a::int -> a)
           scan t
     projection (1::int -> col_1)
@@ -215,7 +215,7 @@ explain select row_number() over () from t union all select 1;
 ''
 union all
   projection (row_number() over () -> col_1)
-    motion [policy: full, program: ReshardIfNeeded]
+    motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
       projection (t.a::int -> a)
         scan t
   projection (1::int -> col_1)

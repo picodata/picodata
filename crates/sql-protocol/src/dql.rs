@@ -224,7 +224,7 @@ impl<'a, T, I, M, C> MsgpackEncode for DqlCacheMissPacket<'a, T, I, M>
 where
     T: ExactSizeIterator<Item = (u32, u64)> + Clone,
     I: ExactSizeIterator<Item = ([u32; 2], u64)> + Clone,
-    M: ExactSizeIterator<Item = (&'a str, C)> + Clone,
+    M: ExactSizeIterator<Item = (&'a str, C, &'a [usize])> + Clone,
     C: ExactSizeIterator<Item = (&'a str, ColumnType)>,
 {
     fn encode_into(&self, w: &mut impl Write) -> std::io::Result<()> {
@@ -233,14 +233,24 @@ where
         write_index_schema_info(w, self.index_schema_info.clone())?;
 
         write_map_len(w, self.vtables_metadata.len() as u32)?;
-        for (key, columns) in self.vtables_metadata.clone() {
+        for (key, columns, temp_table_key) in self.vtables_metadata.clone() {
             write_str(w, key)?;
             write_array_len(w, columns.len() as u32)?;
-            for (column, ty) in columns {
-                write_array_len(w, 2)?;
+            let mut key_columns = 0;
+            for (position, (column, ty)) in columns.enumerate() {
+                // A key column appends its index in the key, so that an older
+                // version reads the column and skips the index.
+                let key_index = temp_table_key.iter().position(|&p| p == position);
+                write_array_len(w, if key_index.is_some() { 3 } else { 2 })?;
                 write_str(w, column)?;
                 rmp::encode::write_pfix(w, ty as u8)?;
+                if let Some(index) = key_index {
+                    write_uint(w, index as u64)?;
+                    key_columns += 1;
+                }
             }
+            // A key position past the columns or a repeated one is lost.
+            debug_assert_eq!(key_columns, temp_table_key.len(), "{key}");
         }
 
         write_str(w, self.sql)?;
@@ -251,8 +261,18 @@ where
 
 const DQL_CACHE_MISS_PACKET_FIELD_COUNT: usize = 4;
 
-/// Column names and types of the virtual tables, decoded one table at a time.
-pub type VTablesMetadata<'a> = MsgpackMapIterator<'a, &'a str, Vec<(&'a str, ColumnType)>>;
+/// A virtual table as the storage creates it.
+#[derive(Debug, PartialEq, Eq)]
+pub struct VTableMetadata<'a> {
+    /// Column names and types.
+    pub columns: Vec<(&'a str, ColumnType)>,
+    /// The positions of the columns that are unique together and not NULL:
+    /// the primary key of the temporary table. Empty if there are none.
+    pub temp_table_key: Vec<usize>,
+}
+
+/// The virtual tables, decoded one table at a time.
+pub type VTablesMetadata<'a> = MsgpackMapIterator<'a, &'a str, VTableMetadata<'a>>;
 
 /// A cache-miss reply as the storage reads it: the maps are cursors over the
 /// message.
@@ -290,30 +310,55 @@ fn get_vtables_metadata<'a>(
     let l = read_map_len(raw_payload)?;
     let data = skip_values(raw_payload, 2 * l as u64)?;
 
-    let columns_decoder =
-        |r: &mut Cursor<&'a [u8]>| -> Result<Vec<(&'a str, ColumnType)>, ProtocolError> {
-            let l = read_array_len(r)? as usize;
-            // The values were skipped above, so `l` does not exceed the message.
-            let mut columns = Vec::with_capacity(l);
-            for _ in 0..l {
-                let l = read_array_len(r)?;
-                if l < 2 {
-                    return Err(ProtocolError::DecodeError(format!(
-                        "DQL Cache Miss package is invalid: expected to have array length at least 2, got {l}"
-                    )));
-                }
-                let column_name = read_str(r)?;
-                let ct = rmp::decode::read_pfix(r)?;
-                let ct = ColumnType::try_from(ct)
-                    .map_err(|err| ProtocolError::DecodeError(err.to_string()))?;
-                // A newer version may append elements.
-                skip_values(r, u64::from(l - 2))?;
-                columns.push((column_name, ct));
-            }
-            Ok(columns)
-        };
+    Ok(MsgpackMapIterator::new(data, l, read_str, read_vtable))
+}
 
-    Ok(MsgpackMapIterator::new(data, l, read_str, columns_decoder))
+/// Reads the columns of a table: `[name, type]`, or `[name, type, index]`
+/// for a column of the temp table key, where `index` is its place in the key.
+/// An older router sends no index, and the table gets no key.
+fn read_vtable<'a>(r: &mut Cursor<&'a [u8]>) -> Result<VTableMetadata<'a>, ProtocolError> {
+    let l = read_array_len(r)? as usize;
+    // The values were skipped above, so `l` does not exceed the message.
+    let mut columns = Vec::with_capacity(l);
+    // The index in the key and the position of each key column.
+    let mut key: Vec<(u64, usize)> = Vec::new();
+    for position in 0..l {
+        let l = read_array_len(r)?;
+        if l < 2 {
+            return Err(ProtocolError::DecodeError(format!(
+                "DQL Cache Miss package is invalid: expected to have array length at least 2, got {l}"
+            )));
+        }
+        let column_name = read_str(r)?;
+        let ct = rmp::decode::read_pfix(r)?;
+        let ct =
+            ColumnType::try_from(ct).map_err(|err| ProtocolError::DecodeError(err.to_string()))?;
+        columns.push((column_name, ct));
+        if l > 2 {
+            // This version never writes nil here: it reserves the place of the
+            // index for a newer version that appends elements to a column
+            // outside the key.
+            if r.get_ref().get(r.position() as usize) == Some(&rmp::Marker::Null.to_u8()) {
+                shift_pos(r, 1)?;
+            } else {
+                key.push((read_int(r)?, position));
+            }
+            // A newer version may append elements.
+            skip_values(r, u64::from(l - 3))?;
+        }
+    }
+    key.sort_unstable();
+    if key.iter().zip(0..).any(|(&(index, _), i)| index != i) {
+        let indexes: Vec<_> = key.iter().map(|(index, _)| index).collect();
+        return Err(ProtocolError::DecodeError(format!(
+            "DQL Cache Miss package is invalid: expected key indexes 0..{}, got {indexes:?}",
+            key.len()
+        )));
+    }
+    Ok(VTableMetadata {
+        columns,
+        temp_table_key: key.into_iter().map(|(_, position)| position).collect(),
+    })
 }
 
 fn read_str<'a>(raw_payload: &mut Cursor<&'a [u8]>) -> Result<&'a str, ProtocolError> {
@@ -367,10 +412,13 @@ mod tests {
             .set_schema_info((HashMap::from([(12, 138)]), HashMap::from([([12, 12], 138)])))
             .set_meta(HashMap::from([(
                 "_tmp_1302_".to_string(),
-                vec![
-                    ("a".to_string(), ColumnType::Integer),
-                    ("b".to_string(), ColumnType::Integer),
-                ],
+                (
+                    vec![
+                        ("a".to_string(), ColumnType::Integer),
+                        ("b".to_string(), ColumnType::Integer),
+                    ],
+                    vec![1, 0],
+                ),
             )]))
             .set_sql("select * from _tmp_1302_;".to_string())
             .build();
@@ -381,19 +429,21 @@ mod tests {
         packet.encode_into(&mut counter).unwrap();
         let mut writer = Vec::new();
         packet.encode_into(&mut writer).unwrap();
-        let expected: &[u8] = b"\x94\x81\x0c\xcc\x8a\x81\x92\x0c\x0c\xcc\x8a\x81\xaa_tmp_1302_\x92\x92\xa1a\x05\x92\xa1b\x05\xb9select * from _tmp_1302_;";
+        // Column a is the second in the key, b the first.
+        let expected: &[u8] = b"\x94\x81\x0c\xcc\x8a\x81\x92\x0c\x0c\xcc\x8a\x81\xaa_tmp_1302_\x92\x93\xa1a\x05\x01\x93\xa1b\x05\x00\xb9select * from _tmp_1302_;";
         assert_eq!(writer, expected);
         assert_eq!(counter.bytes(), expected.len());
+        assert_eq!(temp_table_key(expected).unwrap(), [1, 0]);
     }
 
     #[test]
     fn test_handle_dql_cache_miss() {
-        let data: &[u8] = b"\x94\x81\x0c\xcc\x8a\x81\x92\x0c\x0c\xcc\x8a\x81\xaa_tmp_1302_\x92\x92\xa1a\x05\x92\xa1b\x05\xb9select * from _tmp_1302_;";
+        let data: &[u8] = b"\x94\x81\x0c\xcc\x8a\x81\x92\x0c\x0c\xcc\x8a\x81\xaa_tmp_1302_\x92\x93\xa1a\x05\x00\x93\xa1b\x05\x01\xb9select * from _tmp_1302_;";
         // The same reply as a newer version may send it: a field after the SQL
         // and an element appended to the index key and to each column.
         let appended = [
             &b"\x95\x81\x0c\xcc\x8a\x81\x93\x0c\x0c\x07\xcc\x8a"[..],
-            b"\x81\xaa_tmp_1302_\x92\x93\xa1a\x05\xc0\x93\xa1b\x05\x92\x01\x02",
+            b"\x81\xaa_tmp_1302_\x92\x94\xa1a\x05\x00\xc0\x94\xa1b\x05\x01\x92\x01\x02",
             b"\xb9select * from _tmp_1302_;\xa3new",
         ]
         .concat();
@@ -405,10 +455,45 @@ mod tests {
             assert_eq!(tables.collect::<Vec<_>>(), [(12, 138)]);
             let indexes = packet.index_schema_info.map(Result::unwrap);
             assert_eq!(indexes.collect::<Vec<_>>(), [([12, 12], 138)]);
-            let expected = vec![("a", ColumnType::Integer), ("b", ColumnType::Integer)];
+            let expected = VTableMetadata {
+                columns: vec![("a", ColumnType::Integer), ("b", ColumnType::Integer)],
+                temp_table_key: vec![0, 1],
+            };
             let metadata = packet.vtables_metadata.map(Result::unwrap);
             assert_eq!(metadata.collect::<Vec<_>>(), [("_tmp_1302_", expected)]);
             assert_eq!(packet.sql, "select * from _tmp_1302_;");
+        }
+    }
+
+    /// A cache-miss reply with one table `_tmp_1302_` of the given columns.
+    fn cache_miss_reply(columns: &[u8]) -> Vec<u8> {
+        let head = b"\x94\x81\x0c\xcc\x8a\x81\x92\x0c\x0c\xcc\x8a\x81\xaa_tmp_1302_";
+        [&head[..], columns, b"\xb9select * from _tmp_1302_;"].concat()
+    }
+
+    fn temp_table_key(data: &[u8]) -> Result<Vec<usize>, ProtocolError> {
+        let mut tables = DecodedDqlCacheMissPacket::decode(data)?.vtables_metadata;
+        let (_, table) = tables.next().unwrap()?;
+        Ok(table.temp_table_key)
+    }
+
+    #[test]
+    fn test_dql_cache_miss_temp_table_key() {
+        // A router of a version before the key sends no indexes.
+        let reply = cache_miss_reply(b"\x92\x92\xa1a\x05\x92\xa1b\x05");
+        assert_eq!(temp_table_key(&reply).unwrap(), []);
+        // Nil in place of the index: the column is not in the key.
+        let reply = cache_miss_reply(b"\x92\x93\xa1a\x05\xc0\x93\xa1b\x05\x00");
+        assert_eq!(temp_table_key(&reply).unwrap(), [1]);
+
+        // Two columns at one place, a gap, an index that is not an integer.
+        let broken: [&[u8]; 3] = [
+            b"\x92\x93\xa1a\x05\x00\x93\xa1b\x05\x00",
+            b"\x92\x92\xa1a\x05\x93\xa1b\x05\x01",
+            b"\x92\x93\xa1a\x05\xa1x\x92\xa1b\x05",
+        ];
+        for columns in broken {
+            assert!(temp_table_key(&cache_miss_reply(columns)).is_err());
         }
     }
 
@@ -434,7 +519,7 @@ mod tests {
 
     #[test]
     fn test_dql_cache_miss_broken_reply() {
-        let data: &[u8] = b"\x94\x81\x0c\xcc\x8a\x81\x92\x0c\x0c\xcc\x8a\x81\xaa_tmp_1302_\x92\x92\xa1a\x05\x92\xa1b\x05\xb9select * from _tmp_1302_;";
+        let data: &[u8] = b"\x94\x81\x0c\xcc\x8a\x81\x92\x0c\x0c\xcc\x8a\x81\xaa_tmp_1302_\x92\x93\xa1a\x05\x00\x93\xa1b\x05\x01\xb9select * from _tmp_1302_;";
 
         // Cut inside the table name, the first column name and the SQL.
         for len in [15, 26, 40] {

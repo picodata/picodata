@@ -1032,6 +1032,9 @@ impl ExecutionPlan {
                 MotionOpcode::PrimaryKey(positions) => {
                     vtable.set_primary_key(positions)?;
                 }
+                MotionOpcode::TempTableKey(positions) => {
+                    vtable.set_temp_table_key(positions.clone());
+                }
                 MotionOpcode::RearrangeForShardedUpdate {
                     update_id,
                     old_shard_columns_len,

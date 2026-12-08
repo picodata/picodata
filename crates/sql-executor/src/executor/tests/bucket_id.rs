@@ -124,7 +124,7 @@ fn explicit_select_bucket_id_from_cte_under_limit() {
       projection (x.bucket_id::int -> bucket_id, x.id::int -> id)
         scan cte x($0)
     subquery $0:
-      motion [policy: full, program: ReshardIfNeeded]
+      motion [policy: full, program: [ReshardIfNeeded, TempTableKey(1)]]
         projection (test_space.bucket_id::int -> bucket_id, test_space.id::int -> id)
           scan test_space
     ");

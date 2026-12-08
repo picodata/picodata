@@ -1584,7 +1584,7 @@ projection (gr_expr_1::bool -> s, sum(count_1::int::int)::int::int -> col_1)
         group by (gb_alias.a::int in ROW($0), not gb_alias.a::int in ROW($0))
           scan gb_alias
 subquery $0:
-  motion [policy: full, program: ReshardIfNeeded]
+  motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
     scan
       projection (gb_alias.a::int -> a)
         selection (gb_alias.a::int < 3::int)

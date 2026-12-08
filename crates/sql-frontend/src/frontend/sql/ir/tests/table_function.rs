@@ -144,7 +144,7 @@ fn lateral_cross_join() {
         join on (true::bool)
           scan arr_t
           scan unnest(arr_t.b::int[]) -> u
-        motion [policy: full, program: ReshardIfNeeded]
+        motion [policy: full, program: [ReshardIfNeeded, TempTableKey(1)]]
           projection (t3.bucket_id::int -> bucket_id, t3.a::text -> a, t3.b::int -> b)
             scan t3
     ");

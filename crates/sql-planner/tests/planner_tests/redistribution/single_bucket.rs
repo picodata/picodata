@@ -912,7 +912,7 @@ fn subquery_under_windows_gathered_on_the_router_keeps_motion() {
           scan w
             projection (b::int, row_number() over () -> rn)
               group by (b::int, ROW($0))
-                motion [policy: full, program: ReshardIfNeeded]
+                motion [policy: full, program: [ReshardIfNeeded, TempTableKey(1)]]
                   projection (t5.bucket_id::int -> bucket_id, t5.a::int -> a, t5.b::int -> b)
                     selection (t5.a::int = 1::int)
                       scan t5
@@ -934,7 +934,7 @@ fn subquery_under_windows_gathered_on_the_router_keeps_motion() {
           scan w
             projection (b::int, ROW($0) -> s, row_number() over () -> rn)
               group by (b::int)
-                motion [policy: full, program: ReshardIfNeeded]
+                motion [policy: full, program: [ReshardIfNeeded, TempTableKey(1)]]
                   projection (t5.bucket_id::int -> bucket_id, t5.a::int -> a, t5.b::int -> b)
                     selection (t5.a::int = 1::int)
                       scan t5
@@ -1364,7 +1364,7 @@ fn select_without_scan_keeps_motions_for_global_subquery_with_motion() {
     ), @r"
     projection (ROW($2) -> col_1, ROW($1) -> col_2)
     subquery $0:
-      motion [policy: full, program: ReshardIfNeeded]
+      motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
         scan
           projection (t5.a::int -> a)
             scan t5
@@ -1847,7 +1847,7 @@ fn join_condition_subqueries_keep_motions_with_global_tables() {
       motion [policy: full, program: AddMissingRowsForLeftJoin]
         projection (g.a::int -> a, g.b::int -> b, t5.bucket_id::int -> bucket_id, t5.a::int -> a, t5.b::int -> b)
           join on ((g.a::int = t5.a::int and t5.b::int in ROW($0)))
-            motion [policy: full, program: ReshardIfNeeded]
+            motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
               projection (g.a::int -> a, g.b::int -> b)
                 scan global_t -> g
             scan t5

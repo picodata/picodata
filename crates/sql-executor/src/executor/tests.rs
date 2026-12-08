@@ -852,4 +852,5 @@ mod not_eq;
 mod not_in;
 mod single_bucket;
 mod table_function;
+mod temp_table_key;
 mod unnamed_subquery;

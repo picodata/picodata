@@ -183,7 +183,7 @@ projection (t3.id::int -> id, t3.a::int -> a, t8.id1::int -> id1)
           projection (arithmetic_space.id::int -> id, arithmetic_space.a::int -> a)
             selection (arithmetic_space.c::int > 0::int)
               scan arithmetic_space
-      motion [policy: full, program: ReshardIfNeeded]
+      motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
         scan t8
           projection (arithmetic_space2.id::int -> id1)
             selection (arithmetic_space2.c::int < 0::int)
@@ -222,7 +222,7 @@ projection (t3.id::int -> id, t3.a::int -> a, t8.id1::int -> id1)
           projection (arithmetic_space.id::int -> id, arithmetic_space.a::int -> a)
             selection (arithmetic_space.c::int > 0::int)
               scan arithmetic_space
-      motion [policy: full, program: ReshardIfNeeded]
+      motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
         scan t8
           projection (arithmetic_space2.id::int -> id1)
             selection (arithmetic_space2.c::int < 0::int)
@@ -464,7 +464,7 @@ FROM
       "ts2"."COL_3" as "gr_expr_6"
     FROM
       "testing_space"
-      INNER JOIN "_tmp_9647742577698483942_0136" as "ts2" ON true::bool
+      INNER JOIN "_tmp_10572515943966871931_0136" as "ts2" ON true::bool
     GROUP BY
       "testing_space"."id",
       "testing_space"."name",
@@ -480,8 +480,7 @@ LIMIT
 ''
 plan:
     [0] SCAN TABLE testing_space (~1048576 rows)
-        [0] SCAN TABLE _tmp_9647742577698483942_0136 AS ts2 (~1048576 rows)
-    [0] USE TEMP B-TREE FOR GROUP BY
+        [0] SCAN TABLE _tmp_10572515943966871931_0136 AS ts2 (~1048576 rows)
     [0] USE TEMP B-TREE FOR ORDER BY
 ''
 ╭───────────────────╮
@@ -728,12 +727,11 @@ plan:
 │ 2. Query (WHOLE STORAGE) │
 ╰──────────────────────────╯
 ''
-SELECT "testing_space"."id" as "pk_col_0" FROM "testing_space" WHERE "testing_space"."product_units" in ( SELECT "COL_0" FROM "_tmp_83206163493911367_0136" )
+SELECT "testing_space"."id" as "pk_col_0" FROM "testing_space" WHERE "testing_space"."product_units" in ( SELECT "COL_0" FROM "_tmp_5981186390881766753_0136" )
 ''
 plan:
     [0] SCAN TABLE testing_space (~983040 rows)
-    [0] EXECUTE LIST SUBQUERY 1
-    [1] SCAN TABLE _tmp_83206163493911367_0136 (~1048576 rows)
+    [0] USING INDEX PK_5981186390881766753_0136 FOR IN-OPERATOR
 
 -- TEST: test_raw_explain-19
 -- SQL:
@@ -752,10 +750,10 @@ plan:
 │ 2. Query (ROUTER) │
 ╰───────────────────╯
 ''
-SELECT * FROM ( SELECT "COL_0", "COL_1", "COL_2" FROM "_tmp_8883011873352767119_0136" ) as "testing_space"
+SELECT * FROM ( SELECT "COL_0", "COL_1", "COL_2" FROM "_tmp_10670275815698660541_0136" ) as "testing_space"
 ''
 plan:
-    [0] SCAN TABLE _tmp_8883011873352767119_0136 (~1048576 rows)
+    [0] SCAN TABLE _tmp_10670275815698660541_0136 (~1048576 rows)
 
 -- TEST: test_raw_explain-20
 -- SQL:

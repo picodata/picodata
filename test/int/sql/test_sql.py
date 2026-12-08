@@ -6770,7 +6770,7 @@ buckets = []\
 projection (t.a::int -> a)
   join on (t.a::int = t2.b::int)
     scan t
-    motion [policy: segment([ref(b)]), program: ReshardIfNeeded]
+    motion [policy: segment([ref(b)]), program: [ReshardIfNeeded, TempTableKey(0)]]
       projection (t2.a::int -> a, t2.bucket_id::int -> bucket_id, t2.b::int -> b)
         scan t -> t2
 
@@ -6927,7 +6927,7 @@ buckets <= [1-3000]\
 ──────────────────────────────────────────────────────────────────────
 
 insert into g on conflict: fail
-  motion [policy: full, program: ReshardIfNeeded]
+  motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
     projection (t.a::int -> a, t.b::int -> b)
       scan t
 
@@ -6945,7 +6945,7 @@ buckets <= [1-3000]\
 ──────────────────────────────────────────────────────────────────────
 
 insert into g on conflict: fail
-  motion [policy: full, program: ReshardIfNeeded]
+  motion [policy: full, program: [ReshardIfNeeded, TempTableKey(0)]]
     projection (g.u::int -> u, g.v::int -> v)
       scan g
 

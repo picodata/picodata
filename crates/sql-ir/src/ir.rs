@@ -9,7 +9,7 @@ use node::relational::{MutRelational, Relational};
 use node::{Invalid, NodeAligned, Parameter};
 use operator::Arithmetic;
 use options::{OptionParamValue, OptionSpec, Options};
-use relation::Table;
+use relation::{Table, TableKind};
 use serde::{Deserialize, Serialize};
 use smol_str::{format_smolstr, SmolStr};
 use std::cell::{OnceCell, RefCell};
@@ -22,7 +22,7 @@ use ahash::AHashMap;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use self::relation::Relations;
-use self::transformation::redistribution::MotionPolicy;
+use self::transformation::redistribution::{MotionOpcode, MotionPolicy};
 use crate::errors::{Action, Entity, SbroadError};
 use crate::utils::to_user;
 
@@ -2269,6 +2269,130 @@ impl Plan {
                     Some(format_smolstr!("invalid motion child node: {rel:?}.")),
                 ))
             }
+        }
+    }
+
+    /// Adds [`MotionOpcode::TempTableKey`] to the program of each motion in
+    /// the subtree of `top_id` that has a key, see [`Plan::temp_table_key`].
+    ///
+    /// The opcodes that change the rows after the motion never meet a key:
+    /// `RearrangeForShardedUpdate` follows an update of the sharding key,
+    /// which is a part of the key, and a primary key column cannot be
+    /// updated. `AddMissingRowsForLeftJoin` is above a join, which has no key.
+    ///
+    /// # Errors
+    /// - the subtree of a motion is invalid
+    pub fn set_temp_table_keys_in_subtree(
+        &mut self,
+        top_id: NodeId,
+    ) -> Result<&mut Self, SbroadError> {
+        let motions: Vec<NodeId> =
+            PostOrder::new(&self.nodes, |node| self.nodes.rel_iter(node), top_id)
+                .relational()
+                // A local motion has no temporary table: its rows go to DML
+                // or into the local SQL text.
+                .filter(|(_, rel)| {
+                    matches!(rel, Relational::Motion(Motion { policy, .. })
+                        if !matches!(policy, MotionPolicy::Local | MotionPolicy::LocalSegment(_)))
+                })
+                .map(|(id, _)| id)
+                .collect();
+        for motion_id in motions {
+            let key = self.temp_table_key(self.get_motion_subtree_root(motion_id)?)?;
+            if key.is_empty() {
+                continue;
+            }
+            if let MutRelational::Motion(Motion { program, .. }) =
+                self.get_mut_relation_node(motion_id)?
+            {
+                program.0.push(MotionOpcode::TempTableKey(key));
+            }
+        }
+        Ok(self)
+    }
+
+    /// The positions of the output columns of `rel_id` that form a primary
+    /// key of the result of all the replicasets together, in the key order,
+    /// or an empty list: the primary key of a table, read through selections
+    /// and projections of plain references. The storage makes them the
+    /// primary key of the temporary table of a motion, so that the local SQL
+    /// planner knows that they are unique.
+    ///
+    /// # Errors
+    /// - the subtree of `rel_id` is invalid
+    pub fn temp_table_key(&self, rel_id: NodeId) -> Result<Vec<usize>, SbroadError> {
+        let mut scan = None;
+        // The output position of each table column, the first one.
+        let mut outputs: HashMap<usize, usize> = HashMap::new();
+        for pos in 0..self.columns_len(rel_id)? {
+            let Some(RelColumn {
+                rel_id: scan_id,
+                position: table_pos,
+            }) = self.scan_column(RelColumn::new(rel_id, pos))?
+            else {
+                continue;
+            };
+            if *scan.get_or_insert(scan_id) != scan_id {
+                return Ok(Vec::new());
+            }
+            outputs.entry(table_pos).or_insert(pos);
+        }
+        let Some(scan_id) = scan else {
+            return Ok(Vec::new());
+        };
+        let Relational::ScanRelation(ScanRelation { relation, .. }) =
+            self.get_relation_node(scan_id)?
+        else {
+            return Ok(Vec::new());
+        };
+        let table = self.get_relation_or_error(relation)?;
+        let pk = &table.primary_key.positions;
+        // A primary key is unique on each replicaset. Equal keys are on the
+        // same replicaset only if the sharding key is a part of them and its
+        // equal values hash to one bucket: `1.0` and `1.00` hash to two, see
+        // `DerivedType::hashes_by_value`.
+        let is_global_key = match &table.kind {
+            TableKind::ShardedSpace { sharding_key, .. } => {
+                sharding_key.positions.iter().all(|pos| {
+                    pk.contains(pos)
+                        && table
+                            .columns
+                            .get(*pos)
+                            .is_some_and(|column| column.r#type.hashes_by_value())
+                })
+            }
+            TableKind::GlobalSpace => true,
+            TableKind::SystemSpace => false,
+        };
+        if !is_global_key {
+            return Ok(Vec::new());
+        }
+        Ok(pk
+            .iter()
+            .map(|pos| outputs.get(pos).copied())
+            .collect::<Option<Vec<_>>>()
+            .unwrap_or_default())
+    }
+
+    /// The table column that `rel_col` is, through selections and projections
+    /// of plain references: other nodes can repeat or drop the rows of the
+    /// table.
+    fn scan_column(&self, mut rel_col: RelColumn) -> Result<Option<RelColumn>, SbroadError> {
+        loop {
+            match self.get_relation_node(rel_col.rel_id)? {
+                Relational::ScanRelation(_) => return Ok(Some(rel_col)),
+                Relational::Selection(_)
+                | Relational::Projection(Projection {
+                    group_by: None,
+                    having: None,
+                    ..
+                }) => {}
+                _ => return Ok(None),
+            }
+            let Some(source) = self.column_source(rel_col)? else {
+                return Ok(None);
+            };
+            rel_col = source;
         }
     }
 

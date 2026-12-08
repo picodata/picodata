@@ -834,6 +834,11 @@ impl ExecutionPlan {
                 hash_plan_id_part(&mut hasher, column.name.as_str())?;
                 hash_plan_id_part(&mut hasher, &column.r#type)?;
             }
+            // The temp table that the storage caches for this plan id has
+            // this primary key. Without it, the key is a row number.
+            if !vtable.temp_table_key().is_empty() {
+                hash_plan_id_part(&mut hasher, vtable.temp_table_key())?;
+            }
         }
 
         Ok((hasher.finish(), subtree_hash.sql_parameter_count))

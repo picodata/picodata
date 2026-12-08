@@ -93,6 +93,11 @@ pub struct VirtualTable {
     name: Option<SmolStr>,
     /// Column positions that form a primary key.
     primary_key: Option<Vec<ColumnPosition>>,
+    /// Columns that are unique together and not NULL, set by
+    /// [`crate::ir::transformation::redistribution::MotionOpcode::TempTableKey`],
+    /// or none. The temporary table on the storage uses them as its primary
+    /// key.
+    temp_table_key: Vec<ColumnPosition>,
     /// Index groups tuples by the buckets:
     /// the key is a bucket id, the value is a list of positions
     /// in the `tuples` list corresponding to the bucket.
@@ -167,6 +172,7 @@ impl VirtualTable {
             tuples: vec![],
             name: None,
             primary_key: None,
+            temp_table_key: Vec::new(),
             bucket_index: VTableIndex::new(),
         }
     }
@@ -177,6 +183,7 @@ impl VirtualTable {
             tuples: vec![],
             name: None,
             primary_key: None,
+            temp_table_key: Vec::new(),
             bucket_index: VTableIndex::new(),
         }
     }
@@ -283,6 +290,18 @@ impl VirtualTable {
         self.name = Some(SmolStr::from(name));
     }
 
+    /// Set the columns that are unique together and not NULL in all the
+    /// tuples.
+    pub fn set_temp_table_key(&mut self, positions: Vec<ColumnPosition>) {
+        self.temp_table_key = positions;
+    }
+
+    /// The columns that are unique together and not NULL in all the tuples.
+    #[must_use]
+    pub fn temp_table_key(&self) -> &[ColumnPosition] {
+        &self.temp_table_key
+    }
+
     /// Get vtable alias name
     #[must_use]
     pub fn get_alias(&self) -> Option<&SmolStr> {
@@ -299,6 +318,7 @@ impl VirtualTable {
         result.columns.clone_from(&self.columns);
         result.name.clone_from(&self.name);
         result.primary_key.clone_from(&self.primary_key);
+        result.temp_table_key.clone_from(&self.temp_table_key);
 
         // Pre-calculate total tuples needed
         let total_tuples: usize = bucket_ids

@@ -36,7 +36,7 @@ limit 2
                           selection (t.b::double = 3::int)
                             join on (true::bool)
                               scan t
-                              motion [policy: full, program: ReshardIfNeeded]
+                              motion [policy: full, program: [ReshardIfNeeded, TempTableKey(2, 0)]]
                                 projection (tt.a::int -> a, tt.b::double -> b, tt.c::text -> c, tt.bucket_id::int -> bucket_id)
                                   scan t -> tt
 
@@ -102,7 +102,7 @@ limit 2
                           selection (t.b::double = 3::int)
                             join on (true::bool)
                               scan t
-                              motion [policy: full, program: ReshardIfNeeded]
+                              motion [policy: full, program: [ReshardIfNeeded, TempTableKey(2, 0)]]
                                 projection (
                                   tt.a::int -> a,
                                   tt.b::double -> b,

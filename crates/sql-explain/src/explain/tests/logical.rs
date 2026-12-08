@@ -187,7 +187,7 @@ WHERE "t2"."product_code" = '123'"#;
             projection (test_space.id::int -> id, test_space."FIRST_NAME"::text -> "FIRST_NAME")
               selection (test_space.id::int = 3::int)
                 scan test_space
-          motion [policy: segment([ref(identification_number)]), program: ReshardIfNeeded]
+          motion [policy: segment([ref(identification_number)]), program: [ReshardIfNeeded, TempTableKey(1, 0)]]
             scan t2
               projection (hash_testing.identification_number::int -> identification_number, hash_testing.product_code::text -> product_code)
                 scan hash_testing
@@ -206,7 +206,7 @@ FROM (SELECT "id", "FIRST_NAME" FROM "test_space" WHERE "id" = 3) as "t1"
           projection (test_space.id::int -> id, test_space."FIRST_NAME"::text -> "FIRST_NAME")
             selection (test_space.id::int = 3::int)
               scan test_space
-        motion [policy: full, program: ReshardIfNeeded]
+        motion [policy: full, program: [ReshardIfNeeded, TempTableKey(1, 0)]]
           projection (hash_testing.identification_number::int -> identification_number, hash_testing.product_code::text -> product_code, hash_testing.product_units::bool -> product_units, hash_testing.sys_op::int -> sys_op, hash_testing.bucket_id::int -> bucket_id)
             scan hash_testing
     subquery $0:
@@ -301,9 +301,9 @@ fn insert_multiple_rows() {
 fn insert_select() {
     let sql = r#"explain (logical) INSERT INTO "test_space" ("id", "FIRST_NAME")
 SELECT "identification_number", "product_code" FROM "hash_testing""#;
-    insta::assert_snapshot!(explain(sql), @r"
+    insta::assert_snapshot!(explain(sql), @"
     insert into test_space on conflict: fail
-      motion [policy: segment([ref(identification_number)]), program: ReshardIfNeeded]
+      motion [policy: segment([ref(identification_number)]), program: [ReshardIfNeeded, TempTableKey(1, 0)]]
         projection (hash_testing.identification_number::int -> identification_number, hash_testing.product_code::text -> product_code)
           scan hash_testing
     ");
@@ -318,7 +318,7 @@ fn delete_all() {
 #[test]
 fn delete_with_filter() {
     let sql = r#"explain (logical) DELETE FROM "t1" where "b" > 3"#;
-    insta::assert_snapshot!(explain(sql), @r"
+    insta::assert_snapshot!(explain(sql), @"
     delete from t1
       motion [policy: local, program: [PrimaryKey(0, 1), ReshardIfNeeded]]
         projection (t1.a::text -> pk_col_0, t1.b::int -> pk_col_1)
@@ -330,7 +330,7 @@ fn delete_with_filter() {
 #[test]
 fn delete_with_in_subquery() {
     let sql = r#"explain (logical) DELETE FROM "t1" where "a" in (SELECT "b"::text from "t1")"#;
-    insta::assert_snapshot!(explain(sql), @r"
+    insta::assert_snapshot!(explain(sql), @"
     delete from t1
       motion [policy: local, program: [PrimaryKey(0, 1), ReshardIfNeeded]]
         projection (t1.a::text -> pk_col_0, t1.b::int -> pk_col_1)

@@ -46,6 +46,7 @@ fn virtual_table_1() {
         tuples: vec![vec![Value::from(1)]],
         name: Some(SmolStr::from("test")),
         primary_key: None,
+        temp_table_key: Vec::new(),
         bucket_index: VTableIndex::new(),
     };
 
@@ -78,6 +79,7 @@ fn virtual_table_2() {
         tuples: vec![tuple1, tuple2],
         name: Some(SmolStr::from("t")),
         primary_key: None,
+        temp_table_key: Vec::new(),
         bucket_index: VTableIndex {
             value: HashMap::from_iter(vec![(1301, vec![1]), (3940, vec![0])]),
         },
@@ -113,6 +115,7 @@ fn virtual_table_3() {
         tuples: vec![tuple1, tuple2],
         name: Some(SmolStr::from("t")),
         primary_key: Some(vec![1]),
+        temp_table_key: Vec::new(),
         bucket_index: VTableIndex {
             value: HashMap::from_iter(vec![(1301, vec![1]), (3940, vec![0])]),
         },
@@ -163,6 +166,7 @@ fn vtable_rearrange_for_update() {
         tuples: vec![vec![pk_value.clone(), new_sh_key_value], vec![pk_value]],
         name: Some(SmolStr::from("t")),
         primary_key: Some(vec![0]),
+        temp_table_key: Vec::new(),
         bucket_index: expected_index,
     };
 
@@ -207,6 +211,7 @@ fn vtable_add_missing_from1() {
         ],
         name: Some(SmolStr::from("t")),
         primary_key: Some(vec![0]),
+        temp_table_key: Vec::new(),
         bucket_index: expected_index,
     };
 
@@ -253,6 +258,7 @@ fn vtable_add_missing_from2() {
         ],
         name: Some(SmolStr::from("t")),
         primary_key: Some(vec![0]),
+        temp_table_key: Vec::new(),
         bucket_index: expected_index,
     };
 
@@ -284,6 +290,7 @@ fn vtable_remove_duplicates1() {
         tuples: vec![vec![Value::from(1), Value::from(2)]],
         name: Some(SmolStr::from("t")),
         primary_key: Some(vec![0]),
+        temp_table_key: Vec::new(),
         bucket_index: expected_index,
     };
 
@@ -313,6 +320,7 @@ fn vtable_remove_duplicates2() {
         tuples: vec![],
         name: Some(SmolStr::from("t")),
         primary_key: Some(vec![0]),
+        temp_table_key: Vec::new(),
         bucket_index: expected_index,
     };
 
@@ -348,6 +356,7 @@ fn vtable_remove_duplicates3() {
         ],
         name: Some(SmolStr::from("t")),
         primary_key: Some(vec![0]),
+        temp_table_key: Vec::new(),
         bucket_index: expected_index,
     };
 
