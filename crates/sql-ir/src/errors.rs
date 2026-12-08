@@ -1,5 +1,4 @@
 use crate::ir::options::SQL_MOTION_ROW_MAX_HINT;
-use crate::ir::types::UnrestrictedType;
 use rmp_serde::encode::Error as EncodeError;
 use smol_str::{format_smolstr, SmolStr, ToSmolStr};
 use sql_protocol::error::ProtocolError;
@@ -293,37 +292,6 @@ impl fmt::Display for Action {
     }
 }
 
-#[derive(Debug, PartialEq)]
-pub enum TypeError {
-    AmbiguousParameterType(u16, UnrestrictedType, UnrestrictedType),
-    CouldNotDetermineParameterType(usize),
-    TypesCannotBeMatched(&'static str, UnrestrictedType, UnrestrictedType),
-}
-
-impl fmt::Display for TypeError {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        let p: SmolStr = match self {
-            TypeError::AmbiguousParameterType(param_idx, ty1, ty2) => {
-                let param_num = param_idx + 1;
-                format_smolstr!(
-                    "parameter ${param_num} is ambiguous, it can be either {ty1} or {ty2}"
-                )
-            }
-            TypeError::CouldNotDetermineParameterType(param_idx) => {
-                let param_num = param_idx + 1;
-                format_smolstr!("could not determine data type of parameter ${param_num}")
-            }
-            TypeError::TypesCannotBeMatched(f, t1, t2) => {
-                format_smolstr!("{f} types {t1} and {t2} cannot be matched")
-            }
-        };
-
-        write!(f, "{p}")
-    }
-}
-
-impl std::error::Error for TypeError {}
-
 /// Types of error
 #[derive(Debug, PartialEq)]
 pub enum SbroadErrorInner {
@@ -340,7 +308,6 @@ pub enum SbroadErrorInner {
     /// Object is invalid.
     /// Second param represents description and can be empty (None).
     Invalid(Entity, Option<SmolStr>),
-    LuaError(SmolStr),
     /// Object not found.
     /// Second param represents description or name that let to identify object.
     NotFound(Entity, SmolStr),
@@ -353,7 +320,6 @@ pub enum SbroadErrorInner {
     /// Unexpected number of values (list length etc.).
     /// Second param is information what was expected and what got.
     UnexpectedNumberOfValues(SmolStr),
-    TypeError(TypeError),
     TypeSystemError(TypeSystemError),
     /// Object is not supported.
     /// Second param represents description or name that let to identify object.
@@ -413,7 +379,6 @@ impl SbroadError {
         NotImplemented(e: Entity, s: SmolStr);
         ParsingError(e: Entity, s: SmolStr);
         UnexpectedNumberOfValues(s: SmolStr);
-        TypeError(e: TypeError);
         TypeSystemError(e: TypeSystemError);
         Unsupported(e: Entity, s: Option<SmolStr>);
         GlobalDml(s: SmolStr);
@@ -484,16 +449,12 @@ impl fmt::Display for SbroadErrorInner {
             SbroadErrorInner::UnexpectedNumberOfValues(s) => {
                 format_smolstr!("unexpected number of values: {s}")
             }
-            SbroadErrorInner::LuaError(e) => e.clone(),
             SbroadErrorInner::UseOfBothParamsStyles => {
                 "invalid parameters usage. Got $n and ? parameters in one query!".into()
             }
             SbroadErrorInner::FiberCancelled => "fiber is cancelled".into(),
             SbroadErrorInner::OutdatedStorageSchema => {
                 "storage schema version different from router".into()
-            }
-            SbroadErrorInner::TypeError(err) => {
-                format_smolstr!("{err}")
             }
             SbroadErrorInner::TypeSystemError(err) => {
                 format_smolstr!("{err}")
@@ -528,12 +489,6 @@ impl<E: fmt::Display> From<TransactionError<E>> for SbroadError {
 impl From<Error> for SbroadError {
     fn from(error: Error) -> Self {
         SbroadError::Invalid(Entity::Box, Some(format_smolstr!("{error}")))
-    }
-}
-
-impl From<TypeError> for SbroadError {
-    fn from(error: TypeError) -> Self {
-        SbroadError::TypeError(error)
     }
 }
 
