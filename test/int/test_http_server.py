@@ -1337,7 +1337,7 @@ cluster:
         ],
         "k8s_probes_test",
     )
-    cluster.wait_has_states(i1, "Offline", "Offline")
+    i1.wait_has_states("Offline", "Offline")
 
     with get_unauthorized(f"{base_url}/startup") as response:
         assert response.status == 200, "Startup should remain 200 after going offline (latched)"
@@ -1452,7 +1452,7 @@ def test_healthcheck_status_api(cluster: Cluster):
         ],
         "status_api_test",
     )
-    cluster.wait_has_states(i1, "Offline", "Offline")
+    i1.wait_has_states("Offline", "Offline")
 
     with get_authorized(status_url, auth_token) as response:
         assert response.status == 200
