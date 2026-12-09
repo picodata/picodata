@@ -1,4 +1,5 @@
 use crate::column_name;
+use crate::governor::upgrade_operations::versions_for_upgrade;
 use crate::schema::{IndexDef, IndexOption, INITIAL_SCHEMA_VERSION};
 use crate::storage::{space_by_id_unchecked, SystemTable};
 use tarantool::index::{FieldType as IndexFieldType, IndexType, IteratorType, Part};
@@ -196,25 +197,38 @@ impl GovernorQueue {
         Ok(())
     }
 
-    /// Gets next pending governor operation from `_pico_governor_queue`.
+    /// Gets the next pending governor operation from `_pico_governor_queue`,
+    /// the one the governor runs next.
+    ///
+    /// During a system catalog upgrade from `current_catalog_version` to
+    /// `pending_catalog_version` it's the first pending operation of the
+    /// catalog versions the upgrade goes through, see [`versions_for_upgrade`].
+    /// Otherwise it's the first pending operation which isn't an upgrade one.
     #[inline]
     pub fn next_pending_operation(
         &self,
-        batch_id: Option<&str>,
+        current_catalog_version: &str,
+        pending_catalog_version: Option<&str>,
     ) -> tarantool::Result<Option<GovernorOperationDef>> {
         let mut iter = self.all_operations()?.into_iter();
-        let next_op;
-        if let Some(batch_id) = batch_id {
-            next_op = iter.find(|op| {
-                op.kind == GovernorOpKind::Upgrade
-                    && op.status == GovernorOpStatus::Pending
-                    && &*op.batch_id <= batch_id
-            });
-        } else {
-            next_op = iter.find(|op| {
+        let Some(pending_catalog_version) = pending_catalog_version else {
+            let next_op = iter.find(|op| {
                 op.kind != GovernorOpKind::Upgrade && op.status == GovernorOpStatus::Pending
             });
-        }
+            return Ok(next_op);
+        };
+
+        let Some(versions) = versions_for_upgrade(current_catalog_version, pending_catalog_version)
+        else {
+            return Err(tarantool::error::Error::other(format!(
+                "cannot upgrade the system catalog from version {current_catalog_version} to version {pending_catalog_version}"
+            )));
+        };
+        let next_op = iter.find(|op| {
+            op.kind == GovernorOpKind::Upgrade
+                && op.status == GovernorOpStatus::Pending
+                && versions.contains(&op.batch_id.as_str())
+        });
         Ok(next_op)
     }
 }

@@ -216,6 +216,26 @@ pub const CATALOG_UPGRADE_LIST: &'static [(
     ),
 ];
 
+/// Returns the system catalog versions whose operations an upgrade from
+/// `current_version` to `target_version` runs, in the order of [`CATALOG_UPGRADE_LIST`].
+///
+/// Returns `None` if `target_version` is not in [`CATALOG_UPGRADE_LIST`] or
+/// precedes `current_version` there.
+pub fn versions_for_upgrade(
+    current_version: &str,
+    target_version: &str,
+) -> Option<Vec<&'static str>> {
+    let start = 1 + CATALOG_UPGRADE_LIST
+        .iter()
+        .position(|u| u.0 == current_version)
+        .unwrap_or(0);
+    let end = CATALOG_UPGRADE_LIST
+        .iter()
+        .position(|u| u.0 == target_version)?;
+    let versions = CATALOG_UPGRADE_LIST.get(start..end + 1)?;
+    Some(versions.iter().map(|u| u.0).collect())
+}
+
 tarantool::define_str_enum! {
     /// List of internal scripts.
     pub enum InternalScript {

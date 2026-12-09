@@ -5,8 +5,9 @@ use crate::catalog::governor_queue::{
 use crate::catalog_cache::CatalogCacheRef;
 use crate::column_name;
 use crate::governor::{
-    upgrade_operations::CATALOG_UPGRADE_LIST, FinishCatalogUpgrade, InsertUpgradeOperation, Plan,
-    RunExecScriptOperationStep, RunProcNameOperationStep, RunSqlOperationStep,
+    upgrade_operations::{self, CATALOG_UPGRADE_LIST},
+    FinishCatalogUpgrade, InsertUpgradeOperation, Plan, RunExecScriptOperationStep,
+    RunProcNameOperationStep, RunSqlOperationStep,
 };
 use crate::rpc;
 use crate::schema::ADMIN_ID;
@@ -100,8 +101,11 @@ fn handle_catalog_upgrade<'i>(
         pending_catalog_version,
     );
 
-    let versions_for_upgrade =
-        get_versions_for_upgrade(&current_catalog_version, &pending_catalog_version);
+    let versions_for_upgrade = upgrade_operations::versions_for_upgrade(
+        &current_catalog_version,
+        &pending_catalog_version,
+    )
+    .expect("target version should exist in CATALOG_UPGRADE_LIST");
 
     // count system catalog upgrade operations
     let mut has_upgrade_operations = false;
@@ -265,21 +269,6 @@ fn get_insert_dmls(
     Ok(dmls)
 }
 
-fn get_versions_for_upgrade(current_version: &str, target_version: &str) -> Vec<&'static str> {
-    let start = 1 + CATALOG_UPGRADE_LIST
-        .iter()
-        .position(|u| u.0 == current_version)
-        .unwrap_or(0);
-    let end = CATALOG_UPGRADE_LIST
-        .iter()
-        .position(|u| u.0 == target_version)
-        .expect("target version should exist in CATALOG_UPGRADE_LIST");
-    CATALOG_UPGRADE_LIST[start..end + 1]
-        .iter()
-        .map(|u| u.0)
-        .collect()
-}
-
 /// Finishes system catalog upgrade:
 /// - remove `pending_catalog_version` from `_pico_property``
 /// - update `system_catalog_version` in `_pico_property`.
@@ -352,6 +341,21 @@ pub fn make_change_status_cas(
 mod tests {
     use super::*;
     use tarantool::tuple::Decode;
+
+    #[test]
+    fn test_versions_for_upgrade() {
+        use upgrade_operations::versions_for_upgrade;
+
+        assert_eq!(
+            versions_for_upgrade("25.5.1", "25.5.8"),
+            Some(vec!["25.5.2", "25.5.3", "25.5.8"])
+        );
+        assert_eq!(versions_for_upgrade("25.5.8", "25.5.8"), Some(vec![]));
+        // An unknown target version.
+        assert_eq!(versions_for_upgrade("25.5.1", "25.5.10"), None);
+        // A target version before the current one.
+        assert_eq!(versions_for_upgrade("25.5.8", "25.5.1"), None);
+    }
 
     /// Tests that getting dmls for insertion from [`CATALOG_UPGRADE_LIST`] is correct.
     #[test]
