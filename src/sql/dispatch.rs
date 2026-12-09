@@ -20,6 +20,7 @@ use crate::traft::node;
 use crate::util::MpValueAsJson;
 use crate::vshard;
 use ahash::AHashMap;
+use futures::stream::{FuturesUnordered, TryStreamExt};
 use rmp::decode::{read_array_len, read_bool, read_int};
 use rmp::encode::{write_array_len, write_bool, write_f64, write_sint, write_str};
 use smallvec::SmallVec;
@@ -307,6 +308,53 @@ fn dispatch_error(e: impl std::fmt::Display) -> SbroadError {
     SbroadError::DispatchError(e.to_smolstr())
 }
 
+/// Fails if the fiber has been cancelled, e.g. by `fiber:cancel()` or on
+/// shutdown, as the Lua dispatch did.
+fn check_cancelled() -> SqlResult<()> {
+    if fiber::is_cancelled() {
+        return Err(SbroadError::DispatchError("fiber is cancelled".into()));
+    }
+    Ok(())
+}
+
+/// [`fiber::block_on`] that stops waiting once the fiber is cancelled: a
+/// cancel wakes the fiber up, and `block_on` polls the future again.
+///
+/// Must wrap [`try_join_all`] from outside: it polls the futures with a plain
+/// `Context`, so the futures inside must not use tarantool's `ContextExt`
+/// (`.deadline()`, `sleep`), as `block_on` does.
+fn block_on_cancellable<F: std::future::Future>(f: F) -> SqlResult<F::Output> {
+    let mut f = std::pin::pin!(f);
+    fiber::block_on(std::future::poll_fn(|cx| match f.as_mut().poll(cx) {
+        std::task::Poll::Ready(output) => std::task::Poll::Ready(Ok(output)),
+        std::task::Poll::Pending => match check_cancelled() {
+            Ok(()) => std::task::Poll::Pending,
+            Err(e) => std::task::Poll::Ready(Err(e)),
+        },
+    }))
+}
+
+/// Waits for all the calls and returns their results in the order of the calls,
+/// or the first error at once.
+///
+/// [`futures::future::try_join_all`] does so for up to 30 futures. It takes the
+/// results of more futures in order, so an error waits for all the calls
+/// before the failed one.
+async fn try_join_all<T>(
+    calls: impl Iterator<Item = impl std::future::Future<Output = SqlResult<T>>>,
+) -> SqlResult<Vec<T>> {
+    let mut pending: FuturesUnordered<_> = calls
+        .enumerate()
+        .map(|(i, call)| async move { call.await.map(|result| (i, result)) })
+        .collect();
+    let mut results = Vec::with_capacity(pending.len());
+    while let Some(result) = pending.try_next().await? {
+        results.push(result);
+    }
+    results.sort_unstable_by_key(|(i, _)| *i);
+    Ok(results.into_iter().map(|(_, result)| result).collect())
+}
+
 fn remaining_timeout(deadline: Instant) -> SqlResult<Duration> {
     let timeout = deadline.duration_since(Instant::now_fiber());
     if timeout.is_zero() {
@@ -395,6 +443,7 @@ fn replicaset_target(
         // Do not hold a pooled Lua thread while waiting.
         *lua = None;
         fiber::sleep(remaining.min(REPLICA_WAIT_INTERVAL));
+        check_cancelled()?;
     }
 }
 
@@ -431,6 +480,7 @@ fn add_refs(
     sid: &'static str,
     deadline: Instant,
 ) -> SqlResult<()> {
+    check_cancelled()?;
     let timeout = remaining_timeout(deadline)?;
     let calls = replicasets.iter().zip(masters).map(|(rs, master)| {
         let args = RefAddArgs { rid, sid, deadline };
@@ -450,7 +500,7 @@ fn add_refs(
         }
     });
     // The first failure fails the dispatch at once.
-    fiber::block_on(futures::future::try_join_all(calls))?;
+    block_on_cancellable(try_join_all(calls))??;
     Ok(())
 }
 
@@ -496,6 +546,8 @@ fn execute_remotely<'a>(
     need_ref: bool,
     deadline: Instant,
 ) -> SqlResult<RemoteResponses<'a>> {
+    // A cancelled fiber must not send anything, a DML request included.
+    check_cancelled()?;
     let timeout = remaining_timeout(deadline)?;
     let calls = requests.iter().zip(targets).map(|(&(rs, data), target)| {
         let args = SqlExecuteArgs {
@@ -527,7 +579,7 @@ fn execute_remotely<'a>(
             Ok((rs, response))
         }
     });
-    fiber::block_on(futures::future::try_join_all(calls))
+    block_on_cancellable(try_join_all(calls))?
 }
 
 /// Executes SQL requests on remote replicasets, one request per replicaset.
@@ -1721,6 +1773,8 @@ fn msgpack_decode(bytes: &[u8]) -> Result<String, String> {
 mod tests {
     use super::*;
     use crate::traft::network::ConnectionPool;
+    use ::tarantool::fiber::r#async::oneshot;
+    use ::tarantool::fiber::r#async::timeout::IntoTimeout as _;
 
     /// The pool queues the arguments of `.proc_sql_execute` with the plan
     /// tuple itself, not a copy, and encodes them in the usual form.
@@ -1804,6 +1858,92 @@ mod tests {
             assert_eq!(result.unwrap_err(), expected);
             dispatch.join();
             drop(slow);
+        }
+    }
+
+    /// The first error does not wait for the calls before the failed one,
+    /// however many calls there are, and the results keep the order of calls.
+    #[::tarantool::test]
+    fn try_join_all_fails_on_first_error() {
+        // `futures::future::try_join_all` waits in order past 30 futures.
+        for count in [2, 31, 100] {
+            let channels = || -> (Vec<_>, Vec<_>) {
+                (0..count)
+                    .map(|_| oneshot::channel::<SqlResult<usize>>())
+                    .unzip()
+            };
+            let wait = |receivers: Vec<oneshot::Receiver<SqlResult<usize>>>| {
+                let calls = receivers
+                    .into_iter()
+                    .map(|rx| async move { rx.await.expect("the sender is alive") });
+                fiber::block_on(try_join_all(calls).timeout(Duration::from_secs(1)))
+                    .map_err(|e| e.to_string())
+            };
+
+            let (mut senders, receivers) = channels();
+            let last = senders.pop().unwrap();
+            last.send(Err(dispatch_error("boom"))).unwrap();
+            assert_eq!(wait(receivers).unwrap_err(), "boom", "{count} calls");
+
+            let (senders, receivers) = channels();
+            for (i, tx) in senders.into_iter().enumerate().rev() {
+                tx.send(Ok(i)).unwrap();
+            }
+            assert_eq!(wait(receivers).unwrap(), (0..count).collect::<Vec<_>>());
+        }
+    }
+
+    /// A cancelled fiber stops waiting for the responses, as with the Lua
+    /// dispatch, instead of waiting till the deadline.
+    #[::tarantool::test]
+    fn dispatch_stops_on_fiber_cancel() {
+        let node = node::Node::for_tests();
+        let mailbox = node.sql_pool.test_override.as_ref().unwrap();
+        let plan = Tuple::new(&(1,)).unwrap();
+        for two_step in [false, true] {
+            let dispatch = fiber::start({
+                let plan = plan.clone();
+                move || {
+                    let targets = [InstanceName::from("i1"), InstanceName::from("i2")];
+                    let deadline = Instant::now_fiber().saturating_add(Duration::from_secs(60));
+                    let result = if two_step {
+                        add_refs(node, &["rs1", "rs2"], &targets, 1, "sid", deadline)
+                    } else {
+                        let requests = [("rs1", &plan), ("rs2", &plan)];
+                        execute_remotely(node, &requests, &targets, 1, "sid", true, deadline)
+                            .map(|_| ())
+                    };
+                    result.map_err(|e| e.to_string())
+                }
+            });
+            let sent = mailbox.try_receive_all();
+            assert_eq!(sent.len(), 2);
+            let started = Instant::now_fiber();
+            dispatch.cancel();
+            let result = dispatch.join();
+            assert_eq!(result.unwrap_err(), "fiber is cancelled");
+            assert!(started.elapsed() < Duration::from_secs(1));
+
+            // A fiber cancelled before the dispatch sends nothing, e.g. the
+            // query of a two-step dispatch once its refs are added.
+            let dispatch = fiber::start({
+                let plan = plan.clone();
+                move || {
+                    fiber::cancel(fiber::id());
+                    let targets = [InstanceName::from("i1"), InstanceName::from("i2")];
+                    let deadline = Instant::now_fiber().saturating_add(Duration::from_secs(60));
+                    let result = if two_step {
+                        add_refs(node, &["rs1", "rs2"], &targets, 1, "sid", deadline)
+                    } else {
+                        let requests = [("rs1", &plan), ("rs2", &plan)];
+                        execute_remotely(node, &requests, &targets, 1, "sid", true, deadline)
+                            .map(|_| ())
+                    };
+                    result.map_err(|e| e.to_string())
+                }
+            });
+            assert_eq!(dispatch.join().unwrap_err(), "fiber is cancelled");
+            assert!(mailbox.try_receive_all().is_empty());
         }
     }
 
