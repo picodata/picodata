@@ -286,6 +286,7 @@ impl Node {
             connect_retry_interval: Some(SQL_CONNECT_RETRY_INTERVAL),
             // A query that hits its deadline is slow, not a sign of a dead peer.
             reconnect_on_any_timeout: false,
+            sql_metrics: true,
             ..opts.clone()
         };
         let sql_pool = ConnectionPool::new_impl(storage.clone(), sql_pool_opts, for_tests);

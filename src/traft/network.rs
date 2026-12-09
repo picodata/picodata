@@ -2,6 +2,7 @@ use crate::error_code::ErrorCode;
 use crate::instance::Instance;
 use crate::instance::InstanceName;
 use crate::mailbox::Mailbox;
+use crate::metrics;
 use crate::reachability::InstanceReachabilityManagerRef;
 use crate::rpc;
 use crate::schema::ADMIN_ID;
@@ -36,6 +37,7 @@ use std::cell::UnsafeCell;
 use std::collections::HashMap;
 use std::collections::VecDeque;
 use std::pin::Pin;
+use std::rc::Rc;
 use std::task::Poll;
 use std::time::Duration;
 #[cfg(debug_assertions)]
@@ -69,6 +71,9 @@ pub struct WorkerOptions {
     /// other requests. A connection silent for a whole request timeout is
     /// still dropped, so a peer that vanished without closing it is noticed.
     pub reconnect_on_any_timeout: bool,
+    /// If `true`, the worker records the metrics of the SQL connection pool,
+    /// `pico_sql_pool_*`, labeled with the peer's instance name.
+    pub sql_metrics: bool,
 }
 
 impl Default for WorkerOptions {
@@ -80,6 +85,7 @@ impl Default for WorkerOptions {
             tls_connector: None,
             connect_retry_interval: None,
             reconnect_on_any_timeout: true,
+            sql_metrics: false,
         }
     }
 }
@@ -215,6 +221,13 @@ impl PoolWorker {
         let port: u16 = port
             .parse()
             .map_err(|_| Error::AddressParseFailure(full_address.clone()))?;
+        let metrics = options.sql_metrics.then(|| {
+            let instance = match &instance_name {
+                Some(name) => name.to_string(),
+                None => raft_id.to_string(),
+            };
+            Rc::new(metrics::sql_pool_metrics(&instance))
+        });
         let fiber = fiber::Builder::new()
             .name(
                 instance_name
@@ -235,6 +248,7 @@ impl PoolWorker {
                                 port,
                                 options,
                                 instance_reachability,
+                                metrics,
                             ).fuse() => (),
                         _ = stop_receiver.fuse() => ()
                     }
@@ -263,6 +277,7 @@ impl PoolWorker {
         port: u16,
         options: WorkerOptions,
         instance_reachability: Option<InstanceReachabilityManagerRef>,
+        metrics: Option<Rc<metrics::SqlPoolMetrics>>,
     ) {
         let mut config = relay_connection_config();
         config.connect_timeout = Some(options.connect_timeout);
@@ -290,6 +305,7 @@ impl PoolWorker {
             for request in requests {
                 let client = client.clone();
                 let connect_retry_interval = options.connect_retry_interval;
+                let metrics = metrics.clone();
                 futures.push_back((
                     client_ver,
                     fiber::clock(),
@@ -297,13 +313,18 @@ impl PoolWorker {
                     Box::pin(
                         async move {
                             if let Some(interval) = connect_retry_interval {
-                                wait_connected(&client, interval, request.deadline).await?;
+                                let reconnects = metrics.as_ref().map(|m| &m.reconnects_total);
+                                wait_connected(&client, interval, request.deadline, reconnects)
+                                    .await?;
                             }
                             client.call(request.proc, &request.args).await
                         }
                         .deadline(request.deadline),
                     ),
                 ));
+            }
+            if let Some(metrics) = &metrics {
+                metrics.requests_in_flight.set(futures.len() as _);
             }
 
             // Poll all futures until at least one completes, remove the ones which completed.
@@ -408,10 +429,17 @@ impl PoolWorker {
             })
             .await;
 
+            if let Some(metrics) = &metrics {
+                metrics.requests_in_flight.set(futures.len() as _);
+            }
+
             // Reconnect if there were errors and the future which completed with error used the latest client version.
             if let Some(ver) = highest_client_ver {
                 if ver >= client_ver {
                     client.reconnect();
+                    if let Some(metrics) = &metrics {
+                        metrics.reconnects_total.inc();
+                    }
                     client_ver = client_ver.wrapping_add(1);
                     tlog!(Debug, "reconnecting to {address}:{port}"; "client_version" => client_ver);
                 }
@@ -580,6 +608,7 @@ async fn wait_connected(
     client: &ReconnClient,
     interval: Duration,
     deadline: Instant,
+    reconnects: Option<&prometheus::IntCounter>,
 ) -> std::result::Result<(), ClientError> {
     let mut slept_on: Option<std::sync::Arc<::tarantool::error::Error>> = None;
     loop {
@@ -595,6 +624,9 @@ async fn wait_connected(
             // Makes `ensure_connected` try again. A no-op while another
             // request is connecting, then its result is returned instead.
             client.reconnect();
+            if let Some(reconnects) = reconnects {
+                reconnects.inc();
+            }
             slept_on = None;
             continue;
         }
@@ -1281,17 +1313,22 @@ mod tests {
             fiber::block_on(f)
         };
 
+        let metrics = crate::metrics::sql_pool_metrics(&instance.name);
+        let reconnects_before = metrics.reconnects_total.get();
         let pool = ConnectionPool::new(node.storage.clone(), Default::default());
         let started = Instant::now_fiber();
         let err = call(&pool, Duration::from_secs(5)).unwrap_err().to_string();
         assert!(err.contains("refused"), "{err}");
         assert!(started.elapsed() < Duration::from_secs(1));
+        // Only the pool with `sql_metrics` records them.
+        assert_eq!(metrics.reconnects_total.get(), reconnects_before);
 
         let interval = Duration::from_millis(50);
         let retrying_pool = ConnectionPool::new(
             node.storage.clone(),
             WorkerOptions {
                 connect_retry_interval: Some(interval),
+                sql_metrics: true,
                 ..Default::default()
             },
         );
@@ -1306,11 +1343,20 @@ mod tests {
         assert!(started.elapsed() >= Duration::from_millis(300) - interval);
 
         let listen_after = Duration::from_millis(300);
+        let started = Instant::now_fiber();
+        let reconnects_before = metrics.reconnects_total.get();
+        let name = instance.name.clone();
         let listener = fiber::start(move || {
             fiber::sleep(listen_after);
+            let metrics = crate::metrics::sql_pool_metrics(&name);
+            let waiting = (
+                metrics.requests_in_flight.get(),
+                metrics.reconnects_total.get(),
+                started.elapsed(),
+            );
             tarantool::lua_state().exec("test_proxy_listen()").unwrap();
+            waiting
         });
-        let started = Instant::now_fiber();
         // Concurrent requests share the connection attempts.
         let calls = (0..10).map(|_| {
             retrying_pool.call_raw::<_, u32>(
@@ -1324,7 +1370,17 @@ mod tests {
             assert_eq!(result.unwrap(), 3);
         }
         assert!(started.elapsed() >= listen_after);
-        listener.join();
+        let (in_flight, reconnects, waited) = listener.join();
+        // All the requests waited for the connection, and they made one
+        // attempt per interval between them, each counted once.
+        assert_eq!(in_flight, 10);
+        let reconnects = reconnects - reconnects_before;
+        let intervals = (waited.as_millis() / interval.as_millis()) as u64;
+        assert!(
+            reconnects >= 1 && reconnects <= intervals + 1,
+            "{reconnects} in {waited:?}"
+        );
+        assert_eq!(metrics.requests_in_flight.get(), 0);
     }
 
     /// With `reconnect_on_any_timeout: false`, a request that times out while

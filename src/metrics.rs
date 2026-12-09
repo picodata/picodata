@@ -5,8 +5,8 @@ use crate::traft::node;
 use crate::traft::op::{Acl, Ddl, Op};
 use prometheus::core::{MetricVec, MetricVecBuilder};
 use prometheus::{
-    Gauge, GaugeVec, Histogram, HistogramOpts, HistogramVec, IntCounter, IntCounterVec, Opts,
-    TextEncoder,
+    Gauge, GaugeVec, Histogram, HistogramOpts, HistogramVec, IntCounter, IntCounterVec, IntGauge,
+    IntGaugeVec, Opts, TextEncoder,
 };
 use smol_str::format_smolstr;
 use smol_str::SmolStr;
@@ -138,6 +138,30 @@ static SQL_QUERY_ERRORS_TOTAL: LazyLock<IntCounterVec> = LazyLock::new(|| {
         &["tier", "replicaset"],
     )
     .expect("Failed to create pico_sql_query_errors_total counter")
+});
+
+static SQL_POOL_REQUESTS_IN_FLIGHT: LazyLock<IntGaugeVec> = LazyLock::new(|| {
+    IntGaugeVec::new(
+        Opts::new(
+            "pico_sql_pool_requests_in_flight",
+            "Number of SQL requests to the instance that are sent or wait for \
+             the connection: parts of the queries this instance routes, and its \
+             requests for a query plan as a storage",
+        ),
+        &["instance"],
+    )
+    .expect("Failed to create pico_sql_pool_requests_in_flight gauge")
+});
+
+static SQL_POOL_RECONNECTS_TOTAL: LazyLock<IntCounterVec> = LazyLock::new(|| {
+    IntCounterVec::new(
+        Opts::new(
+            "pico_sql_pool_reconnects_total",
+            "Total number of attempts to connect anew to the instance for SQL requests, failed ones included",
+        ),
+        &["instance"],
+    )
+    .expect("Failed to create pico_sql_pool_reconnects_total counter")
 });
 
 static SQL_QUERY_DURATION: LazyLock<HistogramVec> = LazyLock::new(|| {
@@ -673,6 +697,20 @@ pub fn record_sql_temp_table_lock_waits_total() {
     SQL_TEMP_TABLE_LOCK_WAITS_TOTAL.inc();
 }
 
+/// The metrics of the SQL connection pool for one instance. A pool worker
+/// gets them once, so recording needs no lookup by label.
+pub struct SqlPoolMetrics {
+    pub requests_in_flight: IntGauge,
+    pub reconnects_total: IntCounter,
+}
+
+pub fn sql_pool_metrics(instance: &str) -> SqlPoolMetrics {
+    SqlPoolMetrics {
+        requests_in_flight: SQL_POOL_REQUESTS_IN_FLIGHT.with_label_values(&[instance]),
+        reconnects_total: SQL_POOL_RECONNECTS_TOTAL.with_label_values(&[instance]),
+    }
+}
+
 pub fn record_rpc_request_total(proc_name: &str) {
     RPC_REQUEST_TOTAL.with_label_values(&[proc_name]).inc();
 }
@@ -956,6 +994,8 @@ pub fn register_metrics(registry: &prometheus::Registry) -> prometheus::Result<(
     registry.register(Box::new(SQL_YIELDS_TOTAL.clone()))?;
     registry.register(Box::new(SQL_QUERY_DURATION.clone()))?;
     registry.register(Box::new(SQL_QUERY_ERRORS_TOTAL.clone()))?;
+    registry.register(Box::new(SQL_POOL_REQUESTS_IN_FLIGHT.clone()))?;
+    registry.register(Box::new(SQL_POOL_RECONNECTS_TOTAL.clone()))?;
     registry.register(Box::new(SQL_QUERY_TOTAL.clone()))?;
     registry.register(Box::new(SQL_REPLICAS_READ_TOTAL.clone()))?;
     registry.register(Box::new(SQL_GLOBAL_DML_QUERY_TOTAL.clone()))?;
