@@ -121,6 +121,13 @@ pub const CATALOG_UPGRADE_LIST: &'static [(
     (
         "26.1.7",
         &[
+            // Re-adding it, because previous block was using incorrect batch
+            // id that violated monotonicity (26.2.1 instead of 26.1.X). Monotonicity
+            // is important for proc_name blocks. Keep this operation first in
+            // the block: a master runs the first pending operation with a batch
+            // id not greater than the pending catalog version, compared as a
+            // byte string, and fails the upgrade if it is not a proc_name.
+            ("proc_name", "proc_raft_transfer_leader"),
             // Which raft state must survive a host crash.
             ("sql", "ALTER SYSTEM RESET raft_wal_mode"),
         ]

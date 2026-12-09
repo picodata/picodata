@@ -876,3 +876,69 @@ def test_upgrade_from_26_1_6_raft_wal_mode(cluster: Cluster, registry: Registry)
         assert read_parameter(replica, "raft_wal_mode") == "write"
 
     Retriable().call(reset_propagated)
+
+
+def read_catalog_version(instance):
+    """System catalog version reached by the cluster."""
+    [[version]] = instance.sql("SELECT value FROM _pico_property WHERE key = 'system_catalog_version'")
+    return version
+
+
+class CatalogUpgradeFailed(Exception):
+    """A system catalog upgrade operation failed. The governor runs nothing more."""
+
+
+def wait_catalog_upgraded(cluster, version):
+    """
+    Wait until the leader reports the system catalog version `version`. Fails
+    at once if an upgrade operation fails, instead of keeping the upgrade
+    stuck until the test timeout.
+    """
+
+    def upgraded():
+        leader = cluster.leader()
+        unfinished = leader.sql(
+            "SELECT batch_id, op, status, status_description FROM _pico_governor_queue WHERE status != 'done'"
+        )
+        if any(row[2] == "failed" for row in unfinished):
+            raise CatalogUpgradeFailed(f"failed upgrade operations: {unfinished}")
+        assert read_catalog_version(leader) == version, f"upgrade still running: {unfinished}"
+
+    Retriable(fatal=CatalogUpgradeFailed).call(upgraded)
+
+
+# 26.1.2 is the last release whose catalog stops below the 26.2.1 block, the
+# one creating `proc_raft_transfer_leader`: the block reached the 26.1 line
+# with 26.1.3. Clusters which skipped 26.1.3-26.1.6 upgrade to 26.1.7 from
+# there.
+@pytest.mark.xdist_group(name="rolling")
+@pytest.mark.required_rolling_versions(
+    versions=[
+        Version("26.1.2"),
+        VersionAlias.CURRENT,
+    ]
+)
+def test_upgrade_raft_transfer_leader_from_26_1_2(cluster: Cluster, registry: Registry):
+    """
+    Upgrading a cluster which has not run the 26.2.1 catalog block creates
+    `proc_raft_transfer_leader` on every instance.
+    """
+
+    executable = registry.get(Version("26.1.2"))
+    assert executable is not None
+
+    cluster.deploy(executable=executable, instance_count=2, init_replication_factor=2)
+
+    leader = cluster.leader()
+    assert read_catalog_version(leader) == "26.1.1"
+    for instance in cluster.instances:
+        assert instance.call("box.space._func.index.name:select", [".proc_raft_transfer_leader"]) == []
+
+    current = registry.get(VersionAlias.CURRENT)
+    assert current is not None
+    cluster.change_executable(current)
+    wait_catalog_upgraded(cluster, "26.1.7")
+
+    for instance in cluster.instances:
+        [func] = instance.call("box.space._func.index.name:select", [".proc_raft_transfer_leader"])
+        assert func[2] == ".proc_raft_transfer_leader"
