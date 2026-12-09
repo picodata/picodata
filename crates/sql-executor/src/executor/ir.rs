@@ -789,10 +789,7 @@ impl ExecutionPlan {
             Snapshot::Latest => self.get_ir_plan().get_const_list(top_id, snapshot),
         };
         let mut params = Vec::with_capacity(constant_ids.len());
-        for (num, const_id) in constant_ids.iter().enumerate() {
-            let _: u16 = (num + 1).try_into().map_err(|_| {
-                SbroadError::Other(format_smolstr!("too many parameters in local sql: {num}"))
-            })?;
+        for const_id in &constant_ids {
             params.push(self.get_ir_plan().as_const_value_ref(*const_id)?.clone());
         }
         if let Some(filter) = &self.bucket_filter {
@@ -806,6 +803,13 @@ impl ExecutionPlan {
         if shape.has_global_read_flag {
             params.push(Value::Boolean(!self.skips_global_reads));
         }
+        // The bucket filter and the flag are placeholders too.
+        let _: u16 = params.len().try_into().map_err(|_| {
+            SbroadError::Other(format_smolstr!(
+                "too many parameters in local sql: {}",
+                params.len()
+            ))
+        })?;
         Ok(LocalSqlParams {
             constant_ids,
             params,

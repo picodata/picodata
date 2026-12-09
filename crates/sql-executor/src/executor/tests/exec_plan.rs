@@ -841,6 +841,23 @@ fn global_aggregate_is_behind_limit() {
 }
 
 #[test]
+fn global_read_flag_is_a_parameter() {
+    // 65535 constants still fit the placeholder numbers, the flag does not.
+    let values = (1..=u16::MAX).map(|v| v.to_string()).collect::<Vec<_>>();
+    let sql = format!(
+        r#"SELECT "a" FROM "global_t" WHERE "a" IN ({})
+        UNION ALL SELECT "e" FROM "t2""#,
+        values.join(", ")
+    );
+    let coordinator = RouterRuntimeMock::new();
+    let query = ExecutingQuery::from_text_and_params(&coordinator, &sql, vec![]).unwrap();
+    let plan = query.get_exec_plan();
+    let top_id = plan.get_ir_plan().get_top().unwrap();
+    let err = plan.local_sql_params(top_id, Snapshot::Oldest).unwrap_err();
+    assert_eq!(err.to_string(), "too many parameters in local sql: 65536");
+}
+
+#[test]
 fn global_union_all() {
     let sql = r#"SELECT "a", "b" from "global_t" union all select "e", "f" from "t2""#;
     let mut coordinator = RouterRuntimeMock::new();
