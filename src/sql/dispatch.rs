@@ -438,18 +438,19 @@ fn add_refs(
         let call = node
             .sql_pool
             .call_with_args(master, "pico.dispatch.lref.add", args, timeout);
-        async move { (*rs, call.await) }
+        async move {
+            call.await
+                .map_err(|e| e.to_string())
+                .and_then(|response| check_ref_add_response(&response))
+                .map_err(|e| {
+                    SbroadError::DispatchError(format_smolstr!(
+                        "failed to add bucket reference on replicaset {rs}: {e}"
+                    ))
+                })
+        }
     });
-    for (rs, result) in fiber::block_on(futures::future::join_all(calls)) {
-        result
-            .map_err(|e| e.to_string())
-            .and_then(|response| check_ref_add_response(&response))
-            .map_err(|e| {
-                SbroadError::DispatchError(format_smolstr!(
-                    "failed to add bucket reference on replicaset {rs}: {e}"
-                ))
-            })?;
-    }
+    // The first failure fails the dispatch at once.
+    fiber::block_on(futures::future::try_join_all(calls))?;
     Ok(())
 }
 
@@ -482,6 +483,10 @@ fn delete_refs(
 
 /// Sends `.proc_sql_execute` requests to all targets at once and waits for
 /// all the responses.
+///
+/// The first request that fails, or whose `pcall` on the storage fails, fails
+/// the dispatch at once, without waiting for the other replicasets. Their
+/// requests still run on the storages.
 fn execute_remotely<'a>(
     node: &node::Node,
     requests: &[(&'a str, &Tuple)],
@@ -507,18 +512,22 @@ fn execute_remotely<'a>(
             Ok(RequestArgs::SqlExecute(args)),
             timeout,
         );
-        async move { (rs, call.await) }
+        async move {
+            let response = call.await.map_err(|e| {
+                SbroadError::DispatchError(format_smolstr!(
+                    "failed to execute SQL request on replicaset {rs}: {e}"
+                ))
+            })?;
+            if pcall_mp_process(response.data()).is_err() {
+                return Err(SbroadError::DispatchError(format_smolstr!(
+                    "Remote call on replicaset {rs} returned an error: {}",
+                    pcall_error(response.data()),
+                )));
+            }
+            Ok((rs, response))
+        }
     });
-    let mut responses = Vec::with_capacity(requests.len());
-    for (rs, result) in fiber::block_on(futures::future::join_all(calls)) {
-        let response = result.map_err(|e| {
-            SbroadError::DispatchError(format_smolstr!(
-                "failed to execute SQL request on replicaset {rs}: {e}"
-            ))
-        })?;
-        responses.push((rs, response));
-    }
-    Ok(responses)
+    fiber::block_on(futures::future::try_join_all(calls))
 }
 
 /// Executes SQL requests on remote replicasets, one request per replicaset.
@@ -573,21 +582,9 @@ fn remote_dispatch<'a>(
         delete_refs(node, &targets, rid, sid, deadline);
         return Err(e);
     }
-    let result = execute_remotely(node, requests, &targets, rid, sid, false, deadline).and_then(
-        |responses| {
-            // A failed pcall may leave a ref behind, e.g. when `lref.use`
-            // fails, so it must fail the dispatch to delete the refs.
-            for (rs, response) in &responses {
-                if pcall_mp_process(response.data()).is_err() {
-                    return Err(SbroadError::DispatchError(format_smolstr!(
-                        "Remote call on replicaset {rs} returned an error: {}",
-                        pcall_error(response.data()),
-                    )));
-                }
-            }
-            Ok(responses)
-        },
-    );
+    // A failed pcall may leave a ref behind, e.g. when `lref.use` fails, and
+    // it fails the dispatch, so the refs are deleted.
+    let result = execute_remotely(node, requests, &targets, rid, sid, false, deadline);
     if result.is_err() {
         delete_refs(node, &targets, rid, sid, deadline);
     }
@@ -1758,6 +1755,56 @@ mod tests {
         assert!(timeout > 0.0 && timeout <= 2.0, "{timeout}");
         assert_eq!((rid, sid.as_str(), need_ref), (7, "sid", true));
         assert_eq!(data, (1, "plan".into()));
+    }
+
+    /// The first failed request fails the dispatch at once, without waiting
+    /// for the response of the other replicaset.
+    #[::tarantool::test]
+    fn execute_remotely_fails_on_first_error() {
+        use crate::traft::error::Error;
+
+        let node = node::Node::for_tests();
+        let mailbox = node.sql_pool.test_override.as_ref().unwrap();
+        let plan = Tuple::new(&(1,)).unwrap();
+        let cases = [
+            (
+                Err(Error::other("connection closed")),
+                "failed to execute SQL request on replicaset rs1: connection closed",
+            ),
+            (
+                Ok(Tuple::new(&(false, "boom")).unwrap()),
+                r#"Remote call on replicaset rs1 returned an error: [false,"boom"]"#,
+            ),
+        ];
+        for (failure, expected) in cases {
+            let result = Rc::new(RefCell::new(None));
+            let dispatch = fiber::start({
+                let (result, plan) = (result.clone(), plan.clone());
+                move || {
+                    let requests = [("rs1", &plan), ("rs2", &plan)];
+                    let targets = [InstanceName::from("i1"), InstanceName::from("i2")];
+                    let deadline = Instant::now_fiber().saturating_add(Duration::from_secs(60));
+                    let r = execute_remotely(node, &requests, &targets, 1, "sid", true, deadline);
+                    *result.borrow_mut() = Some(r.map(|_| ()).map_err(|e| e.to_string()));
+                }
+            });
+
+            let mut sent = mailbox.try_receive_all();
+            assert_eq!(sent.len(), 2);
+            let (_, slow) = sent.pop().unwrap();
+            let (_, failed) = sent.pop().unwrap();
+            failed.on_result.handle(failure);
+            for _ in 0..100 {
+                if result.borrow().is_some() {
+                    break;
+                }
+                fiber::sleep(Duration::from_millis(10));
+            }
+            let result = result.take().expect("the dispatch waits for rs2");
+            assert_eq!(result.unwrap_err(), expected);
+            dispatch.join();
+            drop(slow);
+        }
     }
 
     /// A request may wait for its connection, so the storage gets the time
