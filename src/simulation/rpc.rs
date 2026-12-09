@@ -17,6 +17,7 @@ use std::future::Future;
 use std::rc::Rc;
 use std::time::Duration;
 use tarantool::tuple::Decode;
+use tarantool::tuple::ToTupleBuffer;
 
 ////////////////////////////////////////////////////////////////////////////////
 // types
@@ -178,6 +179,9 @@ pub fn spawn_rpc_handler(instance: &Rc<PretendInstance>, rpc_request: RpcRequest
 /// [`Platform::do_rpc`](crate::simulation::platform::Platform::do_rpc), and the reason the simulation exercises the
 /// real `proc_*_impl` bodies rather than a model of them.
 fn run_pretend_rpc_handler(platform: &PretendInstance, rpc_request: &Request) -> Result<Tuple> {
+    // The simulated procedures take arguments encoded in advance, so this
+    // only takes them out of `RequestArgs::Buffer`.
+    let args = rpc_request.args.to_tuple_buffer()?;
     macro_rules! do_rpc_handler {
         ($( $proc_name:path => $proc_impl:path, )*) => {
             $(
@@ -192,7 +196,7 @@ fn run_pretend_rpc_handler(platform: &PretendInstance, rpc_request: &Request) ->
                 // `impl Encode` data, and does the necessary dirty work to
                 // call the proc and extract the returned value from the port.
                 if rpc_request.proc == proc_name!($proc_name) {
-                    let req = Decode::decode(rpc_request.args.as_ref())?;
+                    let req = Decode::decode(args.as_ref())?;
                     let res = $proc_impl(platform, &req)?;
                     // Note the 1-tuple: iproto wraps a stored procedure's
                     // return value into a single-element array, which is
@@ -209,8 +213,5 @@ fn run_pretend_rpc_handler(platform: &PretendInstance, rpc_request: &Request) ->
         proc_resharding_confirm_no_read_refs => resharder::receiver::proc_resharding_confirm_no_read_refs_impl,
     }
 
-    unreachable!(
-        "unexpected RPC {}, {:?}",
-        rpc_request.proc, rpc_request.args
-    );
+    unreachable!("unexpected RPC {}, {:?}", rpc_request.proc, args);
 }

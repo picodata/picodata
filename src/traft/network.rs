@@ -5,6 +5,7 @@ use crate::mailbox::Mailbox;
 use crate::reachability::InstanceReachabilityManagerRef;
 use crate::rpc;
 use crate::schema::ADMIN_ID;
+use crate::sql::dispatch::{RefAddArgs, SqlExecuteArgs};
 use crate::storage::{Catalog, Instances, PeerAddresses};
 use crate::tlog;
 use crate::tlog_ratelimited;
@@ -89,16 +90,44 @@ impl Default for WorkerOptions {
 
 pub struct Request {
     pub proc: &'static str,
-    pub args: TupleBuffer,
+    pub args: RequestArgs,
     pub deadline: Instant,
     pub on_result: OnRequestResult,
+}
+
+/// The arguments of a [`Request`]. The worker encodes them straight into the
+/// send buffer of the connection.
+pub enum RequestArgs {
+    /// Arguments encoded in advance.
+    Buffer(TupleBuffer),
+    /// The arguments of `.proc_sql_execute`, which refer to the plan instead
+    /// of copying it.
+    SqlExecute(SqlExecuteArgs),
+    /// The arguments of `pico.dispatch.lref.add`.
+    RefAdd(RefAddArgs),
+}
+
+impl From<TupleBuffer> for RequestArgs {
+    fn from(args: TupleBuffer) -> Self {
+        Self::Buffer(args)
+    }
+}
+
+impl ToTupleBuffer for RequestArgs {
+    fn write_tuple_data(&self, w: &mut impl std::io::Write) -> tarantool::Result<()> {
+        match self {
+            Self::Buffer(args) => args.write_tuple_data(w),
+            Self::SqlExecute(args) => args.write_tuple_data(w),
+            Self::RefAdd(args) => args.write_tuple_data(w),
+        }
+    }
 }
 
 impl Request {
     #[inline(always)]
     pub fn with_callback<H>(
         proc: &'static str,
-        args: TupleBuffer,
+        args: impl Into<RequestArgs>,
         on_result: H,
         deadline: Instant,
     ) -> Self
@@ -107,7 +136,7 @@ impl Request {
     {
         Self {
             proc,
-            args,
+            args: args.into(),
             deadline,
             on_result: OnRequestResult::Callback(Box::new(on_result)),
         }
@@ -117,7 +146,7 @@ impl Request {
     fn raft_msg(proc: &'static str, args: TupleBuffer, deadline: Instant) -> Self {
         Self {
             proc,
-            args,
+            args: args.into(),
             deadline,
             on_result: OnRequestResult::ReportUnreachable,
         }
@@ -449,15 +478,13 @@ impl PoolWorker {
 
     /// Same as [`Self::rpc_raw`], but passes the whole IPROTO return tuple to
     /// `cb`, however many values the procedure returned.
-    pub fn rpc_raw_response<Args>(
+    pub fn rpc_raw_response(
         &self,
         proc: &'static str,
-        args: &Args,
+        args: tarantool::Result<RequestArgs>,
         timeout: Duration,
         cb: impl FnOnce(Result<Tuple>) + 'static,
-    ) where
-        Args: ToTupleBuffer + ?Sized,
-    {
+    ) {
         let Some(request) = prepare_raw_response_request(proc, args, timeout, cb) else {
             // The error is already passed to the callback
             return;
@@ -518,16 +545,13 @@ where
     Some(request)
 }
 
-fn prepare_raw_response_request<Args>(
+fn prepare_raw_response_request(
     proc: &'static str,
-    args: &Args,
+    args: tarantool::Result<RequestArgs>,
     timeout: Duration,
     cb: impl FnOnce(Result<Tuple>) + 'static,
-) -> Option<Request>
-where
-    Args: ToTupleBuffer + ?Sized,
-{
-    let args = unwrap_ok_or!(args.to_tuple_buffer(),
+) -> Option<Request> {
+    let args = unwrap_ok_or!(args,
         Err(e) => {
             // Send the encoding error into the callback so that it's received
             // where the response is expected
@@ -826,6 +850,18 @@ impl ConnectionPool {
     where
         Args: ToTupleBuffer + ?Sized,
     {
+        self.call_with_args(id, proc, args.to_tuple_buffer().map(Into::into), timeout)
+    }
+
+    /// Same as [`Self::call_raw_response`], but takes the arguments as they
+    /// are: the worker encodes them straight into the send buffer.
+    pub fn call_with_args(
+        &self,
+        id: &impl IdOfInstance,
+        proc: &'static str,
+        args: tarantool::Result<RequestArgs>,
+        timeout: Duration,
+    ) -> impl Future<Output = Result<Tuple>> {
         let (tx, mut rx) = oneshot::channel();
 
         let on_response = move |res| {
@@ -902,16 +938,14 @@ fn handle_test_override<Args, Response>(
 }
 
 #[cold]
-fn handle_test_override_raw_response<Args>(
+fn handle_test_override_raw_response(
     test_override: &OverrideChannel,
     id: &impl IdOfInstance,
     proc: &'static str,
-    args: &Args,
+    args: tarantool::Result<RequestArgs>,
     timeout: Duration,
     cb: impl FnOnce(Result<Tuple>) + 'static,
-) where
-    Args: ToTupleBuffer + ?Sized,
-{
+) {
     let id = id.clone().into_raft_id_or_name();
     let Some(request) = prepare_raw_response_request(proc, args, timeout, cb) else {
         // The error is already passed to the callback

@@ -15,6 +15,7 @@ use crate::sql::lua::{
     replicaset_read_candidates, replicasets_from_tier, sched_ref_end, sql_lua_state, PooledLua,
 };
 use crate::sql::router::catalog_cache;
+use crate::traft::network::RequestArgs;
 use crate::traft::node;
 use crate::util::MpValueAsJson;
 use crate::vshard;
@@ -62,7 +63,7 @@ use tarantool::fiber::Mutex;
 use tarantool::session::with_su;
 use tarantool::space::SpaceId;
 use tarantool::time::Instant;
-use tarantool::tuple::{ToTupleBuffer, Tuple, TupleBuffer, TupleBuilder};
+use tarantool::tuple::{ToTupleBuffer, Tuple, TupleBuilder};
 
 pub type SqlResult<T> = Result<T, SbroadError>;
 
@@ -252,34 +253,54 @@ fn next_router_ref_rid() -> i64 {
 }
 
 /// The arguments of `.proc_sql_execute`: `[timeout, rid, sid, need_ref, data]`.
-struct SqlExecuteArgs<'a> {
-    timeout: Duration,
+///
+/// They hold the protocol message by reference, and the pool writes it
+/// straight into the send buffer of each connection. The timeout is the time
+/// left till the deadline when they are written: a request may wait for its
+/// connection first, and the storage must not outlive the router's deadline.
+pub struct SqlExecuteArgs {
+    deadline: Instant,
     rid: i64,
-    sid: &'a str,
+    sid: &'static str,
     need_ref: bool,
     /// The protocol message, a tuple itself.
-    data: &'a Tuple,
+    data: Tuple,
 }
 
-impl ToTupleBuffer for SqlExecuteArgs<'_> {
-    fn to_tuple_buffer(&self) -> tarantool::Result<TupleBuffer> {
-        // The array header and the scalars take at most 32 bytes besides `sid`.
-        // The default implementation starts with 128 bytes and would copy
-        // the plan again on every reallocation.
-        let mut buf = Vec::with_capacity(32 + self.sid.len() + self.data.bsize());
-        self.write_tuple_data(&mut buf)?;
-        TupleBuffer::try_from_vec(buf)
-    }
-
+impl ToTupleBuffer for SqlExecuteArgs {
     fn write_tuple_data(&self, w: &mut impl std::io::Write) -> tarantool::Result<()> {
         write_array_len(w, 5)?;
-        write_f64(w, self.timeout.as_secs_f64())?;
+        write_f64(w, time_left(self.deadline))?;
         write_sint(w, self.rid)?;
         write_str(w, self.sid)?;
         write_bool(w, self.need_ref)?;
         w.write_all(self.data.data())?;
         Ok(())
     }
+}
+
+/// The arguments of `pico.dispatch.lref.add`: `[rid, sid, timeout]`, with the
+/// timeout counted when they are written, as in [`SqlExecuteArgs`]: the ref
+/// must expire by the router's deadline.
+pub struct RefAddArgs {
+    rid: i64,
+    sid: &'static str,
+    deadline: Instant,
+}
+
+impl ToTupleBuffer for RefAddArgs {
+    fn write_tuple_data(&self, w: &mut impl std::io::Write) -> tarantool::Result<()> {
+        write_array_len(w, 3)?;
+        write_sint(w, self.rid)?;
+        write_str(w, self.sid)?;
+        write_f64(w, time_left(self.deadline))?;
+        Ok(())
+    }
+}
+
+/// Seconds left till `deadline`, zero once it has passed.
+fn time_left(deadline: Instant) -> f64 {
+    deadline.duration_since(Instant::now_fiber()).as_secs_f64()
 }
 
 fn dispatch_error(e: impl std::fmt::Display) -> SbroadError {
@@ -407,15 +428,16 @@ fn add_refs(
     replicasets: &[&str],
     masters: &[InstanceName],
     rid: i64,
-    sid: &str,
+    sid: &'static str,
     deadline: Instant,
 ) -> SqlResult<()> {
     let timeout = remaining_timeout(deadline)?;
-    let args = (rid, sid, timeout.as_secs_f64());
     let calls = replicasets.iter().zip(masters).map(|(rs, master)| {
-        let call =
-            node.sql_pool
-                .call_raw_response(master, "pico.dispatch.lref.add", &args, timeout);
+        let args = RefAddArgs { rid, sid, deadline };
+        let args = Ok(RequestArgs::RefAdd(args));
+        let call = node
+            .sql_pool
+            .call_with_args(master, "pico.dispatch.lref.add", args, timeout);
         async move { (*rs, call.await) }
     });
     for (rs, result) in fiber::block_on(futures::future::join_all(calls)) {
@@ -465,24 +487,24 @@ fn execute_remotely<'a>(
     requests: &[(&'a str, &Tuple)],
     targets: &[InstanceName],
     rid: i64,
-    sid: &str,
+    sid: &'static str,
     need_ref: bool,
     deadline: Instant,
 ) -> SqlResult<RemoteResponses<'a>> {
     let timeout = remaining_timeout(deadline)?;
     let calls = requests.iter().zip(targets).map(|(&(rs, data), target)| {
         let args = SqlExecuteArgs {
-            timeout,
+            deadline,
             rid,
             sid,
             need_ref,
-            data,
+            data: data.clone(),
         };
         // `.proc_sql_execute` returns two values, `call_raw` accepts one.
-        let call = node.sql_pool.call_raw_response(
+        let call = node.sql_pool.call_with_args(
             target,
             crate::proc_name!(crate::sql::proc_sql_execute),
-            &args,
+            Ok(RequestArgs::SqlExecute(args)),
             timeout,
         );
         async move { (rs, call.await) }
@@ -1697,4 +1719,76 @@ fn msgpack_decode(bytes: &[u8]) -> Result<String, String> {
     let mut cur = Cursor::new(bytes);
     let v: rmpv::Value = rmpv::decode::read_value(&mut cur).map_err(|e| format!("{e}"))?;
     serde_json::to_string(&MpValueAsJson(&v)).map_err(|e| format!("{e}"))
+}
+
+mod tests {
+    use super::*;
+    use crate::traft::network::ConnectionPool;
+
+    /// The pool queues the arguments of `.proc_sql_execute` with the plan
+    /// tuple itself, not a copy, and encodes them in the usual form.
+    #[::tarantool::test]
+    fn sql_execute_args_keep_the_plan() {
+        let node = node::Node::for_tests();
+        let pool = ConnectionPool::for_tests(node.storage.clone(), Default::default());
+        let plan = Tuple::new(&(1, "plan")).unwrap();
+        let args = SqlExecuteArgs {
+            deadline: Instant::now_fiber().saturating_add(Duration::from_secs(2)),
+            rid: 7,
+            sid: "sid",
+            need_ref: true,
+            data: plan.clone(),
+        };
+        let timeout = Duration::from_secs(1);
+        let args = Ok(RequestArgs::SqlExecute(args));
+        let _response = pool.call_with_args(&1u64, ".proc_sql_execute", args, timeout);
+
+        let mut requests = pool.test_override.as_ref().unwrap().try_receive_all();
+        assert_eq!(requests.len(), 1);
+        let (_, request) = requests.pop().unwrap();
+        let RequestArgs::SqlExecute(args) = &request.args else {
+            panic!("the arguments are encoded in advance");
+        };
+        assert_eq!(args.data.as_ptr(), plan.as_ptr());
+
+        let mut encoded = Vec::new();
+        request.args.write_tuple_data(&mut encoded).unwrap();
+        let (timeout, rid, sid, need_ref, data): (f64, i64, String, bool, (u8, String)) =
+            rmp_serde::from_slice(&encoded).unwrap();
+        assert!(timeout > 0.0 && timeout <= 2.0, "{timeout}");
+        assert_eq!((rid, sid.as_str(), need_ref), (7, "sid", true));
+        assert_eq!(data, (1, "plan".into()));
+    }
+
+    /// A request may wait for its connection, so the storage gets the time
+    /// left when the arguments are written, not when the request is made.
+    #[::tarantool::test]
+    fn dispatch_args_count_timeout_when_written() {
+        let deadline = Instant::now_fiber().saturating_add(Duration::from_secs(2));
+        let execute = RequestArgs::SqlExecute(SqlExecuteArgs {
+            deadline,
+            rid: 7,
+            sid: "sid",
+            need_ref: false,
+            data: Tuple::new(&(1,)).unwrap(),
+        });
+        let ref_add = RequestArgs::RefAdd(RefAddArgs {
+            rid: 7,
+            sid: "sid",
+            deadline,
+        });
+        fiber::sleep(Duration::from_millis(200));
+
+        let mut encoded = Vec::new();
+        execute.write_tuple_data(&mut encoded).unwrap();
+        let (timeout, ..): (f64, i64, String, bool, (u8,)) =
+            rmp_serde::from_slice(&encoded).unwrap();
+        assert!(timeout > 0.0 && timeout <= 1.8, "{timeout}");
+
+        encoded.clear();
+        ref_add.write_tuple_data(&mut encoded).unwrap();
+        let (rid, sid, timeout): (i64, String, f64) = rmp_serde::from_slice(&encoded).unwrap();
+        assert_eq!((rid, sid.as_str()), (7, "sid"));
+        assert!(timeout > 0.0 && timeout <= 1.8, "{timeout}");
+    }
 }
