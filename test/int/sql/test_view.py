@@ -432,7 +432,7 @@ def test_view_works_again_when_its_table_is_back(cluster: Cluster):
 
 
 def test_cached_view_follows_views_it_references(cluster: Cluster):
-    i1, i2 = cluster.deploy(instance_count=2)
+    i1, i2 = cluster.deploy(instance_count=2, init_replication_factor=2)
     allow_view_ddl(i1, i2)
     create_tables(i1)
 
