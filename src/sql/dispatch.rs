@@ -404,15 +404,16 @@ fn replicaset_target(
     read_preference: ReadPreference,
     deadline: Instant,
 ) -> SqlResult<RaftId> {
+    let wait_for_replica = match read_preference {
+        // The master is the target even if vshard has not connected to it
+        // yet: the pool connects on the first request, retrying until the
+        // deadline if the master refuses, e.g. while it restarts.
+        ReadPreference::Leader => return replicaset_master(node, replicaset_uuid),
+        ReadPreference::Replica => true,
+        ReadPreference::Any => false,
+    };
     loop {
         let master = replicaset_master(node, replicaset_uuid)?;
-        if read_preference == ReadPreference::Leader {
-            // The master is the target even if vshard has not connected to
-            // it yet: the pool connects on the first request, retrying until
-            // the deadline if the master refuses, e.g. while it restarts.
-            return Ok(master);
-        }
-
         let thread = lua.get_or_insert_with(sql_lua_state);
         let names = replicaset_read_candidates(thread, replicaset_uuid, tier).map_err(|e| {
             SbroadError::DispatchError(format_smolstr!(
@@ -438,7 +439,7 @@ fn replicaset_target(
             }
         }
 
-        if read_preference == ReadPreference::Any {
+        if !wait_for_replica {
             return Ok(master);
         }
         let remaining = deadline.duration_since(Instant::now_fiber());
