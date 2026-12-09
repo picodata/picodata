@@ -109,6 +109,7 @@ pub(crate) enum ApiError {
 
 impl From<crate::traft::error::Error> for HttpResponse {
     fn from(value: crate::traft::error::Error) -> Self {
+        crate::tlog!(Error, "HTTP API request failed: {value}");
         let body = ErrorResponse {
             error: String::from("error"),
             error_message: value.to_string(),
@@ -146,10 +147,13 @@ where
     let response: HttpResponse = match result {
         Ok(res) => match serde_json::to_string(&res) {
             Ok(body) => HttpResponse::to_json_response(StatusCode::OK, body),
-            Err(err) => HttpResponse::to_json_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!(r#"{{"error":"{err}","errorMessage":"Internal error"}}"#),
-            ),
+            Err(err) => {
+                crate::tlog!(Error, "failed to serialize HTTP API response: {err}");
+                HttpResponse::to_json_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!(r#"{{"error":"{err}","errorMessage":"Internal error"}}"#),
+                )
+            }
         },
         Err(err) => err.into(),
     };

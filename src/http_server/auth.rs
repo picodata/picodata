@@ -83,6 +83,9 @@ type AuthResult<T> = std::result::Result<T, AuthError>;
 impl From<AuthError> for HttpResponse {
     fn from(value: AuthError) -> Self {
         let status = value.status_code();
+        if status == StatusCode::INTERNAL_SERVER_ERROR {
+            crate::tlog!(Error, "HTTP API authentication failed: {value}");
+        }
         let body = ErrorResponse {
             error: value.error_type(),
             error_message: value.error_msg(),
