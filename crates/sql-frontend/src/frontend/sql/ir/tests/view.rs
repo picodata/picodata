@@ -3,10 +3,19 @@
 //! the plan of a view from its query text each time.
 
 use crate::errors::{Entity, SbroadError};
-use crate::frontend::sql::{build_view_plan, check_view_query_lists_columns, transform_into_plan};
+use crate::frontend::sql::ast_new::RawAst;
+use crate::frontend::sql::{
+    build_view_plan, check_view_query_lists_columns, transform_into_plan, transform_into_plan_old,
+    Ast,
+};
+use crate::ir::function::Function;
+use crate::ir::metadata::Metadata;
 use crate::ir::node::{ddl::Ddl, CreateView, DropView};
-use crate::ir::Plan;
+use crate::ir::relation::Table;
+use crate::ir::tree::traversal::PostOrder;
+use crate::ir::{ExplainOptions, Plan};
 use pretty_assertions::assert_eq;
+use sql_ast_new_to_ir::AstTranslator;
 use sql_executor::executor::engine::mock::RouterConfigurationMock;
 use sql_explain::explain::explain_logical;
 
@@ -35,13 +44,40 @@ fn metadata() -> RouterConfigurationMock {
         )
         .with_view("values_view", r#"VALUES (1, 2)"#, &["p", "q"])
         .with_view("bv", r#"SELECT "a", "bucket_id" FROM "t""#, &[])
+        .with_view("untyped", r#"SELECT NULL AS x, "a" FROM "t""#, &[])
 }
 
+/// The plan of `sql` from the new pipeline.
+fn new_pipeline(sql: &str, metadata: &impl Metadata) -> Result<Plan, SbroadError> {
+    Ok(RawAst::new(sql)?.analyze(metadata, &[])?.translate()?)
+}
+
+/// The optimized plan of `explain (logical) <query>` from the old pipeline.
+/// The new one does not parse EXPLAIN: it plans the query itself and must give
+/// the same plan, with no node left marked as copied from a view.
 fn optimized(sql: &str) -> Plan {
-    let mut plan = transform_into_plan(sql, &[], &metadata()).unwrap();
-    plan.bind_params(vec![], Default::default()).unwrap();
-    plan.optimize().unwrap();
-    plan
+    let optimize = |plan: Result<Plan, SbroadError>| {
+        let mut plan = plan.unwrap_or_else(|e| panic!("{sql}: {e}"));
+        plan.bind_params(vec![], Default::default()).unwrap();
+        plan.optimize().unwrap();
+        plan
+    };
+    let old = optimize(transform_into_plan_old(sql, &[], &metadata()));
+    let query = sql.strip_prefix("explain (logical) ").unwrap();
+    let mut new = optimize(new_pipeline(query, &metadata()));
+    new.explain_options = ExplainOptions::Logical;
+    assert_eq!(
+        explain_logical(&new).unwrap(),
+        explain_logical(&old).unwrap(),
+        "{query}"
+    );
+    let mut nodes = PostOrder::new(
+        &new.nodes,
+        |id| new.subtree_iter(id),
+        new.get_top().unwrap(),
+    );
+    assert!(!nodes.any(|(id, _)| new.is_imported_node(id)), "{query}");
+    old
 }
 
 #[test]
@@ -269,6 +305,45 @@ fn view_tables_and_versions_reach_the_plan() {
     assert!(plan.relations.get("t").is_some());
     // The mock has no view ids, so the version map stays empty.
     assert!(plan.view_version_map.is_empty());
+}
+
+/// An untyped column of a view, as `NULL AS x`, is text, as it is when the
+/// query of the view is written in place as a subquery.
+#[test]
+fn untyped_view_column_is_text() {
+    let mut plan = new_pipeline(r#"SELECT x FROM untyped"#, &metadata()).unwrap();
+    plan.explain_options = ExplainOptions::Logical;
+    insta::assert_snapshot!(explain_logical(&plan).unwrap(), @"
+    projection (untyped.x::text -> x)
+      scan untyped
+        projection (NULL::unknown -> x, t.a::int -> a)
+          scan t
+    ");
+    let error = new_pipeline(r#"SELECT * FROM untyped WHERE x = 1"#, &metadata()).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "could not resolve operator overload for =(text, int)"
+    );
+}
+
+/// A failed table lookup is an error of the query, not a missing table that
+/// sends the lookup on to the views.
+#[test]
+fn failed_table_lookup_is_not_a_missing_table() {
+    struct BrokenCatalog;
+    impl Metadata for BrokenCatalog {
+        fn table(&self, _: &str) -> Result<Table, SbroadError> {
+            Err(SbroadError::Other("broken catalog".into()))
+        }
+        fn get_index_id(&self, _: &str, _: &str) -> Result<u32, SbroadError> {
+            unreachable!()
+        }
+        fn function(&self, _: &str) -> Result<&Function, SbroadError> {
+            unreachable!()
+        }
+    }
+    let error = new_pipeline(r#"SELECT * FROM "t""#, &BrokenCatalog).unwrap_err();
+    assert_eq!(error, SbroadError::Other("broken catalog".into()));
 }
 
 /// A CTE shadows a view with the same name.

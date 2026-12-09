@@ -53,9 +53,9 @@ use sql_ir::ir::node::expression::{Expression, MutExpression};
 use sql_ir::ir::node::relational::{MutRelational, Relational};
 use sql_ir::ir::node::{
     Alias, ArrayLiteral, BoolExpr, Bound, BoundType, CountAsterisk, CurrentUser, Frame as IrFrame,
-    FrameType as IrFrameType, IndexExpr, NodeId, Over, Projection, Reference,
-    ReferenceAsteriskSource, ReferenceTarget, ScalarFunction, SelectWithoutScan, SubQueryReference,
-    TimeParameters, Timestamp, Trim as IrTrim, Window,
+    FrameType as IrFrameType, IndexExpr, Node64, NodeId, Over, Projection, Reference,
+    ReferenceAsteriskSource, ReferenceTarget, ScalarFunction, ScanSubQuery, SelectWithoutScan,
+    SubQueryReference, TimeParameters, Timestamp, Trim as IrTrim, Window,
 };
 use sql_ir::ir::operator::{
     Bool, JoinKind as IrJoinKind, OrderByElement as IrOrderByElement, OrderByEntity, OrderByType,
@@ -193,6 +193,14 @@ impl<'q> AstTranslator<'q> for AnalyzedAst<'q> {
 
         // A generated name must not clash with any name of the query, as in the old pipeline.
         ctx.used_aliases.extend(ir.relations.tables.keys().cloned());
+        // The subqueries of the views copied into the plan, the views themselves included.
+        ctx.used_aliases
+            .extend(ir.nodes.iter64().filter_map(|node| match node {
+                Node64::ScanSubQuery(ScanSubQuery {
+                    alias: Some(alias), ..
+                }) => Some(alias.clone()),
+                _ => None,
+            }));
         let mut aliases = AliasGenerator::new(ctx.used_aliases);
         for id in ctx.unnamed_subqueries {
             let name = aliases.subquery_alias(&ir);
@@ -202,6 +210,8 @@ impl<'q> AstTranslator<'q> for AnalyzedAst<'q> {
         // The analyzer has checked the call and cast its arguments: lower it to subscripts.
         ir.desugar_json_extract_path();
         ir.set_tier()?;
+        // Only the build passes of the old pipeline read the nodes copied from views.
+        ir.forget_imported_nodes();
         Ok(ir)
     }
 }
@@ -1442,6 +1452,11 @@ impl<'q> NodeTranslator<'q> for TableFactor<'q, Analyzed> {
                     }
 
                     // Set scan node as a top node
+                    ir.set_top(scan_id)?;
+                }
+                AnalyzedCteOrTable::View(view) => {
+                    let name = self.alias.unwrap_or(view.name).take();
+                    let scan_id = ir.import_plan_as_sub_query(&view.plan, &name)?;
                     ir.set_top(scan_id)?;
                 }
             },

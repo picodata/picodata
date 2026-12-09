@@ -22,6 +22,7 @@
 
 use std::collections::HashSet;
 use std::fmt::{Display, Error, Formatter};
+use std::rc::Rc;
 
 use crate::error::{ast_invariant_err, AstResult};
 use crate::expr::{Expr, ExprInner, RawVar};
@@ -34,6 +35,7 @@ use crate::{write_sql_ident, Analyzed, AstState, Ident, NamedEntity, Raw, NONAME
 use smol_str::format_smolstr;
 use sql_ir::ir::relation::{Column, Table};
 use sql_ir::ir::types::DerivedType;
+use sql_ir::ir::Plan;
 use std::hash::{Hash, Hasher};
 
 pub struct TableExpression<'q, State: AstState<'q>> {
@@ -786,6 +788,16 @@ impl<'q, State: AstState<'q>> Render<'q, State> for OrdrByGrpByElem<'q, State> {
 pub enum AnalyzedCteOrTable {
     Cte { name: Ident, cte: CteRef },
     Table(Box<Table>),
+    View(Box<View>),
+}
+
+/// A view, read as a subquery named after it.
+pub struct View {
+    pub name: Ident,
+    /// The plan of the view query, as the metadata keeps it.
+    pub plan: Rc<Plan>,
+    /// The output columns of `plan`.
+    pub columns: Vec<Column>,
 }
 
 impl AnalyzedCteOrTable {
@@ -838,6 +850,7 @@ impl AnalyzedCteOrTable {
                     lookup_cte(cte, exclude_positions)
                 }),
             Self::Table(table) => columns_route(&table.columns, column_name, exclude_positions),
+            Self::View(view) => columns_route(&view.columns, column_name, exclude_positions),
         }
     }
 
@@ -852,12 +865,16 @@ impl AnalyzedCteOrTable {
                 .columns
                 .get(column_pos)
                 .map(|col| AttributeView::Column(col, None)),
+            Self::View(view) => view
+                .columns
+                .get(column_pos)
+                .map(|col| AttributeView::Column(col, None)),
         }
     }
 
     pub fn table(&self) -> Option<&Table> {
         match self {
-            Self::Cte { .. } => None,
+            Self::Cte { .. } | Self::View(_) => None,
             Self::Table(tbl) => Some(tbl),
         }
     }
@@ -887,6 +904,7 @@ impl NamedEntity for AnalyzedCteOrTable {
         match self {
             Self::Cte { name, .. } => Some(name.as_str()),
             Self::Table(tbl) => Some(&tbl.name),
+            Self::View(view) => Some(view.name.as_str()),
         }
     }
 }
@@ -896,6 +914,7 @@ impl Display for AnalyzedCteOrTable {
         match self {
             Self::Cte { name, .. } => write_sql_ident(f, name.as_str()),
             Self::Table(tbl) => write_sql_ident(f, &tbl.name),
+            Self::View(view) => write_sql_ident(f, view.name.as_str()),
         }
     }
 }
@@ -1232,6 +1251,7 @@ mod structural_eq {
                     x.offset == y.offset && scope.same(x.depth, y.depth)
                 }
                 (Self::Table(x), Self::Table(y)) => x.name == y.name,
+                (Self::View(x), Self::View(y)) => x.name == y.name,
                 _mismatched_shapes => false,
             }
         }

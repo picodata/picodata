@@ -258,6 +258,7 @@ impl<'q> ResolveAsterisk<'q> for AnalyzedCteOrTable {
         match self {
             Self::Cte { cte, .. } => asterisk_resolver.resolve_from_cte(*cte),
             Self::Table(table) => asterisk_resolver.resolve_from_columns(&table.columns),
+            Self::View(view) => asterisk_resolver.resolve_from_columns(&view.columns),
         }
     }
 }

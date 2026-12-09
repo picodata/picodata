@@ -31,14 +31,14 @@ use sql_ast_new_nodes::scope::{CteRef, Scope};
 use sql_ast_new_nodes::table_expression::{
     route_column, AnalyzedCteOrTable, AttributeView, BoundJoinUsingVar, BoundVar, ColumnRoute,
     From, FromEntry, GroupBy, IndexedBy, JoinKind, JoinUsingColumn, JoinedTable, OrdrByGrpByElem,
-    TableFactor, TableFactorInner, TableFunction,
+    TableFactor, TableFactorInner, TableFunction, View,
 };
 use sql_ast_new_nodes::{Analyzed, Ident, NamedEntity, Raw};
 use sql_ir::errors::{Entity, SbroadError};
 use sql_ir::ir::metadata::Metadata;
 use sql_ir::ir::relation::{Column, ColumnRole};
 use sql_ir::ir::table_function::{find_table_function, TableFunctionCall};
-use sql_ir::ir::types::UnrestrictedType;
+use sql_ir::ir::types::{DerivedType, UnrestrictedType};
 use sql_type_system::error::Error as TypeSystemError;
 use sql_type_system::expr::Type as TypeSystemType;
 use sql_type_system::type_system::FunctionKind;
@@ -145,8 +145,10 @@ impl<'q> Binder<'q> for TableFactor<'q, Raw> {
                     // above the one the CTE is defined at.
                     meta.binder.update_cte_lvl(cte.depth);
                     TableFactorInner::CteOrTable(AnalyzedCteOrTable::Cte { name, cte })
-                } else if let Ok(table) = meta.table(name.as_str()) {
+                } else if let Some(table) = meta.table(name.as_str())? {
                     TableFactorInner::CteOrTable(AnalyzedCteOrTable::Table(Box::new(table)))
+                } else if let Some(view) = bind_view(&name, meta)? {
+                    TableFactorInner::CteOrTable(AnalyzedCteOrTable::View(Box::new(view)))
                 } else {
                     return Err(semantic_err(format_smolstr!(
                         r#"relation "{}" does not exist"#,
@@ -181,6 +183,30 @@ impl<'q> Binder<'q> for TableFactor<'q, Raw> {
         };
         Ok(Self::BoundNode::from_parts(inner, alias, indexed_by))
     }
+}
+
+/// Bind the view `name`, or `None` when there is no such view. Its columns are
+/// the output of the plan the metadata keeps for it: the translator copies
+/// that plan into the query.
+fn bind_view<M: Metadata>(name: &Ident, meta: &AnalyzerCtx<'_, M>) -> AstResult<Option<View>> {
+    let Some(plan) = meta.view_plan(name.as_str())? else {
+        return Ok(None);
+    };
+    let columns = plan
+        .columns_of(plan.get_top()?)?
+        .map(|col| {
+            col.map(|col| {
+                // An untyped column, as `NULL AS x`, is text, as in a subquery.
+                let ty = DerivedType::new(col.r#type.get().unwrap_or(UnrestrictedType::String));
+                Column::new(&col.name, ty, ColumnRole::User, true)
+            })
+        })
+        .collect::<Result<_, _>>()?;
+    Ok(Some(View {
+        name: name.clone(),
+        plan,
+        columns,
+    }))
 }
 
 /// Bind a table function. Its arguments see the FROM entries bound before it.

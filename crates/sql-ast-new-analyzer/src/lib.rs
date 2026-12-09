@@ -40,12 +40,13 @@
 //! statement pushes its frame on entry, fills it with its WITH entries and
 //! then its analyzed FROM, and pops it on exit, and lookups scan
 //! innermost-outward. That one rule yields the scoping semantics: a CTE
-//! shadows a same-named table, and a subquery may reference columns of any
-//! enclosing query (correlation).
+//! shadows a same-named table or view, and a subquery may reference columns
+//! of any enclosing query (correlation).
 //!
-//! All three source kinds — tables, CTEs and FROM-subqueries — answer column
-//! lookups through the same [`AttributeView`] interface, so the consumers
-//! (column references, asterisk expansion) never care which kind they hit.
+//! All source kinds — tables, views, CTEs, FROM-subqueries and table
+//! functions — answer column lookups through the same [`AttributeView`]
+//! interface, so the consumers (column references, asterisk expansion) never
+//! care which kind they hit.
 //! What a reference resolves to is a [`BoundVar`]: the depth of the frame it
 //! resolved against, the FROM entry and the column, all by position. The frame
 //! stack is therefore also the [`Scope`] every positional reference is read
@@ -118,6 +119,7 @@ mod table_expression;
 mod window;
 
 use std::collections::HashSet;
+use std::rc::Rc;
 
 use smol_str::{format_smolstr, SmolStr};
 
@@ -133,11 +135,13 @@ use sql_ast_new_nodes::{
 
 use frame::{GroupingKeyMark, Stage, Stmt};
 
+use sql_ir::errors::SbroadErrorInner;
 use sql_ir::ir::function::{get_real_function_name, Function};
 use sql_ir::ir::metadata::Metadata;
 use sql_ir::ir::relation::Table;
 use sql_ir::ir::table_function::TableFunction;
 use sql_ir::ir::types::DerivedType;
+use sql_ir::ir::Plan;
 use sql_type_system::expr::Type as TypeSystemType;
 
 /// The generic `sql_type_system` machinery, instantiated for the new AST: node
@@ -210,8 +214,18 @@ impl<'q, M: Metadata> AnalyzerCtx<'q, M> {
         }
     }
 
-    pub(crate) fn table(&self, name: &str) -> AstResult<Table> {
-        self.metadata.table(name).map_err(AstErr::from)
+    /// The table `name`, or `None` when there is no such table.
+    pub(crate) fn table(&self, name: &str) -> AstResult<Option<Table>> {
+        match self.metadata.table(name) {
+            Ok(table) => Ok(Some(table)),
+            Err(e) if matches!(e.kind(), SbroadErrorInner::NotFound(..)) => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// The plan of the view `name`, or `None` when there is no such view.
+    pub(crate) fn view_plan(&self, name: &str) -> AstResult<Option<Rc<Plan>>> {
+        self.metadata.view_plan(name).map_err(AstErr::from)
     }
 
     pub(crate) fn index_id(&self, index_name: &str, table_name: &str) -> AstResult<u32> {
