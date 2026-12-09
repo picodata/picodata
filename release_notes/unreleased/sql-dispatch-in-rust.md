@@ -14,9 +14,14 @@
   once otherwise. Before, the router waited for all the replicas of the
   replicaset to connect. A query with `read_preference = replica` waits for
   such a replica until its timeout ([!3971]).
-- A failed connection to an instance now fails the query with
-  `failed to execute SQL request on replicaset <uuid>: <error>`, or with
+- An error of a part of a query now reads
+  `failed to execute SQL request on replicaset <uuid>: <error>`, or
   `failed to add bucket reference on replicaset <uuid>: <error>` for the refs
-  of a two-step query, instead of `Error on replicaset <uuid>: <error>`. The
-  query fails as soon as one replicaset fails, without waiting for the others
-  ([!3971]).
+  of a two-step query, instead of `Error on replicaset <uuid>: <error>`. That
+  holds for any error of the request: a failed connection, whose text now comes
+  from the Rust client, a timeout, and an error raised by the storage, e.g.
+  `retry is required: ...` or a failed bucket reference. The query fails as
+  soon as one replicaset fails, without waiting for the others.
+  A part of the query that still waits for the connection to its instance,
+  e.g. a restarting one, is then never sent, so no part of a DML starts after
+  the client has got the error ([!3971]).

@@ -207,6 +207,44 @@ def _sql_or_error(instance: Instance, query: str, *params):
         return e
 
 
+def test_failed_dispatch_does_not_send_waiting_parts(cluster: Cluster):
+    """
+    A DML over two replicasets fails at once on one of them while the master
+    of the other one restarts. The part that waits for the connection to the
+    restarting master is never sent: the client has got the error already, and
+    a retry of the DML must not meet the part applied behind its back.
+    """
+
+    router = cluster.add_instance(wait_online=True, replicaset_name="r1")
+    storage = cluster.add_instance(wait_online=True, replicaset_name="r2")
+    # A third voter keeps the Raft quorum while the storage is down.
+    cluster.add_instance(wait_online=True, replicaset_name="r3")
+    cluster.wait_until_buckets_balanced()
+
+    router.sql("CREATE TABLE test_dispatch (id INT PRIMARY KEY, value INT)")
+    values = ", ".join(f"({i}, {i})" for i in range(1, 101))
+    router.sql(f"INSERT INTO test_dispatch VALUES {values}")
+    # A key taken on the router's replicaset, and a free key on the storage.
+    taken = router.eval("return box.space.test_dispatch:select(nil, {limit = 1})[1].id")
+    free = storage.eval("return box.space.test_dispatch:select(nil, {limit = 1})[1].id")
+    # Also caches the route of the free key's bucket on the router.
+    assert router.sql("DELETE FROM test_dispatch WHERE id = ?", free) == {"row_count": 1}
+
+    storage.kill()
+    started = time.monotonic()
+    with pytest.raises(TarantoolError, match="Duplicate key exists"):
+        router.sql("INSERT INTO test_dispatch VALUES (?, 0), (?, 0)", taken, free, timeout=60)
+    # The query failed on the router's replicaset without waiting for the storage.
+    assert time.monotonic() - started < 10
+
+    storage.start()
+    storage.wait_online()
+    # A part sent on the first connection attempt after the restart would have
+    # run by now.
+    time.sleep(1)
+    assert router.sql("SELECT id FROM test_dispatch WHERE id = ?", free) == []
+
+
 def test_dispatch_follows_reused_instance_name(cluster: Cluster):
     """
     The name of an expelled instance may be given to a new one, with another

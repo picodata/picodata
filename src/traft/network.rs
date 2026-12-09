@@ -161,6 +161,10 @@ impl Request {
 
 pub enum OnRequestResult {
     Callback(Box<dyn FnOnce(Result<Tuple>)>),
+    /// The result goes to the future of [`ConnectionPool::call_with_args`].
+    /// Once the future is dropped, the request is abandoned: if it has not
+    /// been sent yet, it never is.
+    Reply(oneshot::Sender<Result<Tuple>>),
     ReportUnreachable,
 }
 
@@ -168,8 +172,22 @@ impl OnRequestResult {
     pub fn handle(self, result: Result<Tuple>) {
         match self {
             Self::Callback(cb) => cb(result),
+            Self::Reply(tx) => {
+                if tx.send(result).is_err() {
+                    tlog!(
+                        Debug,
+                        "rpc response ignored because caller dropped the future"
+                    )
+                }
+            }
             Self::ReportUnreachable => unreachable!(),
         }
+    }
+
+    /// Whether nobody waits for the result any more, e.g. the caller failed
+    /// on another request or its fiber was cancelled.
+    pub fn is_abandoned(&self) -> bool {
+        matches!(self, Self::Reply(tx) if tx.is_closed())
     }
 }
 
@@ -306,21 +324,44 @@ impl PoolWorker {
                 let client = client.clone();
                 let connect_retry_interval = options.connect_retry_interval;
                 let metrics = metrics.clone();
+                let Request {
+                    proc,
+                    args,
+                    deadline,
+                    on_result,
+                } = request;
                 futures.push_back((
                     client_ver,
                     fiber::clock(),
-                    request.on_result,
-                    Box::pin(
-                        async move {
+                    Box::pin(async move {
+                        // `Ok(None)` if the request was abandoned before being
+                        // sent. It is not sent then: it may be a DML, and its
+                        // caller has already reported the query failed.
+                        let result = async {
                             if let Some(interval) = connect_retry_interval {
                                 let reconnects = metrics.as_ref().map(|m| &m.reconnects_total);
-                                wait_connected(&client, interval, request.deadline, reconnects)
-                                    .await?;
+                                let is_abandoned = || on_result.is_abandoned();
+                                let connected = wait_connected(
+                                    &client,
+                                    interval,
+                                    deadline,
+                                    reconnects,
+                                    is_abandoned,
+                                )
+                                .await?;
+                                if !connected {
+                                    return Ok(None);
+                                }
                             }
-                            client.call(request.proc, &request.args).await
+                            if on_result.is_abandoned() {
+                                return Ok(None);
+                            }
+                            client.call(proc, &args).await.map(Some)
                         }
-                        .deadline(request.deadline),
-                    ),
+                        .deadline(deadline)
+                        .await;
+                        (on_result, result)
+                    }),
                 ));
             }
             if let Some(metrics) = &metrics {
@@ -334,10 +375,18 @@ impl PoolWorker {
                 let mut has_ready: bool = false;
                 let mut cursor = 0;
                 while cursor < futures.len() {
-                    let poll_result = Future::poll(futures[cursor].3.as_mut(), cx);
-                    if let Poll::Ready(result) = poll_result {
-                        let (client_ver, queued_at, on_result, _) =
-                            futures.remove(cursor).unwrap();
+                    let poll_result = Future::poll(futures[cursor].2.as_mut(), cx);
+                    if let Poll::Ready((on_result, result)) = poll_result {
+                        let (client_ver, queued_at, _) = futures.remove(cursor).unwrap();
+                        has_ready = true;
+
+                        let result = match result {
+                            Ok(Some(response)) => Ok(response),
+                            // Abandoned before being sent: nobody waits for
+                            // the result, and the connection showed nothing.
+                            Ok(None) => continue,
+                            Err(e) => Err(e),
+                        };
 
                         let is_connected;
                         match result {
@@ -372,8 +421,9 @@ impl PoolWorker {
                         }
 
                         match on_result {
-                            OnRequestResult::Callback(cb) => {
-                                cb(result.map_err(Error::from));
+                            on_result @ (OnRequestResult::Callback(_)
+                            | OnRequestResult::Reply(_)) => {
+                                on_result.handle(result.map_err(Error::from));
                             }
                             OnRequestResult::ReportUnreachable => {
                                 // The peer is up but has no raft node yet (it is still
@@ -411,7 +461,6 @@ impl PoolWorker {
                                 }
                             }
                         }
-                        has_ready = true;
                     } else {
                         cursor += 1;
                     }
@@ -505,16 +554,16 @@ impl PoolWorker {
     }
 
     /// Same as [`Self::rpc_raw`], but passes the whole IPROTO return tuple to
-    /// `cb`, however many values the procedure returned.
+    /// `on_result`, however many values the procedure returned.
     pub fn rpc_raw_response(
         &self,
         proc: &'static str,
         args: tarantool::Result<RequestArgs>,
         timeout: Duration,
-        cb: impl FnOnce(Result<Tuple>) + 'static,
+        on_result: OnRequestResult,
     ) {
-        let Some(request) = prepare_raw_response_request(proc, args, timeout, cb) else {
-            // The error is already passed to the callback
+        let Some(request) = prepare_raw_response_request(proc, args, timeout, on_result) else {
+            // The error is already passed to `on_result`
             return;
         };
         self.send_request(request);
@@ -577,23 +626,30 @@ fn prepare_raw_response_request(
     proc: &'static str,
     args: tarantool::Result<RequestArgs>,
     timeout: Duration,
-    cb: impl FnOnce(Result<Tuple>) + 'static,
+    on_result: OnRequestResult,
 ) -> Option<Request> {
     let args = unwrap_ok_or!(args,
         Err(e) => {
-            // Send the encoding error into the callback so that it's received
+            // Send the encoding error into `on_result` so that it's received
             // where the response is expected
-            cb(Err(e.into()));
+            on_result.handle(Err(e.into()));
             return None;
         }
     );
     let deadline = fiber::clock().saturating_add(timeout);
-    Some(Request::with_callback(proc, args, cb, deadline))
+    Some(Request {
+        proc,
+        args,
+        deadline,
+        on_result,
+    })
 }
 
 /// Waits until `client` is connected, retrying a failed connection attempt
-/// every `interval`. Returns the last connection error if the next attempt
-/// would be after `deadline`.
+/// every `interval`. Returns `Ok(true)` once connected, and `Ok(false)` if
+/// `is_abandoned` turns true between the attempts: nobody waits for the
+/// request any more, so it is not worth waiting for the peer. Returns the last
+/// connection error if the next attempt would be after `deadline`.
 ///
 /// An error means that the request has not been sent, so this is safe for any
 /// request, a DML one included. A request that fails after being sent is not
@@ -609,11 +665,12 @@ async fn wait_connected(
     interval: Duration,
     deadline: Instant,
     reconnects: Option<&prometheus::IntCounter>,
-) -> std::result::Result<(), ClientError> {
+    is_abandoned: impl Fn() -> bool,
+) -> std::result::Result<bool, ClientError> {
     let mut slept_on: Option<std::sync::Arc<::tarantool::error::Error>> = None;
     loop {
         let e = match client.ensure_connected().await {
-            Ok(()) => return Ok(()),
+            Ok(()) => return Ok(true),
             Err(ClientError::ConnectionClosed(e)) => e,
             Err(e) => return Err(e),
         };
@@ -635,6 +692,9 @@ async fn wait_connected(
         }
         slept_on = Some(e);
         fiber::r#async::sleep(interval).await;
+        if is_abandoned() {
+            return Ok(false);
+        }
     }
 }
 
@@ -872,21 +932,14 @@ impl ConnectionPool {
     /// Unlike [`Self::call_raw`], the procedure may return any number of
     /// values, and none of them is decoded. SQL dispatch uses it for
     /// `.proc_sql_execute`, which returns two values: `(pcall_ok, payload)`.
-    pub fn call_raw_response<Args>(
-        &self,
-        id: &impl IdOfInstance,
-        proc: &'static str,
-        args: &Args,
-        timeout: Duration,
-    ) -> impl Future<Output = Result<Tuple>>
-    where
-        Args: ToTupleBuffer + ?Sized,
-    {
-        self.call_with_args(id, proc, args.to_tuple_buffer().map(Into::into), timeout)
-    }
-
-    /// Same as [`Self::call_raw_response`], but takes the arguments as they
-    /// are: the worker encodes them straight into the send buffer.
+    /// The worker encodes `args` straight into the send buffer.
+    ///
+    /// The request is sent only while the returned future is alive. If the
+    /// future is dropped before the request is sent, e.g. while it waits for
+    /// the connection, the request is never sent: its caller has given up on
+    /// it and may have reported a failure already. A request sent already
+    /// runs on the peer to the end. To send a request without waiting for
+    /// its response, use [`Self::call_and_forget`].
     pub fn call_with_args(
         &self,
         id: &impl IdOfInstance,
@@ -895,29 +948,51 @@ impl ConnectionPool {
         timeout: Duration,
     ) -> impl Future<Output = Result<Tuple>> {
         let (tx, mut rx) = oneshot::channel();
-
-        let on_response = move |res| {
-            if tx.send(res).is_err() {
-                tlog!(
-                    Debug,
-                    "rpc response ignored because caller dropped the future"
-                )
-            }
-        };
-
-        if let Some(test_override) = &self.test_override {
-            handle_test_override_raw_response(test_override, id, proc, args, timeout, on_response);
-        } else {
-            match id.get_or_create_in(self) {
-                Ok(worker) => worker.rpc_raw_response(proc, args, timeout, on_response),
-                Err(e) => on_response(Err(e)),
-            }
-        }
+        self.send_raw_response(id, proc, args, timeout, OnRequestResult::Reply(tx));
 
         poll_fn(move |cx| {
             let rx = Pin::new(&mut rx);
             Future::poll(rx, cx).map(|r| r.unwrap_or_else(|_| Err(Error::other("disconnected"))))
         })
+    }
+
+    /// Call a stored procedure without waiting for its response. Unlike
+    /// a dropped future of [`Self::call_with_args`], the request is sent even
+    /// though nobody waits for it. A failure is only logged.
+    pub fn call_and_forget<Args>(
+        &self,
+        id: &impl IdOfInstance,
+        proc: &'static str,
+        args: &Args,
+        timeout: Duration,
+    ) where
+        Args: ToTupleBuffer + ?Sized,
+    {
+        let on_result = OnRequestResult::Callback(Box::new(move |result: Result<Tuple>| {
+            if let Err(e) = result {
+                tlog!(Debug, "unawaited call of {proc} failed: {e}");
+            }
+        }));
+        let args = args.to_tuple_buffer().map(Into::into);
+        self.send_raw_response(id, proc, args, timeout, on_result);
+    }
+
+    fn send_raw_response(
+        &self,
+        id: &impl IdOfInstance,
+        proc: &'static str,
+        args: tarantool::Result<RequestArgs>,
+        timeout: Duration,
+        on_result: OnRequestResult,
+    ) {
+        if let Some(test_override) = &self.test_override {
+            handle_test_override_raw_response(test_override, id, proc, args, timeout, on_result);
+            return;
+        }
+        match id.get_or_create_in(self) {
+            Ok(worker) => worker.rpc_raw_response(proc, args, timeout, on_result),
+            Err(e) => on_result.handle(Err(e)),
+        }
     }
 }
 
@@ -976,11 +1051,11 @@ fn handle_test_override_raw_response(
     proc: &'static str,
     args: tarantool::Result<RequestArgs>,
     timeout: Duration,
-    cb: impl FnOnce(Result<Tuple>) + 'static,
+    on_result: OnRequestResult,
 ) {
     let id = id.clone().into_raft_id_or_name();
-    let Some(request) = prepare_raw_response_request(proc, args, timeout, cb) else {
-        // The error is already passed to the callback
+    let Some(request) = prepare_raw_response_request(proc, args, timeout, on_result) else {
+        // The error is already passed to `on_result`
         return;
     };
     test_override.send((id, request));
@@ -1133,10 +1208,10 @@ mod tests {
             "{err}"
         );
 
-        let f = pool.call_raw_response(
+        let f = pool.call_with_args(
             &instance.raft_id,
             "test_stored_proc_raw_response",
-            &(1u32, 2u32),
+            (1u32, 2u32).to_tuple_buffer().map(Into::into),
             Duration::MAX,
         );
         let response = fiber::block_on(f).unwrap();
@@ -1234,16 +1309,12 @@ mod tests {
         assert_eq!(call().unwrap(), 3);
     }
 
-    /// With `connect_retry_interval`, a request to a peer that refuses
-    /// connections, e.g. while it restarts, waits for the peer within its
-    /// deadline. Without it, the request fails at once.
-    #[::tarantool::test]
-    fn call_retries_connection_until_peer_listens() {
+    /// A peer that refuses connections, as a restarting instance does, until
+    /// `test_proxy_listen()` starts a TCP proxy to this instance on its port.
+    fn refusing_peer() -> (&'static traft::node::Node, traft::Instance) {
         let l = tarantool::lua_state();
         let listen = test_util::listen_address();
         let (host, port) = listen.rsplit_once(':').unwrap();
-        // A port that refuses connections until `test_proxy_listen()` starts
-        // a TCP proxy to this instance on it.
         let proxy_port: u16 = l
             .eval_with(
                 r#"
@@ -1302,6 +1373,15 @@ mod tests {
         crate::preload_vshard();
         crate::init_sbroad();
         crate::init_stored_procedures();
+        (node, instance)
+    }
+
+    /// With `connect_retry_interval`, a request to a peer that refuses
+    /// connections, e.g. while it restarts, waits for the peer within its
+    /// deadline. Without it, the request fails at once.
+    #[::tarantool::test]
+    fn call_retries_connection_until_peer_listens() {
+        let (node, instance) = refusing_peer();
 
         let call = |pool: &ConnectionPool, timeout| {
             let f = pool.call_raw::<_, u32>(
@@ -1381,6 +1461,72 @@ mod tests {
             "{reconnects} in {waited:?}"
         );
         assert_eq!(metrics.requests_in_flight.get(), 0);
+    }
+
+    /// A request of `call_with_args` whose future is dropped while it waits
+    /// for the connection, e.g. as its query failed on another replicaset or
+    /// its fiber was cancelled, is never sent: it may be a DML, and the client
+    /// has got the error already. A request of `call_and_forget` is sent
+    /// though nobody waits for it.
+    #[::tarantool::test]
+    fn abandoned_call_is_not_sent() {
+        let (node, instance) = refusing_peer();
+        let l = tarantool::lua_state();
+        l.exec(
+            r#"
+            rawset(_G, 'test_calls', {})
+            function test_record_call(name)
+                table.insert(test_calls, name)
+                return true
+            end
+            box.schema.func.create('test_record_call', {if_not_exists = true})
+            "#,
+        )
+        .unwrap();
+
+        let interval = Duration::from_millis(50);
+        let pool = ConnectionPool::new(
+            node.storage.clone(),
+            WorkerOptions {
+                connect_retry_interval: Some(interval),
+                sql_metrics: true,
+                ..Default::default()
+            },
+        );
+        let metrics = crate::metrics::sql_pool_metrics(&instance.name);
+        let timeout = Duration::from_secs(5);
+        let call = |name: &str| {
+            let args = (name,).to_tuple_buffer().map(Into::into);
+            pool.call_with_args(&instance.raft_id, "test_record_call", args, timeout)
+        };
+        let wait_in_flight = |expected| {
+            let deadline = Instant::now_fiber().saturating_add(Duration::from_secs(1));
+            while metrics.requests_in_flight.get() != expected && Instant::now_fiber() < deadline {
+                fiber::sleep(interval / 5);
+            }
+            assert_eq!(metrics.requests_in_flight.get(), expected);
+        };
+
+        let abandoned = call("abandoned");
+        pool.call_and_forget(
+            &instance.raft_id,
+            "test_record_call",
+            &("forgotten",),
+            timeout,
+        );
+        wait_in_flight(2);
+        // The worker drops the request at its next connection attempt.
+        drop(abandoned);
+        wait_in_flight(1);
+
+        l.exec("test_proxy_listen()").unwrap();
+        let response = fiber::block_on(call("awaited")).unwrap();
+        assert_eq!(response.decode::<(bool,)>().unwrap(), (true,));
+        wait_in_flight(0);
+
+        let mut calls: Vec<String> = l.eval("return test_calls").unwrap();
+        calls.sort();
+        assert_eq!(calls, ["awaited", "forgotten"]);
     }
 
     /// With `reconnect_on_any_timeout: false`, a request that times out while

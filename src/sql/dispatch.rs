@@ -515,8 +515,9 @@ fn add_refs(
 /// without waiting for the responses.
 ///
 /// Some of the refs may not exist, as a storage removes its ref once it
-/// executes the request. The remaining ones would also expire at the deadline
-/// if a request is lost.
+/// executes the request, and an `lref.add` that waited for its connection
+/// when the dispatch failed is never sent. The remaining ones would also
+/// expire at the deadline if a request is lost.
 fn delete_refs(node: &node::Node, masters: &[RaftId], rid: i64, sid: &str, deadline: Instant) {
     let timeout = deadline.duration_since(Instant::now_fiber());
     if timeout.is_zero() {
@@ -524,11 +525,10 @@ fn delete_refs(node: &node::Node, masters: &[RaftId], rid: i64, sid: &str, deadl
         return;
     }
     for master in masters {
-        let response =
-            node.sql_pool
-                .call_raw_response(master, "pico.dispatch.lref.del", &(rid, sid), timeout);
-        // The pool has sent the request already, the response is not needed.
-        drop(response);
+        // Sent even though nobody waits for the response, unlike a dropped
+        // `call_with_args`.
+        node.sql_pool
+            .call_and_forget(master, "pico.dispatch.lref.del", &(rid, sid), timeout);
     }
 }
 
@@ -537,7 +537,9 @@ fn delete_refs(node: &node::Node, masters: &[RaftId], rid: i64, sid: &str, deadl
 ///
 /// The first request that fails, or whose `pcall` on the storage fails, fails
 /// the dispatch at once, without waiting for the other replicasets. Their
-/// requests still run on the storages.
+/// requests that have been sent still run on the storages. The ones that wait
+/// for their connection, e.g. to a restarting master, are never sent, so no
+/// part of a DML starts after the client got the error.
 fn execute_remotely<'a>(
     node: &node::Node,
     requests: &[(&'a str, &Tuple)],
@@ -1813,7 +1815,8 @@ mod tests {
     }
 
     /// The first failed request fails the dispatch at once, without waiting
-    /// for the response of the other replicaset.
+    /// for the response of the other replicaset. The request of the other
+    /// replicaset is abandoned: the pool does not send it if it has not yet.
     #[::tarantool::test]
     fn execute_remotely_fails_on_first_error() {
         use crate::traft::error::Error;
@@ -1848,6 +1851,7 @@ mod tests {
             assert_eq!(sent.len(), 2);
             let (_, slow) = sent.pop().unwrap();
             let (_, failed) = sent.pop().unwrap();
+            assert!(!slow.on_result.is_abandoned());
             failed.on_result.handle(failure);
             for _ in 0..100 {
                 if result.borrow().is_some() {
@@ -1858,7 +1862,7 @@ mod tests {
             let result = result.take().expect("the dispatch waits for rs2");
             assert_eq!(result.unwrap_err(), expected);
             dispatch.join();
-            drop(slow);
+            assert!(slow.on_result.is_abandoned());
         }
     }
 
@@ -1924,6 +1928,10 @@ mod tests {
             let result = dispatch.join();
             assert_eq!(result.unwrap_err(), "fiber is cancelled");
             assert!(started.elapsed() < Duration::from_secs(1));
+            // The pool does not send what it has not sent yet.
+            assert!(sent
+                .iter()
+                .all(|(_, request)| request.on_result.is_abandoned()));
 
             // A fiber cancelled before the dispatch sends nothing, e.g. the
             // query of a two-step dispatch once its refs are added.
