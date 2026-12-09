@@ -205,3 +205,34 @@ def _sql_or_error(instance: Instance, query: str, *params):
         return instance.sql(query, *params, timeout=60)
     except Exception as e:
         return e
+
+
+def test_dispatch_follows_reused_instance_name(cluster: Cluster):
+    """
+    The name of an expelled instance may be given to a new one, with another
+    raft id and address. The router sends SQL to the new instance, not to the
+    address of the expelled one it has connected to before.
+    """
+
+    cluster.set_service_password("secret")
+    router = cluster.add_instance(wait_online=True, replicaset_name="r1")
+    master = cluster.add_instance(wait_online=True, replicaset_name="r2")
+    replica = cluster.add_instance(wait_online=True, replicaset_name="r2", name="sql_replica")
+    cluster.wait_until_buckets_balanced()
+
+    router.sql("CREATE TABLE test_dispatch (id INT PRIMARY KEY)")
+    router.sql("INSERT INTO test_dispatch VALUES " + ", ".join(f"({i})" for i in range(1, 101)))
+    key = master.eval("return box.space.test_dispatch:select(nil, {limit = 1})[1].id")
+    query = """
+        SELECT pico_instance_uuid() FROM test_dispatch WHERE id = ?
+        OPTION (read_preference = replica)
+    """
+    assert router.sql(query, key, timeout=30) == [[replica.uuid()]]
+
+    replica.terminate()
+    cluster.expel(replica)
+    cluster.wait_has_states(replica, "Expelled", "Expelled")
+    new_replica = cluster.add_instance(wait_online=True, replicaset_name="r2", name="sql_replica")
+    assert new_replica.port != replica.port
+
+    assert router.sql(query, key, timeout=30) == [[new_replica.uuid()]]

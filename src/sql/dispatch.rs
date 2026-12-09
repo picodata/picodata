@@ -7,7 +7,7 @@ use super::port::PicoPortOwned;
 use super::router::DEFAULT_QUERY_TIMEOUT;
 use super::storage::StorageRuntime;
 use crate::config::{DEFAULT_SQL_PREEMPTION, DYNAMIC_CONFIG};
-use crate::instance::{InstanceName, StateVariant};
+use crate::instance::StateVariant;
 use crate::metrics::{observe_sql_local_query_duration, record_sql_local_query_total};
 use crate::schema::ADMIN_ID;
 use crate::sql::lua::{
@@ -17,6 +17,7 @@ use crate::sql::lua::{
 use crate::sql::router::catalog_cache;
 use crate::traft::network::RequestArgs;
 use crate::traft::node;
+use crate::traft::RaftId;
 use crate::util::MpValueAsJson;
 use crate::vshard;
 use ahash::AHashMap;
@@ -363,12 +364,18 @@ fn remaining_timeout(deadline: Instant) -> SqlResult<Duration> {
     Ok(timeout)
 }
 
-fn replicaset_master(node: &node::Node, replicaset_uuid: &str) -> SqlResult<InstanceName> {
+/// The raft id of the replicaset's current master. The pool is called by raft
+/// id, not by name: a name may be given to a new instance once the old one is
+/// expelled, and the pool would keep sending to the old one by a cached id.
+fn replicaset_master(node: &node::Node, replicaset_uuid: &str) -> SqlResult<RaftId> {
     let catalog = node.catalog_cache.get();
     let replicaset = catalog
         .replicaset_by_uuid(replicaset_uuid)
         .map_err(dispatch_error)?;
-    Ok(replicaset.current_master_name.clone())
+    let master = catalog
+        .instance_by_name(&replicaset.current_master_name)
+        .map_err(dispatch_error)?;
+    Ok(master.raft_id)
 }
 
 fn next_replica_index(replicaset_uuid: &str) -> usize {
@@ -396,7 +403,7 @@ fn replicaset_target(
     tier: &str,
     read_preference: ReadPreference,
     deadline: Instant,
-) -> SqlResult<InstanceName> {
+) -> SqlResult<RaftId> {
     loop {
         let master = replicaset_master(node, replicaset_uuid)?;
         if read_preference == ReadPreference::Leader {
@@ -414,20 +421,20 @@ fn replicaset_target(
         })?;
         {
             let catalog = node.catalog_cache.get();
-            let candidates: SmallVec<[&InstanceName; 4]> = names
+            let candidates: SmallVec<[RaftId; 4]> = names
                 .iter()
                 .filter_map(|name| catalog.instance_by_name(name).ok())
                 .filter(|instance| {
                     instance.replicaset_uuid == replicaset_uuid
                         && instance.current_state.variant == StateVariant::Online
                         && instance.may_respond()
-                        && instance.name != master
+                        && instance.raft_id != master
                 })
-                .map(|instance| &instance.name)
+                .map(|instance| instance.raft_id)
                 .collect();
             if !candidates.is_empty() {
                 let index = next_replica_index(replicaset_uuid) % candidates.len();
-                return Ok(candidates[index].clone());
+                return Ok(candidates[index]);
             }
         }
 
@@ -475,7 +482,7 @@ fn check_ref_add_response(response: &Tuple) -> Result<(), String> {
 fn add_refs(
     node: &node::Node,
     replicasets: &[&str],
-    masters: &[InstanceName],
+    masters: &[RaftId],
     rid: i64,
     sid: &'static str,
     deadline: Instant,
@@ -510,13 +517,7 @@ fn add_refs(
 /// Some of the refs may not exist, as a storage removes its ref once it
 /// executes the request. The remaining ones would also expire at the deadline
 /// if a request is lost.
-fn delete_refs(
-    node: &node::Node,
-    masters: &[InstanceName],
-    rid: i64,
-    sid: &str,
-    deadline: Instant,
-) {
+fn delete_refs(node: &node::Node, masters: &[RaftId], rid: i64, sid: &str, deadline: Instant) {
     let timeout = deadline.duration_since(Instant::now_fiber());
     if timeout.is_zero() {
         // The refs have expired already.
@@ -540,7 +541,7 @@ fn delete_refs(
 fn execute_remotely<'a>(
     node: &node::Node,
     requests: &[(&'a str, &Tuple)],
-    targets: &[InstanceName],
+    targets: &[RaftId],
     rid: i64,
     sid: &'static str,
     need_ref: bool,
@@ -1836,7 +1837,7 @@ mod tests {
                 let (result, plan) = (result.clone(), plan.clone());
                 move || {
                     let requests = [("rs1", &plan), ("rs2", &plan)];
-                    let targets = [InstanceName::from("i1"), InstanceName::from("i2")];
+                    let targets: [RaftId; 2] = [1, 2];
                     let deadline = Instant::now_fiber().saturating_add(Duration::from_secs(60));
                     let r = execute_remotely(node, &requests, &targets, 1, "sid", true, deadline);
                     *result.borrow_mut() = Some(r.map(|_| ()).map_err(|e| e.to_string()));
@@ -1904,7 +1905,7 @@ mod tests {
             let dispatch = fiber::start({
                 let plan = plan.clone();
                 move || {
-                    let targets = [InstanceName::from("i1"), InstanceName::from("i2")];
+                    let targets: [RaftId; 2] = [1, 2];
                     let deadline = Instant::now_fiber().saturating_add(Duration::from_secs(60));
                     let result = if two_step {
                         add_refs(node, &["rs1", "rs2"], &targets, 1, "sid", deadline)
@@ -1930,7 +1931,7 @@ mod tests {
                 let plan = plan.clone();
                 move || {
                     fiber::cancel(fiber::id());
-                    let targets = [InstanceName::from("i1"), InstanceName::from("i2")];
+                    let targets: [RaftId; 2] = [1, 2];
                     let deadline = Instant::now_fiber().saturating_add(Duration::from_secs(60));
                     let result = if two_step {
                         add_refs(node, &["rs1", "rs2"], &targets, 1, "sid", deadline)
