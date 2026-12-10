@@ -298,27 +298,17 @@ impl TupleInsertData {
     pub fn packet(
         &self,
     ) -> InsertPacket<impl ExactSizeIterator<Item = impl MsgpackEncode + '_> + Clone + '_> {
-        let iter = self
+        let tuples = self
             .vtable
-            .get_bucket_index()
+            .get_tuples()
             .iter()
-            .flat_map(|(bid, tuples)| {
-                tuples.iter().map(|idx| {
-                    InsertTupleEncoder::new(
-                        self.vtable
-                            .get_tuples()
-                            .get(*idx)
-                            .expect("tuple must be in vtable"),
-                        &self.pattern,
-                        Some(*bid),
-                    )
-                })
-            });
+            .zip(self.vtable.get_bucket_ids())
+            .map(|(tuple, bid)| InsertTupleEncoder::new(tuple, &self.pattern, Some(*bid)));
         InsertPacket {
             table_id: self.core.space_id,
             table_version: self.core.space_version,
             conflict_policy: self.core.conflict_policy,
-            tuples: VTableTupleIterator::new(iter, self.vtable.get_tuples().len()),
+            tuples,
         }
     }
 }
@@ -512,23 +502,12 @@ impl SharedUpdateData {
         });
         let iter = self
             .vtable
-            .get_bucket_index()
+            .get_tuples()
             .iter()
-            .flat_map(|(bid, tuples)| {
-                tuples
-                    .iter()
-                    .filter(|i| self.del_index.contains(i).not())
-                    .map(|i| {
-                        UpdateTupleEncoder::new(
-                            self.vtable
-                                .get_tuples()
-                                .get(*i)
-                                .expect("tuple must be in vtable"),
-                            &self.pattern,
-                            *bid,
-                        )
-                    })
-            });
+            .zip(self.vtable.get_bucket_ids())
+            .enumerate()
+            .filter(|(i, _)| self.del_index.contains(i).not())
+            .map(|(_, (tuple, bid))| UpdateTupleEncoder::new(tuple, &self.pattern, *bid));
 
         // we know that the size of tuples is equal to self.vtable.get_tuples().len() - self.del_index.len()
         // so we use adapter to satisfy the ExactSizeIterator trait

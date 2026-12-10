@@ -1254,7 +1254,7 @@ impl VshardMock {
                 }
             }
             Buckets::Filtered(BucketSet::Exact(buckets_set)) => {
-                for bucket_id in buckets_set {
+                for bucket_id in buckets_set.iter() {
                     let comparator = |block: &(u64, u64)| -> Ordering {
                         let start = block.0;
                         let end = block.1;

@@ -455,7 +455,7 @@ pub(crate) fn plan_dispatch<'p>(
     }
     if runs_locally(groups.as_deref(), tier, read_preference)? {
         let local_plan = match groups.as_deref() {
-            Some([(_, bucket_ids)]) if custom => prepare_single_rs_ir_plan(ex_plan, bucket_ids)?,
+            Some([(_, bucket_ids)]) if custom => prepare_single_rs_ir_plan(ex_plan, bucket_ids),
             _ => Cow::Borrowed(ex_plan),
         };
         let timeout = deadline.duration_since(Instant::now_fiber());

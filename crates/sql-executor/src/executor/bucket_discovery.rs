@@ -2,7 +2,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 use smol_str::{format_smolstr, SmolStr, ToSmolStr};
 use std::cell::RefCell;
-use std::ops::Not;
+use std::rc::Rc;
 
 use crate::errors::{Action, Entity, SbroadError};
 use crate::executor::engine::{Router, Sharding};
@@ -28,18 +28,24 @@ use crate::ir::{Plan, PlanKind};
 struct ExecutorBucketsResolver<'p, C: Router> {
     coordinator: &'p C,
     exec_plan: &'p ExecutionPlan,
+    motion_buckets: &'p MotionBucketsCache,
 }
+
+/// The distinct buckets of the motions that one bucket discovery reads. A
+/// condition on a motion is met once for each DNF chain: the set is built on
+/// the first use and the chains share it, so a chain neither scans the rows
+/// of the motion nor copies the set.
+type MotionBucketsCache = RefCell<SmallVec<[(NodeId, Rc<FxHashSet<u64>>); 2]>>;
 
 impl<C: Router> BucketsResolver for ExecutorBucketsResolver<'_, C> {
     type Buckets = Buckets;
     fn buckets_from_motion(&self, motion_id: NodeId) -> Result<Option<Buckets>, SbroadError> {
-        let bucket_ids = motion_vtable_buckets(self.exec_plan, motion_id)?;
-        let buckets = bucket_ids
-            .is_empty()
-            .not()
-            .then(|| Buckets::new_filtered(bucket_ids));
-
-        Ok(buckets)
+        let bucket_ids = motion_vtable_buckets(self.exec_plan, self.motion_buckets, motion_id)?;
+        if bucket_ids.is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(Buckets::new_shared(bucket_ids)))
+        }
     }
 
     fn buckets_from_values(
@@ -299,9 +305,11 @@ where
             },
             top_id,
         );
+        let motion_buckets = MotionBucketsCache::default();
         let resolver = ExecutorBucketsResolver {
             coordinator: self.coordinator,
             exec_plan: &self.exec_plan,
+            motion_buckets: &motion_buckets,
         };
         // Few nodes wait for their parent at once, so the stack seldom leaves
         // the native stack.
@@ -348,16 +356,22 @@ where
                         // EXPLAIN does not run the motion: its table is empty
                         // because the rows are unknown, not because there are none.
                         MotionPolicy::Segment(_) if ir_plan.is_explain() => Buckets::All,
-                        MotionPolicy::Segment(_) => {
-                            Buckets::new_filtered(motion_vtable_buckets(&self.exec_plan, node_id)?)
-                        }
+                        MotionPolicy::Segment(_) => Buckets::new_shared(motion_vtable_buckets(
+                            &self.exec_plan,
+                            &motion_buckets,
+                            node_id,
+                        )?),
                         // In a case of `insert .. values ..` it is possible to build a local
                         // segmented virtual table right on the router (see `dispatch` in
                         // `src/executor.rs`).
                         MotionPolicy::LocalSegment(_)
                             if self.exec_plan.contains_vtable_for_motion(node_id) =>
                         {
-                            Buckets::new_filtered(motion_vtable_buckets(&self.exec_plan, node_id)?)
+                            Buckets::new_shared(motion_vtable_buckets(
+                                &self.exec_plan,
+                                &motion_buckets,
+                                node_id,
+                            )?)
                         }
                         // A local segmented virtual table is built on the storage later, so
                         // the motion has the buckets of its child.
@@ -591,10 +605,22 @@ where
 /// The buckets of the rows in the virtual table of a motion.
 fn motion_vtable_buckets(
     exec_plan: &ExecutionPlan,
+    motion_buckets: &MotionBucketsCache,
     motion_id: NodeId,
-) -> Result<FxHashSet<u64>, SbroadError> {
+) -> Result<Rc<FxHashSet<u64>>, SbroadError> {
+    if let Some((_, set)) = motion_buckets
+        .borrow()
+        .iter()
+        .find(|(id, _)| *id == motion_id)
+    {
+        return Ok(Rc::clone(set));
+    }
     let virtual_table = exec_plan.get_motion_vtable(motion_id)?;
-    Ok(virtual_table.get_bucket_index().keys().copied().collect())
+    let set: Rc<FxHashSet<u64>> = Rc::new(virtual_table.get_bucket_ids().iter().copied().collect());
+    motion_buckets
+        .borrow_mut()
+        .push((motion_id, Rc::clone(&set)));
+    Ok(set)
 }
 
 /// How many relational children of a node bucket discovery walks. Subqueries

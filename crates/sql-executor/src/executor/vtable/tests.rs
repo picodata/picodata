@@ -6,7 +6,6 @@ use tarantool::decimal::Decimal;
 use {
     crate::executor::engine::mock::RouterRuntimeMock,
     crate::ir::transformation::redistribution::{MotionKey, Target},
-    std::collections::HashMap,
 };
 
 use crate::ir::relation::{Column, ColumnRole};
@@ -47,7 +46,7 @@ fn virtual_table_1() {
         name: Some(SmolStr::from("test")),
         primary_key: None,
         temp_table_key: Vec::new(),
-        bucket_index: VTableIndex::new(),
+        bucket_ids: vec![],
     };
 
     assert_eq!(expected, vtable);
@@ -80,9 +79,7 @@ fn virtual_table_2() {
         name: Some(SmolStr::from("t")),
         primary_key: None,
         temp_table_key: Vec::new(),
-        bucket_index: VTableIndex {
-            value: HashMap::from_iter(vec![(1301, vec![1]), (3940, vec![0])]),
-        },
+        bucket_ids: vec![3940, 1301],
     };
 
     assert_eq!(expected, vtable);
@@ -116,9 +113,7 @@ fn virtual_table_3() {
         name: Some(SmolStr::from("t")),
         primary_key: Some(vec![1]),
         temp_table_key: Vec::new(),
-        bucket_index: VTableIndex {
-            value: HashMap::from_iter(vec![(1301, vec![1]), (3940, vec![0])]),
-        },
+        bucket_ids: vec![3940, 1301],
     };
 
     assert_eq!(expected, vtable);
@@ -152,11 +147,8 @@ fn vtable_rearrange_for_update() {
         .rearrange_for_update(&engine, old_shard_cols_len, &new_shard_cols_positions)
         .unwrap();
 
-    let mut expected_index = VTableIndex::new();
     let delete_tuple_bucket = engine.determine_bucket_id(&[&old_sh_key_value]).unwrap();
     let insert_tuple_bucket = engine.determine_bucket_id(&[&new_sh_key_value]).unwrap();
-    expected_index.add_entry(delete_tuple_bucket, 1);
-    expected_index.add_entry(insert_tuple_bucket, 0);
 
     let expected = VirtualTable {
         columns: vec![
@@ -167,7 +159,7 @@ fn vtable_rearrange_for_update() {
         name: Some(SmolStr::from("t")),
         primary_key: Some(vec![0]),
         temp_table_key: Vec::new(),
-        bucket_index: expected_index,
+        bucket_ids: vec![insert_tuple_bucket, delete_tuple_bucket],
     };
 
     assert_eq!(expected, vtable);
@@ -196,8 +188,6 @@ fn vtable_add_missing_from1() {
 
     vtable.add_missing_rows(&Rc::new(from_vtable)).unwrap();
 
-    let expected_index = VTableIndex::new();
-
     let expected = VirtualTable {
         columns: vec![
             column_integer_user_non_null(SmolStr::from("COL_1")),
@@ -212,7 +202,7 @@ fn vtable_add_missing_from1() {
         name: Some(SmolStr::from("t")),
         primary_key: Some(vec![0]),
         temp_table_key: Vec::new(),
-        bucket_index: expected_index,
+        bucket_ids: vec![],
     };
 
     assert_eq!(expected, vtable);
@@ -242,8 +232,6 @@ fn vtable_add_missing_from2() {
 
     vtable.add_missing_rows(&Rc::new(from_vtable)).unwrap();
 
-    let expected_index = VTableIndex::new();
-
     let expected = VirtualTable {
         columns: vec![
             column_integer_user_non_null(SmolStr::from("COL_1")),
@@ -259,7 +247,7 @@ fn vtable_add_missing_from2() {
         name: Some(SmolStr::from("t")),
         primary_key: Some(vec![0]),
         temp_table_key: Vec::new(),
-        bucket_index: expected_index,
+        bucket_ids: vec![],
     };
 
     assert_eq!(expected, vtable);
@@ -280,8 +268,6 @@ fn vtable_remove_duplicates1() {
 
     vtable.remove_duplicates();
 
-    let expected_index = VTableIndex::new();
-
     let expected = VirtualTable {
         columns: vec![
             column_integer_user_non_null(SmolStr::from("COL_1")),
@@ -291,7 +277,7 @@ fn vtable_remove_duplicates1() {
         name: Some(SmolStr::from("t")),
         primary_key: Some(vec![0]),
         temp_table_key: Vec::new(),
-        bucket_index: expected_index,
+        bucket_ids: vec![],
     };
 
     assert_eq!(expected, vtable);
@@ -310,8 +296,6 @@ fn vtable_remove_duplicates2() {
 
     vtable.remove_duplicates();
 
-    let expected_index = VTableIndex::new();
-
     let expected = VirtualTable {
         columns: vec![
             column_integer_user_non_null(SmolStr::from("COL_1")),
@@ -321,7 +305,7 @@ fn vtable_remove_duplicates2() {
         name: Some(SmolStr::from("t")),
         primary_key: Some(vec![0]),
         temp_table_key: Vec::new(),
-        bucket_index: expected_index,
+        bucket_ids: vec![],
     };
 
     assert_eq!(expected, vtable);
@@ -343,8 +327,6 @@ fn vtable_remove_duplicates3() {
 
     vtable.remove_duplicates();
 
-    let expected_index = VTableIndex::new();
-
     let expected = VirtualTable {
         columns: vec![
             column_integer_user_non_null(SmolStr::from("COL_1")),
@@ -357,7 +339,7 @@ fn vtable_remove_duplicates3() {
         name: Some(SmolStr::from("t")),
         primary_key: Some(vec![0]),
         temp_table_key: Vec::new(),
-        bucket_index: expected_index,
+        bucket_ids: vec![],
     };
 
     assert_eq!(expected, vtable);
@@ -579,4 +561,30 @@ fn vtable_write_map() {
         "a map cannot be sent between instances, select its fields \
          instead, for example value['name']::text"
     );
+}
+
+/// Each group gets the tuples of its buckets in their order; a tuple of no
+/// group goes nowhere.
+#[test]
+fn vtable_split_by_buckets() {
+    let mut vtable = VirtualTable::new();
+    vtable.add_column(vcolumn_integer_user_non_null());
+    for i in 0..5 {
+        vtable.add_tuple(vec![Value::from(i)]);
+    }
+    vtable.set_bucket_ids(vec![1, 2, 1, 3, 9]);
+
+    let parts = vtable.split_by_buckets(&[&[1], &[3, 2]]);
+
+    let rows = |part: &VirtualTable| (part.get_tuples().to_vec(), part.get_bucket_ids().to_vec());
+    assert_eq!(parts.len(), 2);
+    assert_eq!(
+        rows(&parts[0]),
+        (vec![vec![Value::from(0)], vec![Value::from(2)]], vec![1, 1])
+    );
+    assert_eq!(
+        rows(&parts[1]),
+        (vec![vec![Value::from(1)], vec![Value::from(3)]], vec![2, 3])
+    );
+    assert_eq!(parts[0].get_columns(), vtable.get_columns());
 }

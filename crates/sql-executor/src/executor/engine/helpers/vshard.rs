@@ -1,6 +1,6 @@
-use super::filter_vtable;
 use crate::errors::SbroadError;
 use crate::executor::ir::{reads_global_once, ExecutionPlan};
+use crate::executor::vtable::VirtualTable;
 use crate::ir::node::relational::Relational;
 use crate::ir::node::{Motion, Node, NodeId};
 use crate::ir::tree::children::ChildIds;
@@ -15,7 +15,7 @@ use std::rc::Rc;
 /// with a global table, the others get a false flag parameter for it.
 ///
 /// # Errors
-/// - Failed to filter vtable
+/// - Failed to find the shape of the subtree.
 pub fn prepare_rs_to_ir_map(
     rs_bucket_vec: &[(String, Vec<u64>)],
     mut sub_plan: ExecutionPlan,
@@ -25,27 +25,67 @@ pub fn prepare_rs_to_ir_map(
     let Some(((last, last_bucket_ids), other)) = rs_bucket_vec.split_last() else {
         return Ok(rs_ir);
     };
+    let skip_global = !other.is_empty() && sub_plan.subtree_shape(top_id)?.has_global_read_flag;
+    let global_only = if skip_global {
+        global_only_vtables(&sub_plan, top_id)
+    } else {
+        Vec::new()
+    };
+    // Each table with buckets is split between all the replicasets in one
+    // pass over its rows. Only the last replicaset reads the global part, so
+    // the tables of that part give their rows to it alone.
+    let groups: Vec<&[u64]> = rs_bucket_vec
+        .iter()
+        .map(|(_, ids)| ids.as_slice())
+        .collect();
+    let mut global_groups: Vec<&[u64]> = vec![&[]; other.len()];
+    global_groups.push(last_bucket_ids);
+    let mut parts: Vec<(NodeId, Vec<VirtualTable>)> = sub_plan
+        .get_vtables()
+        .iter()
+        .filter(|(_, vtable)| !vtable.get_bucket_ids().is_empty())
+        .map(|(id, vtable)| {
+            if global_only.contains(id) {
+                (*id, vtable.split_by_buckets(&global_groups))
+            } else {
+                (*id, vtable.split_by_buckets(&groups))
+            }
+        })
+        .collect();
     if !other.is_empty() {
         let mut skipped = sub_plan.clone();
-        if sub_plan.subtree_shape(top_id)?.has_global_read_flag {
+        if skip_global {
             skipped.skip_global_reads();
             // The skipped global part does not read its virtual tables, so
             // they go without rows. Their columns stay, and with them the
             // `plan_id`.
-            for id in global_only_vtables(&sub_plan, top_id) {
-                let vtable = skipped.get_vtables()[&id].new_with_buckets(&[])?;
-                skipped.get_mut_vtables().insert(id, Rc::new(vtable));
+            for id in &global_only {
+                let vtable = skipped.get_vtables()[id].without_tuples();
+                skipped.get_mut_vtables().insert(*id, Rc::new(vtable));
             }
         }
-        for (rs, bucket_ids) in other {
+        for (i, (rs, _)) in other.iter().enumerate() {
             let mut rs_plan = skipped.clone();
-            filter_vtable(&mut rs_plan, bucket_ids)?;
+            set_vtable_parts(&mut rs_plan, &mut parts, i);
             rs_ir.insert(rs.clone(), rs_plan);
         }
     }
-    filter_vtable(&mut sub_plan, last_bucket_ids)?;
+    set_vtable_parts(&mut sub_plan, &mut parts, other.len());
     rs_ir.insert(last.clone(), sub_plan);
     Ok(rs_ir)
+}
+
+/// Gives the plan of the replicaset `group` its part of each virtual table
+/// in `parts`.
+fn set_vtable_parts(
+    plan: &mut ExecutionPlan,
+    parts: &mut [(NodeId, Vec<VirtualTable>)],
+    group: usize,
+) {
+    let vtables = plan.get_mut_vtables();
+    for (id, tables) in parts.iter_mut() {
+        vtables.insert(*id, Rc::new(std::mem::take(&mut tables[group])));
+    }
 }
 
 /// The virtual tables that only the motions of [`reads_global_once`] read.
@@ -101,34 +141,36 @@ fn exec_children<'p>(plan: &'p ExecutionPlan, id: NodeId, node: Node<'p>) -> Chi
     }
 }
 
-/// Prepares an execution plan for a single replicaset.
-///
-/// # Errors
-/// - Failed to filter vtable.
+/// Prepares an execution plan for a single replicaset: each virtual table
+/// with buckets keeps only the rows of `bucket_ids`.
+#[must_use]
 pub fn prepare_single_rs_ir_plan<'p>(
     sub_plan: &'p ExecutionPlan,
     bucket_ids: &[u64],
-) -> Result<Cow<'p, ExecutionPlan>, SbroadError> {
+) -> Cow<'p, ExecutionPlan> {
     if vtables_hold_one_of(sub_plan, bucket_ids) {
-        return Ok(Cow::Borrowed(sub_plan));
+        return Cow::Borrowed(sub_plan);
     }
     let mut sub_plan = sub_plan.clone();
-    filter_vtable(&mut sub_plan, bucket_ids)?;
-    Ok(Cow::Owned(sub_plan))
+    for vtable in sub_plan.get_mut_vtables().values_mut() {
+        if !vtable.get_bucket_ids().is_empty() {
+            *vtable = Rc::new(vtable.new_with_buckets(bucket_ids));
+        }
+    }
+    Cow::Owned(sub_plan)
 }
 
-/// Whether [`filter_vtable`] keeps all the virtual tables unchanged.
+/// Whether [`prepare_single_rs_ir_plan`] keeps all the virtual tables
+/// unchanged.
 fn vtables_hold_one_of(plan: &ExecutionPlan, bucket_ids: &[u64]) -> bool {
     plan.get_vtables().values().all(|vtable| {
-        let index = vtable.get_bucket_index();
-        if index.is_empty() {
+        let vtable_bucket_ids = vtable.get_bucket_ids();
+        let Some((first, rest)) = vtable_bucket_ids.split_first() else {
             return true;
-        }
-        let mut buckets = index.iter();
-        let (Some((bucket_id, positions)), None) = (buckets.next(), buckets.next()) else {
-            return false;
         };
-        bucket_ids.contains(bucket_id) && positions.iter().copied().eq(0..vtable.get_tuples().len())
+        vtable_bucket_ids.len() == vtable.get_tuples().len()
+            && rest.iter().all(|id| id == first)
+            && bucket_ids.contains(first)
     })
 }
 

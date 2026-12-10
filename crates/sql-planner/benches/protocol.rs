@@ -127,7 +127,7 @@ fn vtable_rows(columns: &[Column], count: usize) -> impl Iterator<Item = Vec<Val
 
 /// `INSERT INTO t VALUES (?, ?, ?), ...` up to the encoding, as the router
 /// prepares it: `materialize_constant_values`, then `materialize_subtree` sets the
-/// vtable of the motion and builds its bucket index, then the insert
+/// vtable of the motion and finds the bucket of each row, then the insert
 /// branch of the dispatch code makes the pattern and the core data.
 fn insert_data(count: usize) -> TupleInsertData {
     let router = router();

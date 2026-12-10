@@ -932,7 +932,7 @@ fn maybe_reshard_vtable(
     vtable: &mut VirtualTable,
     builder: &TupleBuilderPattern,
 ) -> Result<(), SbroadError> {
-    if !vtable.get_bucket_index().is_empty() {
+    if !vtable.get_bucket_ids().is_empty() {
         return Ok(());
     }
 
@@ -1030,12 +1030,12 @@ fn determine_insert_bucket_id(
     runtime.determine_bucket_id_with_buf(&shard_key_tuple, buf)
 }
 
-fn build_insert_bucket_index(
+fn build_insert_bucket_ids(
     runtime: &StorageRuntime,
     builder: &TupleBuilderPattern,
     vtable: &VirtualTable,
-) -> Result<Option<HashMap<u64, Vec<usize>, RepeatableState>>, SbroadError> {
-    if !vtable.get_bucket_index().is_empty() {
+) -> Result<Option<Vec<u64>>, SbroadError> {
+    if !vtable.get_bucket_ids().is_empty() {
         return Ok(None);
     }
 
@@ -1043,14 +1043,14 @@ fn build_insert_bucket_index(
         return Ok(None);
     };
 
-    let mut bucket_index: HashMap<u64, Vec<usize>, RepeatableState> =
-        HashMap::with_hasher(RepeatableState);
+    let mut bucket_ids = Vec::with_capacity(vtable.get_tuples().len());
     let mut buf = KeyBuf::new();
-    for (pos, vt_tuple) in vtable.get_tuples().iter().enumerate() {
-        let bucket_id = determine_insert_bucket_id(runtime, vt_tuple, motion_key, &mut buf)?;
-        bucket_index.entry(bucket_id).or_default().push(pos);
+    for vt_tuple in vtable.get_tuples() {
+        bucket_ids.push(determine_insert_bucket_id(
+            runtime, vt_tuple, motion_key, &mut buf,
+        )?);
     }
-    Ok(Some(bucket_index))
+    Ok(Some(bucket_ids))
 }
 
 fn tuple_insert_impl(
@@ -1061,67 +1061,28 @@ fn tuple_insert_impl(
     vtable: &VirtualTable,
 ) -> Result<u64, SbroadError> {
     let mut result = ConsumerResult::default();
-    let computed_bucket_index = build_insert_bucket_index(runtime, builder, vtable)?;
-    let bucket_index = computed_bucket_index
-        .as_ref()
-        .unwrap_or_else(|| vtable.get_bucket_index());
+    let computed_bucket_ids = build_insert_bucket_ids(runtime, builder, vtable)?;
+    // Empty, or one bucket for each tuple.
+    let bucket_ids = computed_bucket_ids
+        .as_deref()
+        .unwrap_or_else(|| vtable.get_bucket_ids());
 
     transaction(|| -> Result<(), SbroadError> {
-        if bucket_index.is_empty() {
-            for vt_tuple in vtable.get_tuples() {
-                let insert_tuple = build_insert_args(vt_tuple, builder, None)?;
-                let insert_result = space.insert(&insert_tuple).map(|_| ());
-                if apply_insert_with_conflict(
-                    insert_result,
-                    conflict_strategy,
-                    &insert_tuple,
-                    || {
-                        space.replace(&insert_tuple).map(|_| ()).map_err(|e| {
-                            SbroadError::FailedTo(
-                                Action::ReplaceOnConflict,
-                                Some(Entity::Space),
-                                format_smolstr!("{e}"),
-                            )
-                        })
-                    },
-                )? {
-                    result.row_count += 1;
-                }
-            }
-            return Ok(());
-        }
-
-        for (bucket_id, positions) in bucket_index {
-            for pos in positions {
-                let vt_tuple = vtable.get_tuples().get(*pos).ok_or_else(|| {
-                    SbroadError::Invalid(
-                        Entity::VirtualTable,
-                        Some(format_smolstr!(
-                            "tuple at position {pos} not found in virtual table"
-                        )),
+        for (pos, vt_tuple) in vtable.get_tuples().iter().enumerate() {
+            let insert_tuple = build_insert_args(vt_tuple, builder, bucket_ids.get(pos))?;
+            let insert_result = space.insert(&insert_tuple).map(|_| ());
+            if apply_insert_with_conflict(insert_result, conflict_strategy, &insert_tuple, || {
+                space.replace(&insert_tuple).map(|_| ()).map_err(|e| {
+                    SbroadError::FailedTo(
+                        Action::ReplaceOnConflict,
+                        Some(Entity::Space),
+                        format_smolstr!("{e}"),
                     )
-                })?;
-                let insert_tuple = build_insert_args(vt_tuple, builder, Some(bucket_id))?;
-                let insert_result = space.insert(&insert_tuple).map(|_| ());
-                if apply_insert_with_conflict(
-                    insert_result,
-                    conflict_strategy,
-                    &insert_tuple,
-                    || {
-                        space.replace(&insert_tuple).map(|_| ()).map_err(|e| {
-                            SbroadError::FailedTo(
-                                Action::ReplaceOnConflict,
-                                Some(Entity::Space),
-                                format_smolstr!("{e}"),
-                            )
-                        })
-                    },
-                )? {
-                    result.row_count += 1;
-                }
+                })
+            })? {
+                result.row_count += 1;
             }
         }
-
         Ok(())
     })?;
 
@@ -1214,7 +1175,7 @@ pub(crate) fn shared_update_from_plan(
             })?;
         }
 
-        if vtable.get_bucket_index().is_empty() {
+        if vtable.get_bucket_ids().is_empty() {
             for tuple in vtable
                 .get_tuples()
                 .iter()
@@ -1233,30 +1194,20 @@ pub(crate) fn shared_update_from_plan(
             return Ok(());
         }
 
-        for (bucket_id, positions) in vtable.get_bucket_index() {
-            for pos in positions {
-                let tuple = vtable.get_tuples().get(*pos).ok_or_else(|| {
-                    SbroadError::Invalid(
-                        Entity::VirtualTable,
-                        Some(format_smolstr!(
-                            "tuple at position {pos} not found in virtual table"
-                        )),
-                    )
-                })?;
-                if tuple.len() == delete_tuple_len {
-                    continue;
-                }
-                encode_shared_update_tuple(&mut tuple_data, tuple, builder, *bucket_id)?;
-                let replace_tuple = RawBytes::new(tuple_data.as_slice());
-                space.replace(replace_tuple).map_err(|e| {
-                    SbroadError::FailedTo(
-                        Action::Insert,
-                        Some(Entity::Tuple),
-                        format_smolstr!("{e:?}"),
-                    )
-                })?;
-                result.row_count += 1;
+        for (tuple, bucket_id) in vtable.get_tuples().iter().zip(vtable.get_bucket_ids()) {
+            if tuple.len() == delete_tuple_len {
+                continue;
             }
+            encode_shared_update_tuple(&mut tuple_data, tuple, builder, *bucket_id)?;
+            let replace_tuple = RawBytes::new(tuple_data.as_slice());
+            space.replace(replace_tuple).map_err(|e| {
+                SbroadError::FailedTo(
+                    Action::Insert,
+                    Some(Entity::Tuple),
+                    format_smolstr!("{e:?}"),
+                )
+            })?;
+            result.row_count += 1;
         }
 
         Ok(())

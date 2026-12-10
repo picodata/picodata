@@ -15,7 +15,7 @@ use rustc_hash::FxHashMap;
 use smol_str::{format_smolstr, SmolStr};
 use sql_protocol::dql_encoder::MsgpackEncode;
 use std::cmp::Ordering;
-use std::collections::{hash_map::Entry, HashMap};
+use std::collections::HashMap;
 use std::fmt::{Display, Formatter};
 use std::io::{Error as IoError, Result as IoResult, Write};
 use std::rc::Rc;
@@ -47,39 +47,6 @@ fn dedup_cmp(a: &VTableTuple, b: &VTableTuple) -> Ordering {
     a.len().cmp(&b.len())
 }
 
-/// Helper struct to group tuples by buckets.
-/// key:   bucket id.
-/// value: list of positions in the `tuples` list (see `VirtualTable`) corresponding to the bucket.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct VTableIndex {
-    value: HashMap<u64, Vec<usize>, RepeatableState>,
-}
-
-impl VTableIndex {
-    fn new() -> Self {
-        Self {
-            value: HashMap::with_hasher(RepeatableState),
-        }
-    }
-
-    fn add_entry(&mut self, bucket_id: u64, position: usize) {
-        match self.value.entry(bucket_id) {
-            Entry::Vacant(entry) => {
-                entry.insert(vec![position]);
-            }
-            Entry::Occupied(entry) => {
-                entry.into_mut().push(position);
-            }
-        }
-    }
-}
-
-impl From<HashMap<u64, Vec<usize>, RepeatableState>> for VTableIndex {
-    fn from(value: HashMap<u64, Vec<usize>, RepeatableState>) -> Self {
-        Self { value }
-    }
-}
-
 /// Result tuple storage, created by the executor. All tuples
 /// have a distribution key.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -98,10 +65,11 @@ pub struct VirtualTable {
     /// or none. The temporary table on the storage uses them as its primary
     /// key.
     temp_table_key: Vec<ColumnPosition>,
-    /// Index groups tuples by the buckets:
-    /// the key is a bucket id, the value is a list of positions
-    /// in the `tuples` list corresponding to the bucket.
-    bucket_index: VTableIndex,
+    /// The bucket of each tuple, in the order of `tuples`. Empty when the
+    /// table is not resharded, as for a `Full` motion: a resharded tuple has
+    /// exactly one bucket, so a list keeps the same data as a map from a
+    /// bucket to its tuples.
+    bucket_ids: Vec<u64>,
 }
 
 /// Facade for `Column` class.
@@ -173,7 +141,7 @@ impl VirtualTable {
             name: None,
             primary_key: None,
             temp_table_key: Vec::new(),
-            bucket_index: VTableIndex::new(),
+            bucket_ids: Vec::new(),
         }
     }
 
@@ -184,7 +152,7 @@ impl VirtualTable {
             name: None,
             primary_key: None,
             temp_table_key: Vec::new(),
-            bucket_index: VTableIndex::new(),
+            bucket_ids: Vec::new(),
         }
     }
 
@@ -265,21 +233,17 @@ impl VirtualTable {
         &mut self.columns
     }
 
-    /// Gets virtual table's bucket index
+    /// Gets the bucket of each tuple, in the order of the tuples. Empty when
+    /// the table is not resharded.
     #[must_use]
-    pub fn get_bucket_index(&self) -> &HashMap<u64, Vec<usize>, RepeatableState> {
-        &self.bucket_index.value
+    pub fn get_bucket_ids(&self) -> &[u64] {
+        &self.bucket_ids
     }
 
-    /// Gets virtual table mutable bucket index
-    #[must_use]
-    pub fn get_mut_bucket_index(&mut self) -> &mut HashMap<u64, Vec<usize>, RepeatableState> {
-        &mut self.bucket_index.value
-    }
-
-    /// Set vtable index
-    pub fn set_bucket_index(&mut self, index: HashMap<u64, Vec<usize>, RepeatableState>) {
-        self.bucket_index = index.into();
+    /// Sets the bucket of each tuple, in the order of the tuples.
+    pub fn set_bucket_ids(&mut self, bucket_ids: Vec<u64>) {
+        debug_assert_eq!(bucket_ids.len(), self.tuples.len());
+        self.bucket_ids = bucket_ids;
     }
 
     /// Set vtable alias name
@@ -308,54 +272,55 @@ impl VirtualTable {
         self.name.as_ref()
     }
 
-    /// Create a new virtual table from the original one with
-    /// a list of tuples corresponding only to the passed buckets.
-    ///
-    /// # Errors
-    /// - bucket index is corrupted
-    pub fn new_with_buckets(&self, bucket_ids: &[u64]) -> Result<Self, SbroadError> {
-        let mut result = Self::new();
-        result.columns.clone_from(&self.columns);
+    /// A table with the same columns, name and primary key, and no tuples.
+    #[must_use]
+    pub fn without_tuples(&self) -> Self {
+        let mut result = Self::with_columns(self.columns.clone());
         result.name.clone_from(&self.name);
         result.primary_key.clone_from(&self.primary_key);
         result.temp_table_key.clone_from(&self.temp_table_key);
-
-        // Pre-calculate total tuples needed
-        let total_tuples: usize = bucket_ids
-            .iter()
-            .filter_map(|id| self.get_bucket_index().get(id))
-            .map(|pointers| pointers.len())
-            .sum();
-
-        result.tuples.reserve(total_tuples);
-
-        for bucket_id in bucket_ids {
-            if let Some(pointers) = self.get_bucket_index().get(bucket_id) {
-                let start_idx = result.tuples.len();
-                let mut new_pointers: Vec<usize> = Vec::with_capacity(pointers.len());
-
-                for (i, &pointer) in pointers.iter().enumerate() {
-                    let tuple = self.tuples.get(pointer).ok_or_else(|| {
-                        SbroadError::Invalid(
-                            Entity::VirtualTable,
-                            Some(format_smolstr!(
-                                "Tuple with position {pointer} in the bucket index not found"
-                            )),
-                        )
-                    })?;
-                    result.tuples.push(tuple.clone());
-                    new_pointers.push(start_idx + i);
-                }
-
-                result
-                    .get_mut_bucket_index()
-                    .insert(*bucket_id, new_pointers);
-            }
-        }
-        Ok(result)
+        result
     }
 
-    /// Reshard a virtual table (i.e. build a bucket index).
+    /// Create a new virtual table from the original one with
+    /// a list of tuples corresponding only to the passed buckets.
+    #[must_use]
+    pub fn new_with_buckets(&self, bucket_ids: &[u64]) -> Self {
+        let mut parts = self.split_by_buckets(&[bucket_ids]);
+        parts.pop().expect("one group gives one table")
+    }
+
+    /// Split the tuples between the groups of buckets: one table for each
+    /// group, made in one pass over the tuples, whatever the number of
+    /// groups. A tuple whose bucket is in no group goes to no table.
+    #[must_use]
+    pub fn split_by_buckets(&self, groups: &[&[u64]]) -> Vec<Self> {
+        let bucket_count = groups.iter().map(|ids| ids.len()).sum();
+        let mut group_of: FxHashMap<u64, usize> =
+            FxHashMap::with_capacity_and_hasher(bucket_count, Default::default());
+        for (group, bucket_ids) in groups.iter().enumerate() {
+            for bucket_id in *bucket_ids {
+                group_of.insert(*bucket_id, group);
+            }
+        }
+        let mut parts: Vec<Self> = groups.iter().map(|_| self.without_tuples()).collect();
+        // One group usually keeps all the tuples.
+        if let [part] = parts.as_mut_slice() {
+            part.tuples.reserve(self.tuples.len());
+            part.bucket_ids.reserve(self.tuples.len());
+        }
+        for (tuple, bucket_id) in self.tuples.iter().zip(&self.bucket_ids) {
+            let Some(&group) = group_of.get(bucket_id) else {
+                continue;
+            };
+            let part = &mut parts[group];
+            part.tuples.push(tuple.clone());
+            part.bucket_ids.push(*bucket_id);
+        }
+        parts
+    }
+
+    /// Reshard a virtual table (i.e. find the bucket of each tuple).
     ///
     /// # Errors
     /// - Motion key is invalid.
@@ -364,7 +329,7 @@ impl VirtualTable {
         motion_key: &MotionKey,
         runtime: &impl Sharding,
     ) -> Result<(), SbroadError> {
-        let mut index = HashMap::with_hasher(RepeatableState);
+        let mut bucket_ids = Vec::with_capacity(self.tuples.len());
         let mut buf = KeyBuf::new();
         for (pos, tuple) in self.get_tuples().iter().enumerate() {
             let mut shard_key_tuple: Vec<&Value> = Vec::new();
@@ -386,18 +351,10 @@ impl VirtualTable {
                     }
                 }
             }
-            let bucket_id = runtime.determine_bucket_id_with_buf(&shard_key_tuple, &mut buf)?;
-            match index.entry(bucket_id) {
-                Entry::Vacant(entry) => {
-                    entry.insert(vec![pos]);
-                }
-                Entry::Occupied(entry) => {
-                    entry.into_mut().push(pos);
-                }
-            }
+            bucket_ids.push(runtime.determine_bucket_id_with_buf(&shard_key_tuple, &mut buf)?);
         }
 
-        self.set_bucket_index(index);
+        self.bucket_ids = bucket_ids;
         Ok(())
     }
 
@@ -441,8 +398,8 @@ impl VirtualTable {
         &mut self,
         runtime: &(impl Sharding + Sized),
         old_shard_columns_len: usize,
-    ) -> Result<(Vec<VTableTuple>, VTableIndex), SbroadError> {
-        let mut index = VTableIndex::new();
+    ) -> Result<(Vec<VTableTuple>, Vec<u64>), SbroadError> {
+        let mut delete_bucket_ids = Vec::with_capacity(self.tuples.len());
         let delete_tuple_pattern: TupleBuilderPattern = {
             let pk_positions = self.get_primary_key()?;
             let mut res = Vec::with_capacity(old_shard_columns_len + pk_positions.len());
@@ -453,9 +410,8 @@ impl VirtualTable {
         };
         let mut delete_tuple: VTableTuple = vec![Value::Null; delete_tuple_pattern.len()];
         let mut delete_tuples: Vec<VTableTuple> = Vec::with_capacity(self.get_tuples().len());
-        let tuples_len = self.get_tuples().len();
         let mut buf = KeyBuf::new();
-        for (pos, insert_tuple) in self.get_mut_tuples().iter_mut().enumerate() {
+        for insert_tuple in self.get_mut_tuples().iter_mut() {
             for (idx, c) in delete_tuple_pattern.iter().enumerate() {
                 if let TupleBuilderCommand::TakePosition(pos) = c {
                     let value = insert_tuple.get(*pos).ok_or_else(|| {
@@ -493,11 +449,11 @@ impl VirtualTable {
                 &old_shard_key.iter().collect::<Vec<&Value>>(),
                 &mut buf,
             )?;
-            index.add_entry(bucket_id, tuples_len + pos);
+            delete_bucket_ids.push(bucket_id);
             delete_tuples.push(delete_tuple.clone());
         }
 
-        Ok((delete_tuples, index))
+        Ok((delete_tuples, delete_bucket_ids))
     }
 
     /// Rearrange virtual table under sharded `Update`.
@@ -551,12 +507,13 @@ impl VirtualTable {
         if self.tuples.is_empty() {
             return Ok(None);
         };
-        let (delete_tuples, mut index) =
+        let (delete_tuples, delete_bucket_ids) =
             self.create_delete_tuples(runtime, old_shard_columns_len)?;
 
-        // Index insert tuple, using new shard key values.
+        // The bucket of each update tuple comes from its new shard key values.
+        let mut bucket_ids = Vec::with_capacity(self.tuples.len() + delete_tuples.len());
         let mut buf = KeyBuf::new();
-        for (pointer, update_tuple) in self.get_mut_tuples().iter_mut().enumerate() {
+        for update_tuple in self.get_mut_tuples().iter_mut() {
             let mut update_tuple_shard_key = Vec::with_capacity(new_shard_columns_positions.len());
             for pos in new_shard_columns_positions {
                 let value = update_tuple.get(*pos).ok_or_else(|| {
@@ -572,10 +529,12 @@ impl VirtualTable {
             }
             let bucket_id =
                 runtime.determine_bucket_id_with_buf(&update_tuple_shard_key, &mut buf)?;
-            index.add_entry(bucket_id, pointer);
+            bucket_ids.push(bucket_id);
         }
         let delete_tuple_len = delete_tuples.first().map(Vec::len);
-        self.set_bucket_index(index.value);
+        // The delete tuples follow the update tuples, and so do their buckets.
+        bucket_ids.extend(delete_bucket_ids);
+        self.bucket_ids = bucket_ids;
         self.get_mut_tuples().extend(delete_tuples);
         Ok(delete_tuple_len)
     }
@@ -640,7 +599,7 @@ impl VirtualTable {
 
     /// Removes duplicate rows. The rows come out sorted, so the input order is not kept.
     ///
-    /// WARNING: does not update the bucket index. Call it only before the index is built.
+    /// WARNING: does not update the buckets. Call it only before the reshard.
     pub fn remove_duplicates(&mut self) {
         self.tuples.sort_unstable_by(dedup_cmp);
         self.tuples.dedup_by(|a, b| dedup_cmp(a, b).is_eq());

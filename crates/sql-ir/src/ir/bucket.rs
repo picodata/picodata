@@ -1,6 +1,7 @@
 use rustc_hash::FxHashSet;
 use std::cell::RefCell;
 use std::fmt::Display;
+use std::rc::Rc;
 use std::slice;
 
 use crate::errors::{Entity, SbroadError};
@@ -39,7 +40,11 @@ pub enum BucketSet {
     /// The `bucket_id`s are known here, so for a pair of `Exact` sets both
     /// operations are exact as well: conjunction (`AND`) intersects the sets,
     /// disjunction (`OR`) unites them, dropping the duplicates.
-    Exact(FxHashSet<u64>),
+    ///
+    /// The set is shared: bucket discovery gives the buckets of a motion to
+    /// each DNF chain, and a copy for each chain would cost the size of the
+    /// set. A set is copied only when it changes while shared.
+    Exact(Rc<FxHashSet<u64>>),
     /// Lower and upper bound, inclusive for the number of distinct `bucket_id`s.
     /// This field is used only for static analysis during planning.
     ///
@@ -61,13 +66,16 @@ impl BucketSet {
     /// sets, the smaller one is kept instead of collecting a new one.
     fn conjunct_owned(self, other: BucketSet) -> BucketSet {
         match (self, other) {
+            (BucketSet::Exact(a_set), BucketSet::Exact(b_set)) if Rc::ptr_eq(&a_set, &b_set) => {
+                BucketSet::Exact(a_set)
+            }
             (BucketSet::Exact(a_set), BucketSet::Exact(b_set)) => {
                 let (mut small, large) = if a_set.len() <= b_set.len() {
                     (a_set, b_set)
                 } else {
                     (b_set, a_set)
                 };
-                small.retain(|bucket| large.contains(bucket));
+                Rc::make_mut(&mut small).retain(|bucket| large.contains(bucket));
                 BucketSet::Exact(small)
             }
             (BucketSet::Exact(set), BucketSet::EstimatedCount { upper, .. })
@@ -91,8 +99,11 @@ impl BucketSet {
     /// Union of the `bucket_id`s the sets stand for.
     fn disjunct(&self, other: &BucketSet) -> BucketSet {
         match (self, other) {
+            (BucketSet::Exact(a_set), BucketSet::Exact(b_set)) if Rc::ptr_eq(a_set, b_set) => {
+                BucketSet::Exact(Rc::clone(a_set))
+            }
             (BucketSet::Exact(a_set), BucketSet::Exact(b_set)) => {
-                BucketSet::Exact(a_set.union(b_set).copied().collect())
+                BucketSet::Exact(Rc::new(a_set.union(b_set).copied().collect()))
             }
             (BucketSet::Exact(set), BucketSet::EstimatedCount { lower, upper })
             | (BucketSet::EstimatedCount { lower, upper }, BucketSet::Exact(set)) => {
@@ -166,12 +177,18 @@ impl Buckets {
     /// Get no buckets in the cluster (coordinator).
     #[must_use]
     pub fn new_empty() -> Self {
-        Buckets::Filtered(BucketSet::Exact(FxHashSet::default()))
+        Buckets::new_filtered(FxHashSet::default())
     }
 
     /// Get a filtered set of buckets.
     #[must_use]
     pub fn new_filtered(buckets: FxHashSet<u64>) -> Self {
+        Buckets::new_shared(Rc::new(buckets))
+    }
+
+    /// Get a filtered set of buckets that other holders share.
+    #[must_use]
+    pub fn new_shared(buckets: Rc<FxHashSet<u64>>) -> Self {
         Buckets::Filtered(BucketSet::Exact(buckets))
     }
 
@@ -233,7 +250,17 @@ impl Buckets {
     pub fn conjunct_assign(&mut self, buckets: &Buckets) {
         match (&mut *self, buckets) {
             (Buckets::Filtered(BucketSet::Exact(a)), Buckets::Filtered(BucketSet::Exact(b))) => {
-                a.retain(|id| b.contains(id));
+                if Rc::ptr_eq(a, b) {
+                    return;
+                }
+                // A shared set would be copied whole before it is narrowed:
+                // collect the smaller one instead.
+                if Rc::strong_count(a) > 1 && b.len() < a.len() {
+                    let narrowed = b.iter().copied().filter(|id| a.contains(id)).collect();
+                    *a = Rc::new(narrowed);
+                } else {
+                    Rc::make_mut(a).retain(|id| b.contains(id));
+                }
             }
             _ => *self = self.conjunct(buckets),
         }
@@ -244,10 +271,15 @@ impl Buckets {
     #[must_use]
     pub fn disjunct_owned(self, buckets: Buckets) -> Buckets {
         match (self, buckets) {
+            (Buckets::Filtered(BucketSet::Exact(a)), Buckets::Filtered(BucketSet::Exact(b)))
+                if Rc::ptr_eq(&a, &b) =>
+            {
+                Buckets::new_shared(a)
+            }
             (Buckets::Filtered(BucketSet::Exact(a)), Buckets::Filtered(BucketSet::Exact(b))) => {
                 let (mut large, small) = if a.len() >= b.len() { (a, b) } else { (b, a) };
-                large.extend(small);
-                Buckets::new_filtered(large)
+                Rc::make_mut(&mut large).extend(small.iter());
+                Buckets::new_shared(large)
             }
             (Buckets::Any, Buckets::Filtered(b)) | (Buckets::Filtered(b), Buckets::Any)
                 if !b.is_empty() =>

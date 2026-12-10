@@ -2248,47 +2248,35 @@ fn global_only_vtables_go_without_rows() {
 }
 
 /// Whether a replicaset of `bucket_ids` borrows the plan, not a copy,
-/// for virtual tables of two rows with these bucket indexes.
-fn single_rs_plan_is_shared(indexes: &[&[(u64, &[usize])]], bucket_ids: &[u64]) -> bool {
+/// for virtual tables of two rows with these buckets of the rows.
+fn single_rs_plan_is_shared(tables: &[&[u64]], bucket_ids: &[u64]) -> bool {
     let plan = sql_to_optimized_ir(r#"select "a" from "t5""#, vec![]);
     let mut exec_plan = ExecutionPlan::new(plan);
     let mut vtables = VirtualTableMap::default();
-    for (i, index) in indexes.iter().enumerate() {
+    for (i, rows) in tables.iter().enumerate() {
         let mut vtable = virtual_table_23(None);
-        for (bucket_id, positions) in index.iter() {
-            vtable
-                .get_mut_bucket_index()
-                .insert(*bucket_id, positions.to_vec());
+        if !rows.is_empty() {
+            vtable.set_bucket_ids(rows.to_vec());
         }
         vtables.insert(NodeId::new32(i as u32), Rc::new(vtable));
     }
     exec_plan.set_vtables(vtables);
-    let plan = prepare_single_rs_ir_plan(&exec_plan, bucket_ids).unwrap();
+    let plan = prepare_single_rs_ir_plan(&exec_plan, bucket_ids);
     matches!(plan, Cow::Borrowed(_))
 }
 
 #[test]
 fn single_rs_plan_is_shared_only_when_the_filter_keeps_all() {
-    // All the rows, in order, in one bucket of the replicaset.
-    assert!(single_rs_plan_is_shared(&[&[(1, &[0, 1])]], &[5, 1]));
-    // No bucket index: a table of a full motion is not filtered.
+    // All the rows in one bucket of the replicaset.
+    assert!(single_rs_plan_is_shared(&[&[1, 1]], &[5, 1]));
+    // No buckets: a table of a full motion is not filtered.
     assert!(single_rs_plan_is_shared(&[&[]], &[5]));
     // The bucket is on another replicaset.
-    assert!(!single_rs_plan_is_shared(&[&[(1, &[0, 1])]], &[5]));
+    assert!(!single_rs_plan_is_shared(&[&[1, 1]], &[5]));
     // Two buckets, both on the replicaset.
-    assert!(!single_rs_plan_is_shared(
-        &[&[(1, &[0]), (2, &[1])]],
-        &[1, 2]
-    ));
-    // The rows are not in order.
-    assert!(!single_rs_plan_is_shared(&[&[(1, &[1, 0])]], &[1]));
-    // A row is in no bucket.
-    assert!(!single_rs_plan_is_shared(&[&[(1, &[0])]], &[1]));
+    assert!(!single_rs_plan_is_shared(&[&[1, 2]], &[1, 2]));
     // One of two tables needs the filter.
-    assert!(!single_rs_plan_is_shared(
-        &[&[(1, &[0, 1])], &[(2, &[0, 1])]],
-        &[1]
-    ));
+    assert!(!single_rs_plan_is_shared(&[&[1, 1], &[2, 2]], &[1]));
 }
 
 /// The Motion input SQL includes the folded check, and its consumer uses

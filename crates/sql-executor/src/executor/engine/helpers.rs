@@ -1606,25 +1606,6 @@ pub fn materialize_motion(
     Ok(vtable)
 }
 
-/// Function that is called from `exec_ir_on_some_buckets`.
-/// Its purpose is to iterate through every vtable presented in `plan` subtree and
-/// to replace them by new vtables. New vtables indices (map bucket id -> tuples) will contain
-/// only pairs corresponding to buckets, that are presented in given `bucket_ids` (as we are going
-/// to execute `plan` subtree only on them).
-///
-/// # Errors
-/// - failed to build a new virtual table with the passed set of buckets
-pub fn filter_vtable(plan: &mut ExecutionPlan, bucket_ids: &[u64]) -> Result<(), SbroadError> {
-    for rc_vtable in plan.get_mut_vtables().values_mut() {
-        // If the virtual table id hashed by the bucket_id, we can filter its tuples.
-        // Otherwise (full motion policy) we need to preserve all tuples.
-        if !rc_vtable.get_bucket_index().is_empty() {
-            *rc_vtable = Rc::new(rc_vtable.new_with_buckets(bucket_ids)?);
-        }
-    }
-    Ok(())
-}
-
 pub struct UpdateArgs<'vtable_tuple> {
     pub key_tuple: Vec<EncodedValue<'vtable_tuple>>,
     pub ops: Vec<[EncodedValue<'vtable_tuple>; 3]>,

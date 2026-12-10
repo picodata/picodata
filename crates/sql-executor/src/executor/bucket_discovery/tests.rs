@@ -7,7 +7,7 @@ use crate::collection;
 use crate::executor::engine::mock::RouterRuntimeMock;
 use crate::executor::engine::Sharding;
 use crate::executor::ExecutingQuery;
-use crate::ir::bucket::{BucketSet, Buckets};
+use crate::ir::bucket::Buckets;
 use crate::ir::value::Value;
 
 /// A global INNER JOIN preserves empty routing, so the following LEFT JOIN
@@ -957,10 +957,7 @@ fn update_local() {
     let top = plan.get_top().unwrap();
     let buckets = query.bucket_discovery(top).unwrap();
 
-    assert_eq!(
-        Buckets::Filtered(BucketSet::Exact(collection!(6691))),
-        buckets
-    );
+    assert_eq!(Buckets::new_filtered(collection!(6691)), buckets);
 }
 
 #[test]
@@ -973,10 +970,7 @@ fn delete_local() {
     let top = plan.get_top().unwrap();
     let buckets = query.bucket_discovery(top).unwrap();
 
-    assert_eq!(
-        Buckets::Filtered(BucketSet::Exact(collection!(6691))),
-        buckets
-    );
+    assert_eq!(Buckets::new_filtered(collection!(6691)), buckets);
 }
 
 #[test]
@@ -989,7 +983,7 @@ fn same_multicolumn_sk_in_eq() {
     let top = plan.get_top().unwrap();
     let buckets = query.bucket_discovery(top).unwrap();
 
-    assert_eq!(Buckets::Filtered(BucketSet::Exact(collection!())), buckets);
+    assert_eq!(Buckets::new_filtered(collection!()), buckets);
 }
 
 #[test]
@@ -1002,7 +996,7 @@ fn same_column_in_eq() {
     let top = plan.get_top().unwrap();
     let buckets = query.bucket_discovery(top).unwrap();
 
-    assert_eq!(Buckets::Filtered(BucketSet::Exact(collection!())), buckets);
+    assert_eq!(Buckets::new_filtered(collection!()), buckets);
 }
 
 #[test]
@@ -1078,7 +1072,7 @@ fn buckets_of_with_params(query: &str, params: Vec<Value>) -> Buckets {
 fn explicit_bucket_id_eq() {
     assert_eq!(
         buckets_of(r#"select * from test_space where bucket_id = 42"#),
-        Buckets::Filtered(BucketSet::Exact(collection!(42)))
+        Buckets::new_filtered(collection!(42))
     );
 }
 
@@ -1086,7 +1080,7 @@ fn explicit_bucket_id_eq() {
 fn explicit_bucket_id_eq_reversed_operands() {
     assert_eq!(
         buckets_of(r#"select * from test_space where 42 = bucket_id"#),
-        Buckets::Filtered(BucketSet::Exact(collection!(42)))
+        Buckets::new_filtered(collection!(42))
     );
 }
 
@@ -1094,7 +1088,7 @@ fn explicit_bucket_id_eq_reversed_operands() {
 fn explicit_bucket_id_disjunction() {
     assert_eq!(
         buckets_of(r#"select * from test_space where bucket_id = 42 or bucket_id = 43"#),
-        Buckets::Filtered(BucketSet::Exact(collection!(42, 43)))
+        Buckets::new_filtered(collection!(42, 43))
     );
 }
 
@@ -1102,7 +1096,7 @@ fn explicit_bucket_id_disjunction() {
 fn explicit_bucket_id_in_list() {
     assert_eq!(
         buckets_of(r#"select * from test_space where bucket_id in (42, 43)"#),
-        Buckets::Filtered(BucketSet::Exact(collection!(42, 43)))
+        Buckets::new_filtered(collection!(42, 43))
     );
 }
 
@@ -1110,7 +1104,7 @@ fn explicit_bucket_id_in_list() {
 fn explicit_bucket_id_anded_with_unrelated_filter() {
     assert_eq!(
         buckets_of(r#"select * from test_space where bucket_id = 42 and sys_op = 1"#),
-        Buckets::Filtered(BucketSet::Exact(collection!(42)))
+        Buckets::new_filtered(collection!(42))
     );
 }
 
@@ -1122,7 +1116,7 @@ fn explicit_bucket_id_in_row_form() {
                join test_space as t2
                on t1.bucket_id = 42 and t2.bucket_id = 42"#
         ),
-        Buckets::Filtered(BucketSet::Exact(collection!(42)))
+        Buckets::new_filtered(collection!(42))
     );
 }
 
@@ -1138,7 +1132,7 @@ fn explicit_bucket_id_conflicting_with_sharding_key() {
 
     assert_eq!(
         buckets_of(r#"select * from test_space where bucket_id = 42 and id = 1"#),
-        Buckets::Filtered(BucketSet::Exact(collection!()))
+        Buckets::new_filtered(collection!())
     );
 }
 
@@ -1181,7 +1175,7 @@ fn explicit_bucket_id_with_bound_parameter() {
             r#"select * from test_space where bucket_id = ?"#,
             vec![Value::from(42)]
         ),
-        Buckets::Filtered(BucketSet::Exact(collection!(42)))
+        Buckets::new_filtered(collection!(42))
     );
 }
 
@@ -1203,7 +1197,7 @@ fn explicit_bucket_id_with_non_integer_parameter() {
                 r#"select * from test_space where bucket_id = ?"#,
                 vec![value.clone()]
             ),
-            Buckets::Filtered(BucketSet::Exact(collection!(42))),
+            Buckets::new_filtered(collection!(42)),
             "{value:?} points at bucket 42"
         );
     }
@@ -1237,7 +1231,7 @@ fn explicit_bucket_id_with_non_integer_constant() {
     ] {
         assert_eq!(
             buckets_of(query),
-            Buckets::Filtered(BucketSet::Exact(collection!(42))),
+            Buckets::new_filtered(collection!(42)),
             "{query}"
         );
     }
@@ -1251,7 +1245,7 @@ fn explicit_bucket_id_with_non_integer_constant() {
 fn explicit_bucket_id_with_string_constant() {
     assert_eq!(
         buckets_of(r#"select * from test_space where bucket_id = '42'"#),
-        Buckets::Filtered(BucketSet::Exact(collection!(42)))
+        Buckets::new_filtered(collection!(42))
     );
 }
 
@@ -1259,7 +1253,7 @@ fn explicit_bucket_id_with_string_constant() {
 fn explicit_bucket_id_in_delete() {
     assert_eq!(
         buckets_of(r#"delete from test_space where bucket_id = 42"#),
-        Buckets::Filtered(BucketSet::Exact(collection!(42)))
+        Buckets::new_filtered(collection!(42))
     );
 }
 
@@ -2266,10 +2260,7 @@ fn single_top() {
 fn insert_local_segment() {
     let query = r#"insert into "t" ("a", "b", "c", "d")
         select "a", "b", "c", "d" from "t" where ("a", "b") = (1, 1)"#;
-    assert_eq!(
-        Buckets::Filtered(BucketSet::Exact(collection!(6691))),
-        buckets_of(query)
-    );
+    assert_eq!(Buckets::new_filtered(collection!(6691)), buckets_of(query));
 }
 
 /// A local segment motion with a virtual table takes the buckets of the

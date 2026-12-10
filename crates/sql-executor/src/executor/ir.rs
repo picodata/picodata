@@ -1072,7 +1072,7 @@ impl ExecutionPlan {
     pub fn has_segmented_tables(&self) -> bool {
         self.vtables
             .values()
-            .any(|t| !t.get_bucket_index().is_empty())
+            .any(|t| !t.get_bucket_ids().is_empty())
     }
 
     /// Returns dispatch flags derived from the effective subtree at `top_id`.
@@ -1087,7 +1087,7 @@ impl ExecutionPlan {
         let has_segmented_tables = self
             .vtables
             .iter()
-            .any(|(id, vtable)| shape.contains(*id) && !vtable.get_bucket_index().is_empty());
+            .any(|(id, vtable)| shape.contains(*id) && !vtable.get_bucket_ids().is_empty());
         Ok(SubtreeDispatchFlags {
             has_segmented_tables,
             has_global_read_flag: shape.has_global_read_flag,
