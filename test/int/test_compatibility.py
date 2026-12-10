@@ -46,6 +46,65 @@ def test_major_upgrade_error(unstarted_instance: Instance):
     i.fail_to_start()
 
 
+VERSION_MISMATCH_ERROR = "mismatches the leader's version"
+
+
+def test_major_upgrade_from_26_3_ok(unstarted_instance: Instance):
+    i = unstarted_instance
+    i.env["PICODATA_ERROR_INJECTION_BOOT_PICODATA_VERSION"] = "26.3.1"
+    set_picodata_version(i, "26.3.1")
+    i.start_and_wait()
+    [[res]] = i.sql("SELECT value FROM _pico_property WHERE key = 'cluster_version'")
+    assert res == "26.3.1"
+    i.terminate()
+
+    set_picodata_version(i, "27.1.0")
+    i.start_and_wait()
+    [[res]] = i.sql("SELECT value FROM _pico_property WHERE key = 'cluster_version'")
+    assert res == "27.1.0"
+
+
+def test_major_upgrade_from_26_3_error(unstarted_instance: Instance):
+    i = unstarted_instance
+    i.env["PICODATA_ERROR_INJECTION_BOOT_PICODATA_VERSION"] = "26.3.1"
+    set_picodata_version(i, "26.3.1")
+    i.start_and_wait()
+    i.terminate()
+
+    # Only the initial minors of the next major are allowed.
+    set_picodata_version(i, "27.2.1")
+    i.fail_to_start(expected_log=VERSION_MISMATCH_ERROR)
+
+    # No major can be skipped.
+    set_picodata_version(i, "28.1.1")
+    i.fail_to_start(expected_log=VERSION_MISMATCH_ERROR)
+
+
+def test_major_upgrade_from_not_latest_minor_error(unstarted_instance: Instance):
+    i = unstarted_instance
+    i.env["PICODATA_ERROR_INJECTION_BOOT_PICODATA_VERSION"] = "26.2.1"
+    set_picodata_version(i, "26.2.1")
+    i.start_and_wait()
+    i.terminate()
+
+    # 26.3 is the latest minor of 26, so 26.2 must be upgraded to it first.
+    set_picodata_version(i, "27.1.0")
+    i.fail_to_start(expected_log=VERSION_MISMATCH_ERROR)
+
+
+def test_major_upgrade_from_unknown_latest_minor_error(unstarted_instance: Instance):
+    i = unstarted_instance
+    i.env["PICODATA_ERROR_INJECTION_BOOT_PICODATA_VERSION"] = "27.1.1"
+    set_picodata_version(i, "27.1.1")
+    i.start_and_wait()
+    i.terminate()
+
+    # The latest minor of 27 is not known yet. The upgrade must be rejected
+    # with an error, not by aborting the leader with a panic.
+    set_picodata_version(i, "28.1.1")
+    i.fail_to_start(expected_log=VERSION_MISMATCH_ERROR)
+
+
 def test_minor_upgrade_ok(unstarted_instance: Instance):
     i = unstarted_instance
     i.env["PICODATA_ERROR_INJECTION_BOOT_PICODATA_VERSION"] = "25.4.4"

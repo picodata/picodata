@@ -13,9 +13,11 @@ use std::collections::BTreeSet;
 /// - its minor must be in the initial rollout window (`minor <= 1`).
 /// - `old_version` must be on the latest supported minor for its major ([`latest_minor_for_major`])
 ///
-/// Otherwise the versions are incompatible.
+/// Otherwise the versions are incompatible. In particular, a major whose
+/// latest minor is unknown to this binary never allows an upgrade to the next
+/// major.
 ///
-/// For example, with `latest_minor_for_major(25) = 5`, old_version `25.5.*` accepts
+/// For example, with `latest_minor_for_major(25) = Some(5)`, old_version `25.5.*` accepts
 /// new_version `26.0.*` and `26.1.*`, while `25.4.* -> 26.*.*` is rejected.
 ///
 /// Returns
@@ -38,7 +40,7 @@ pub fn compare_picodata_versions(old_version: &str, new_version: &str) -> Result
         if new.major == old.major {
             new.minor == old.minor || new.minor == old.minor + 1
         } else if new.major == old.major + 1 {
-            old.minor == latest_minor_for_major(old.major) && new.minor <= 1
+            latest_minor_for_major(old.major) == Some(old.minor) && new.minor <= 1
         } else {
             false
         }
@@ -88,17 +90,63 @@ pub(crate) fn ensure_no_more_than_two_minor_versions<'a>(
     Ok(())
 }
 
-fn latest_minor_for_major(major_version_component: u64) -> u64 {
+/// Returns the last minor of the given major, i.e. the only minor from which
+/// the next major can be upgraded to, or `None` if this binary does not know it
+/// (e.g. the major's release series is still open).
+///
+/// NOTE: this is evaluated on the raft leader, which is still running the old
+/// binary during the first half of a rolling upgrade. So when a new major's
+/// release series starts, the entry for the previous major must also be
+/// backported to its last minor's branch before that minor is released.
+/// Otherwise the old binary rejects the upgrade to the new major.
+fn latest_minor_for_major(major_version_component: u64) -> Option<u64> {
     match major_version_component {
-        24 => 7, // for tests only
-        25 => 5, // 25.5.X -> 26.X.X
-        _ => unimplemented!(),
+        24 => Some(7), // for tests only
+        25 => Some(5), // 25.5.X -> 26.X.X
+        26 => Some(3), // 26.3.X -> 27.X.X
+        // Never panic here: the leader would abort on a request from an
+        // instance running a newer binary instead of rejecting it.
+        _ => None,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[track_caller]
+    fn assert_incompatible(old_version: &str, new_version: &str) {
+        let error = compare_picodata_versions(old_version, new_version).unwrap_err();
+        assert!(
+            matches!(error, Error::PicodataVersionMismatch { .. }),
+            "{old_version} -> {new_version}: {error}"
+        );
+    }
+
+    #[test]
+    fn major_upgrade_from_latest_minor() {
+        assert!(compare_picodata_versions("25.5.10", "26.1.1").unwrap());
+        assert!(compare_picodata_versions("26.3.1", "27.0.0").unwrap());
+        assert!(compare_picodata_versions("26.3.1", "27.1.0").unwrap());
+        assert!(compare_picodata_versions("26.3.5", "27.1.3").unwrap());
+
+        // Only the initial minors of the next major are allowed.
+        assert_incompatible("26.3.1", "27.2.1");
+        // Only the latest minor of the previous major is allowed.
+        assert_incompatible("26.2.1", "27.1.1");
+        assert_incompatible("26.1.6", "27.1.1");
+        // No major can be skipped.
+        assert_incompatible("25.5.10", "27.1.1");
+    }
+
+    #[test]
+    fn major_upgrade_from_unknown_major_is_rejected_without_panic() {
+        // The latest minor of 27 is not known yet, so no 27.* -> 28.*
+        // upgrade is allowed, but it must be a regular error, not a panic.
+        assert_incompatible("27.1.1", "28.1.1");
+        assert_incompatible("27.5.1", "28.0.0");
+        assert_incompatible("1.0.0", "2.0.0");
+    }
 
     #[test]
     fn minor_version_limit() {
