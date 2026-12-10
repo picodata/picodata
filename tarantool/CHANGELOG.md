@@ -40,6 +40,15 @@
 
 # [?.?.?] Unreleased
 
+### Changed (picodata)
+
+- `Space::create` and `SpaceBuilder::create` take the space owner from the
+  effective user of the creating fiber, the same as the Lua
+  `box.schema.space.create()` does. Before, they took it from the session
+  user, so a space created under `session::with_su()` belonged to the
+  caller instead of the switch target, and creation failed outright in a
+  fiber with no session.
+
 ### Fixed (picodata)
 
 - Dropping a `cbus::sync::tokio::Sender` no longer deadlocks the tokio runtime

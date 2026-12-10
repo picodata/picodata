@@ -320,6 +320,16 @@ struct Service3Config {
     test_type: String,
 }
 
+/// Parse the "space_id;id;value" request of the `cas` route registered by
+/// [`Service3`] when its config has `test_type == "cas_restricted_user"`.
+fn parse_cas_request(text: &str) -> Option<(u32, u64, &str)> {
+    let mut parts = text.split(';');
+    let space = parts.next()?.parse().ok()?;
+    let id = parts.next()?.parse().ok()?;
+    let value = parts.next()?;
+    parts.next().is_none().then_some((space, id, value))
+}
+
 impl Service for Service3 {
     type Config = Service3Config;
 
@@ -529,6 +539,45 @@ impl Service for Service3 {
                         }
 
                         Ok(rpc::Response::empty())
+                    })
+                    .unwrap();
+            }
+            "cas_restricted_user" => {
+                // Registers a route that does a cas for the caller, to check
+                // that it works for a user without access to the internal
+                // `_raft_*` spaces (picodata#3381). The request is
+                // "space_id;id;value": the space id is passed instead of the
+                // name on purpose, because a name lookup reads `_space` under
+                // the caller's credentials. The cas errors are reported to
+                // the caller instead of unwrapped: a panic in a plugin
+                // aborts the whole process. The only unwrap left is the
+                // tuple construction, which cannot fail for the
+                // already-parsed scalar values.
+                rpc::RouteBuilder::from(ctx)
+                    .path("/cas")
+                    .register(|input, _| {
+                        let request = std::str::from_utf8(input.as_bytes())
+                            .ok()
+                            .and_then(parse_cas_request);
+                        let Some((space, id, value)) = request else {
+                            return rpc::Response::from_bytes(b"err: bad request");
+                        };
+                        let raft_info = internal::raft_info();
+                        let res = internal::cas::compare_and_swap(
+                            Op::dml(Dml::insert(
+                                space,
+                                Tuple::new(&(id, value))
+                                    .expect("tuple of scalar values is always serializable"),
+                                1,
+                            )),
+                            Predicate::new(raft_info.applied(), raft_info.term(), vec![]),
+                            Duration::from_secs(10),
+                        );
+                        let report = match res {
+                            Ok((idx, term)) => format!("ok:{idx}:{term}"),
+                            Err(e) => format!("err:{e}"),
+                        };
+                        rpc::Response::from_bytes(report.as_bytes())
                     })
                     .unwrap();
             }

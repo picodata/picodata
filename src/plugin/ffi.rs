@@ -235,11 +235,7 @@ extern "C" fn pico_ffi_cas(
         Err(e) => return error_into_tt_error(e)
     );
     let user_id = effective_user_id();
-    let res = (|| -> Result<_, _> {
-        let request = cas::Request::new(op, predicate, user_id)?;
-        cas::compare_and_swap(&request, true, false, deadline)
-    })();
-    match res {
+    match cas::compare_and_swap_as_user(op, predicate, user_id, true, deadline) {
         Ok(cas::CasResult::Ok((index, term, _))) => ROk(RSome(Tuple2(index, term))),
         Ok(cas::CasResult::RetriableError(e)) => error_into_tt_error(e),
         // FIXME: this is wrong, just return an error instead

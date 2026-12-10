@@ -430,3 +430,78 @@ pub fn with_su_target_user_dropped_midway() {
     lua.exec("box.space.test_su_dropped_midway_space:drop()").unwrap();
 }
 
+/// Which user becomes the owner of a space created inside `with_su()`: the
+/// session user or the effective (su target) user?
+///
+/// The owner cannot be omitted in the `_space` insert: tarantool reads the
+/// uid field unconditionally (`space_def_new_from_tuple()`), there is no
+/// server-side default, so every creator writes the owner itself. Both APIs
+/// must record the *effective* user, like the Lua `box.schema.space.create()`
+/// does (`box.session.euid()`): the DDL privilege check is performed against
+/// the effective user (`access_check_ddl()`), so the owner is the user whose
+/// privileges made the creation possible.
+///
+/// `create_space()` used to record `session::uid()` - the session user -
+/// so a space created under `with_su()` belonged to the caller user
+/// instead of the su target, unlike in Lua. The fix switched it to the
+/// effective user; this test pins that.
+#[cfg(feature = "picodata")]
+#[tarantool::test]
+pub fn with_su_temporary_space_owner() {
+    use tarantool::space::{Space, SpaceType};
+
+    let lua = tarantool::lua_state();
+    let user_name = "test_su_space_owner_user";
+    lua.exec_with("box.schema.user.create(..., {if_not_exists = true})", user_name)
+        .unwrap();
+    // A universe grant is the standard DDL mask: the write into `_space`
+    // needs write + usage (access_check_space()) and the alter.cc trigger
+    // needs create (access_check_ddl()), both against the effective user.
+    lua.exec_with("box.schema.user.grant(..., 'read,write,create,drop', 'universe')", user_name)
+        .unwrap();
+    let user_id = session::user_id_by_name(user_name).unwrap();
+
+    let rust_space = "test_su_space_owner_rust";
+    let lua_space = "test_su_space_owner_lua";
+
+    let (rust_owner, lua_owner): (u32, u32) = session::with_su(user_id, || {
+        // The session user stays the caller; the DDL below passes on the
+        // effective (su target) user's privileges.
+        assert_eq!(cur(), ADMIN_UID);
+        assert_eq!(session::euid().unwrap(), user_id);
+
+        // The Rust API path: a fully temporary space, as plugin migrations
+        // create them.
+        let space = Space::builder(rust_space)
+            .space_type(SpaceType::Temporary)
+            .create()
+            .unwrap();
+        let rust_owner = space.meta().unwrap().user_id;
+
+        // The Lua API path, for contrast.
+        lua.exec_with(
+            "box.schema.space.create(..., {type = 'temporary', if_not_exists = true})",
+            lua_space,
+        )
+        .unwrap();
+        let lua_owner = Space::find(lua_space).unwrap().meta().unwrap().user_id;
+
+        (rust_owner, lua_owner)
+    })
+    .unwrap();
+
+    // Both APIs record the EFFECTIVE user: the space created under the su
+    // target belongs to the su target, in the Rust API the same way as in
+    // Lua.
+    assert_eq!(rust_owner, user_id);
+    assert_eq!(lua_owner, user_id);
+
+    // Cleanup, back as admin.
+    Space::find(rust_space).unwrap().drop().unwrap();
+    Space::find(lua_space).unwrap().drop().unwrap();
+    lua.exec_with("box.schema.user.revoke(..., 'read,write,create,drop', 'universe')", user_name)
+        .unwrap();
+    lua.exec_with("box.schema.user.drop(..., {if_exists = true})", user_name)
+        .unwrap();
+}
+

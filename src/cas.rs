@@ -4,6 +4,7 @@ use crate::error_code::ErrorCode;
 use crate::mailbox::Mailbox;
 use crate::metrics;
 use crate::proc_name;
+use crate::schema::ADMIN_ID;
 use crate::static_ref;
 use crate::storage;
 use crate::storage::Catalog;
@@ -27,6 +28,7 @@ use tarantool::error::TarantoolErrorCode;
 use tarantool::fiber;
 use tarantool::fiber::r#async::oneshot;
 use tarantool::fiber::r#async::timeout::IntoTimeout;
+use tarantool::session;
 use tarantool::session::UserId;
 use tarantool::space::{Space, SpaceId};
 use tarantool::time::Instant;
@@ -162,6 +164,33 @@ pub fn compare_and_swap_local(request: &Request, deadline: Instant) -> traft::Re
     metrics::record_cas_ops_total(&request.op);
 
     result
+}
+
+/// Execute a cas request on behalf of `user_id`.
+///
+/// The cas machinery consults the internal `_raft_*` spaces, which `user_id`
+/// may not (even shouldn't) have access to, so the execution is switched to
+/// admin with the fiber-local [`tarantool::session::with_su`]. The switch
+/// cannot fail in practice, but at the public API boundaries (the Lua
+/// `pico.cas`/`pico.batch_cas` and the plugin cas route) a failure must be
+/// reported to the caller rather than abort the instance, hence
+/// [`tarantool::session::with_su`] instead of [`crate::util::with_su_admin`].
+///
+/// The request is attributed to `user_id` - the effective user captured
+/// before the switch - rather than the session one: the same contract every
+/// cas entry point has.
+#[inline(always)]
+pub fn compare_and_swap_as_user(
+    op: impl Into<Op>,
+    predicate: Predicate,
+    user_id: UserId,
+    wait_index: bool,
+    deadline: Instant,
+) -> traft::Result<CasResult> {
+    session::with_su(ADMIN_ID, || {
+        let request = Request::new(op, predicate, user_id)?;
+        compare_and_swap(&request, wait_index, false, deadline)
+    })?
 }
 
 /// Performs a clusterwide compare and swap operation.
