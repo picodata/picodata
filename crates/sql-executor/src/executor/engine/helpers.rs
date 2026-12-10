@@ -382,7 +382,13 @@ pub fn build_insert_args<'t>(
                 insert_tuple.push(EncodedValue::Ref(MsgPackValue::from(value)));
             }
             TupleBuilderCommand::CalculateBucketId(_) => {
-                let bucket_id = i64::try_from(*bucket_id.unwrap()).map_err(|_| {
+                let Some(bucket_id) = bucket_id else {
+                    return Err(SbroadError::Invalid(
+                        Entity::Tuple,
+                        Some("the inserted tuple has no bucket".into()),
+                    ));
+                };
+                let bucket_id = i64::try_from(*bucket_id).map_err(|_| {
                     SbroadError::Invalid(
                         Entity::Value,
                         Some(format_smolstr!(
@@ -458,7 +464,13 @@ pub fn write_insert_args<'t>(
                 })?;
             }
             TupleBuilderCommand::CalculateBucketId(_) => {
-                let bucket_id = i64::try_from(*bucket_id.unwrap()).map_err(|_| {
+                let Some(bucket_id) = bucket_id else {
+                    return Err(SbroadError::Invalid(
+                        Entity::Tuple,
+                        Some("the inserted tuple has no bucket".into()),
+                    ));
+                };
+                let bucket_id = i64::try_from(*bucket_id).map_err(|_| {
                     SbroadError::Invalid(
                         Entity::Value,
                         Some(format_smolstr!(

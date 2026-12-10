@@ -25,7 +25,7 @@ use sql::executor::engine::helpers::{
     TupleBuilderCommand, TupleBuilderPattern,
 };
 use sql::executor::engine::protocol::{DqlProtocol, ExecutionCacheMissData};
-use sql::executor::engine::{CachedStmt, KeyBuf, Sharding};
+use sql::executor::engine::{CachedStmt, Sharding};
 use sql::executor::preemption::Scheduler;
 use sql::executor::protocol::SchemaInfo;
 use sql::executor::result::ConsumerResult;
@@ -42,7 +42,6 @@ use sql::ir::helpers::RepeatableState;
 use sql::ir::options::Options;
 use sql::ir::relation::SpaceEngine;
 use sql::ir::relation::{Column, ColumnRole};
-use sql::ir::transformation::redistribution::{MotionKey, Target};
 use sql::ir::value::Value;
 use sql_protocol::decode::{ProtocolMessage, ProtocolMessageType};
 use sql_protocol::dml::delete::{DecodedDeleteFilteredPacket, DeleteFullPacket};
@@ -927,31 +926,6 @@ fn ensure_target_space(table_id: u32, version: u64) -> Result<Space, SbroadError
     Ok(unsafe { Space::from_id_unchecked(table_id) })
 }
 
-fn maybe_reshard_vtable(
-    runtime: &StorageRuntime,
-    vtable: &mut VirtualTable,
-    builder: &TupleBuilderPattern,
-) -> Result<(), SbroadError> {
-    if !vtable.get_bucket_ids().is_empty() {
-        return Ok(());
-    }
-
-    for elem in builder.iter() {
-        let TupleBuilderCommand::CalculateBucketId(motion_key) = elem else {
-            continue;
-        };
-
-        if motion_key.targets.is_empty() {
-            continue;
-        }
-
-        vtable.reshard(motion_key, runtime)?;
-        break;
-    }
-
-    Ok(())
-}
-
 fn apply_insert_with_conflict(
     insert_result: Result<(), Error>,
     conflict_strategy: ConflictPolicy,
@@ -994,78 +968,15 @@ fn apply_insert_with_conflict(
     }
 }
 
-fn find_insert_motion_key(builder: &TupleBuilderPattern) -> Option<&MotionKey> {
-    builder.iter().find_map(|command| match command {
-        TupleBuilderCommand::CalculateBucketId(motion_key) if !motion_key.targets.is_empty() => {
-            Some(motion_key)
-        }
-        _ => None,
-    })
-}
-
-fn determine_insert_bucket_id(
-    runtime: &StorageRuntime,
-    vt_tuple: &VTableTuple,
-    motion_key: &MotionKey,
-    buf: &mut KeyBuf,
-) -> Result<u64, SbroadError> {
-    let mut shard_key_tuple = Vec::with_capacity(motion_key.targets.len());
-    for target in &motion_key.targets {
-        match target {
-            Target::Reference(col_idx) => {
-                let value = vt_tuple.get(*col_idx).ok_or_else(|| {
-                    SbroadError::NotFound(
-                        Entity::DistributionKey,
-                        format_smolstr!(
-                            "failed to find a distribution key column {col_idx} in the tuple {vt_tuple:?}."
-                        ),
-                    )
-                })?;
-                shard_key_tuple.push(value);
-            }
-            Target::Value(value) => shard_key_tuple.push(value),
-        }
-    }
-
-    runtime.determine_bucket_id_with_buf(&shard_key_tuple, buf)
-}
-
-fn build_insert_bucket_ids(
-    runtime: &StorageRuntime,
-    builder: &TupleBuilderPattern,
-    vtable: &VirtualTable,
-) -> Result<Option<Vec<u64>>, SbroadError> {
-    if !vtable.get_bucket_ids().is_empty() {
-        return Ok(None);
-    }
-
-    let Some(motion_key) = find_insert_motion_key(builder) else {
-        return Ok(None);
-    };
-
-    let mut bucket_ids = Vec::with_capacity(vtable.get_tuples().len());
-    let mut buf = KeyBuf::new();
-    for vt_tuple in vtable.get_tuples() {
-        bucket_ids.push(determine_insert_bucket_id(
-            runtime, vt_tuple, motion_key, &mut buf,
-        )?);
-    }
-    Ok(Some(bucket_ids))
-}
-
 fn tuple_insert_impl(
-    runtime: &StorageRuntime,
     space: &Space,
     conflict_strategy: ConflictPolicy,
     builder: &TupleBuilderPattern,
     vtable: &VirtualTable,
 ) -> Result<u64, SbroadError> {
     let mut result = ConsumerResult::default();
-    let computed_bucket_ids = build_insert_bucket_ids(runtime, builder, vtable)?;
-    // Empty, or one bucket for each tuple.
-    let bucket_ids = computed_bucket_ids
-        .as_deref()
-        .unwrap_or_else(|| vtable.get_bucket_ids());
+    // Empty for a table without a bucket column, or one bucket for each tuple.
+    let bucket_ids = vtable.get_bucket_ids();
 
     transaction(|| -> Result<(), SbroadError> {
         for (pos, vt_tuple) in vtable.get_tuples().iter().enumerate() {
@@ -1090,7 +1001,6 @@ fn tuple_insert_impl(
 }
 
 pub(crate) fn tuple_insert_from_plan(
-    runtime: &StorageRuntime,
     table_id: u32,
     version: u64,
     conflict_strategy: ConflictPolicy,
@@ -1098,7 +1008,7 @@ pub(crate) fn tuple_insert_from_plan(
     vtable: &VirtualTable,
 ) -> Result<u64, SbroadError> {
     let space = ensure_target_space(table_id, version)?;
-    tuple_insert_impl(runtime, &space, conflict_strategy, builder, vtable)
+    tuple_insert_impl(&space, conflict_strategy, builder, vtable)
 }
 
 fn local_update_impl(
@@ -1144,7 +1054,6 @@ pub(crate) fn materialized_update_from_plan(
 }
 
 pub(crate) fn shared_update_from_plan(
-    runtime: &StorageRuntime,
     table_id: u32,
     version: u64,
     delete_tuple_len: usize,
@@ -1152,8 +1061,13 @@ pub(crate) fn shared_update_from_plan(
     vtable: &VirtualTable,
 ) -> Result<u64, SbroadError> {
     let space = ensure_target_space(table_id, version)?;
-    let mut vtable = vtable.clone();
-    maybe_reshard_vtable(runtime, &mut vtable, builder)?;
+    // The new rows go to the buckets of their new sharding key.
+    if vtable.get_bucket_ids().len() != vtable.get_tuples().len() {
+        return Err(SbroadError::Invalid(
+            Entity::VirtualTable,
+            Some("the rows of a sharding key update have no buckets".into()),
+        ));
+    }
     let mut result = ConsumerResult::default();
 
     transaction(|| -> Result<(), SbroadError> {
@@ -1173,25 +1087,6 @@ pub(crate) fn shared_update_from_plan(
                     format_smolstr!("{e:?}"),
                 )
             })?;
-        }
-
-        if vtable.get_bucket_ids().is_empty() {
-            for tuple in vtable
-                .get_tuples()
-                .iter()
-                .filter(|tuple| tuple.len() != delete_tuple_len)
-            {
-                let replace_tuple = build_insert_args(tuple, builder, None)?;
-                space.replace(&replace_tuple).map_err(|e| {
-                    SbroadError::FailedTo(
-                        Action::Insert,
-                        Some(Entity::Tuple),
-                        format_smolstr!("{e:?}"),
-                    )
-                })?;
-                result.row_count += 1;
-            }
-            return Ok(());
         }
 
         for (tuple, bucket_id) in vtable.get_tuples().iter().zip(vtable.get_bucket_ids()) {
@@ -1420,7 +1315,7 @@ fn materialized_insert_from_proto<'p>(
         packet.dql,
         timeout,
     )?;
-    let row_count = tuple_insert_impl(runtime, space, packet.conflict_policy, &builder, &vtable)?;
+    let row_count = tuple_insert_impl(space, packet.conflict_policy, &builder, &vtable)?;
     port_write_execute_dml(port, row_count);
 
     Ok(())

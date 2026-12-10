@@ -361,7 +361,6 @@ impl DmlRequest {
                 vtable,
                 pattern,
             } => tuple_insert_from_plan(
-                runtime,
                 core.space_id,
                 core.space_version,
                 core.conflict_policy,
@@ -382,7 +381,6 @@ impl DmlRequest {
                     dql_execute_locally_from_plan(runtime, &plan, pico_port)
                 })?;
                 tuple_insert_from_plan(
-                    runtime,
                     core.space_id,
                     core.space_version,
                     core.conflict_policy,
@@ -396,7 +394,6 @@ impl DmlRequest {
                 vtable,
                 pattern,
             } => shared_update_from_plan(
-                runtime,
                 core.space_id,
                 core.space_version,
                 delete_tuple_len,
