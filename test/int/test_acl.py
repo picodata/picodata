@@ -1363,3 +1363,27 @@ def test_cert_auth_without_mtls(cluster: Cluster):
     )
 
     assert error == "client certificate is missing"
+
+
+def test_table_owner_is_the_creator(cluster: Cluster):
+    """The recorded owner of a table is the user who ran the CREATE TABLE,
+    not the elevation used inside the DDL machinery: the schema change
+    loop runs elevated to admin, but the operation is attributed to the
+    initiator.
+    """
+    (i1,) = cluster.deploy(instance_count=1)
+    user, password = "table_owner_user", "T0psecret"
+    i1.sql(f"CREATE USER {user} WITH PASSWORD '{password}' USING chap-sha1")
+    i1.grant_privilege(user, "create", "table")
+    [[uid]] = i1.sql("SELECT id FROM _pico_user WHERE name = ?", user)
+
+    with i1.connect(timeout=5, user=user, password=password) as conn:
+        conn.sql("CREATE TABLE owned_by_user (id INTEGER PRIMARY KEY)")
+    # The instance connection runs as `pico_service`; sudo to admin, so the
+    # expected owner of this table is admin and nothing else.
+    i1.sql("CREATE TABLE owned_by_admin (id INTEGER PRIMARY KEY)", sudo=True)
+
+    owners = i1.sql(
+        "SELECT name, owner FROM _pico_table WHERE name IN ('owned_by_user', 'owned_by_admin') ORDER BY name"
+    )
+    assert owners == [["owned_by_admin", 1], ["owned_by_user", uid]]

@@ -111,6 +111,12 @@
   sender swaps it with a buffer it has already written. Before, every request
   was encoded into a new allocation and copied into another new one. The
   sender drops a buffer that has grown over 1 MiB.
+- `Space::create` and `SpaceBuilder::create` take the space owner from the
+  effective user of the creating fiber, the same as the Lua
+  `box.schema.space.create()` does. Before, they took it from the session
+  user, so a space created under `session::with_su()` belonged to the
+  caller instead of the switch target, and creation failed outright in a
+  fiber with no session.
 
 ### Fixed
 
