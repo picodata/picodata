@@ -154,7 +154,7 @@ pub type DecodedUpdateLocalPacket<'a> =
 impl<'a> DecodedUpdateLocalPacket<'a> {
     pub fn decode(mut raw: RawDmlPacket<'a>) -> Result<Self, ProtocolError> {
         let (table_id, table_version) = (raw.table_id, raw.table_version);
-        let rest = raw.rest(UPDATE_LOCAL_FIELD_COUNT, "Local Update")?;
+        let rest = raw.rest_before_dql(UPDATE_LOCAL_FIELD_COUNT, "Local Update")?;
         Ok(Self {
             table_id,
             table_version,

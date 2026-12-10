@@ -49,6 +49,7 @@ impl<'bytes> ProtocolMessage<'bytes> {
     pub fn decode_from_bytes(mp: &'bytes [u8]) -> Result<Self, ProtocolError> {
         let mut stream = Cursor::new(mp);
         let len = read_array_len(&mut stream)?;
+        // The payload is the last element and takes the remaining bytes.
         if len != 3 {
             return Err(ProtocolError::DecodeError(
                 "protocol message must have 3 elements".to_string(),
@@ -71,6 +72,7 @@ impl<'bytes> ProtocolMessage<'bytes> {
             MessageType::DQL => ProtocolMessageType::Dql,
             MessageType::DML | MessageType::LocalDML => {
                 let len = read_array_len(&mut stream)?;
+                // The packet is the last element and takes the remaining bytes.
                 if len != 2 {
                     return Err(ProtocolError::DecodeError(
                         "protocol dml header must have 2 elements".to_string(),
@@ -125,6 +127,7 @@ fn read_str<'bytes>(stream: &mut Cursor<&'bytes [u8]>) -> IoResult<&'bytes str> 
 pub fn execute_args_split(mp: &[u8]) -> IoResult<ExecuteArgs<'_>> {
     let mut stream = Cursor::new(mp);
     let elems = read_array_len(&mut stream).map_err(decode_error("arguments array length"))?;
+    // The message is the last element and takes the remaining bytes.
     if elems != 5 {
         return Err(IoError::other(format!(
             "Expected an array of 5 elements, got: {elems}"
@@ -151,9 +154,10 @@ pub fn execute_args_split(mp: &[u8]) -> IoResult<ExecuteArgs<'_>> {
 pub fn query_meta_args_split(mp: &[u8]) -> IoResult<QueryMetaArgs<'_>> {
     let mut stream = Cursor::new(mp);
     let elems = read_array_len(&mut stream).map_err(decode_error("arguments array length"))?;
-    if elems != 3 {
+    // A newer version may append arguments; they are not read.
+    if elems < 3 {
         return Err(IoError::other(format!(
-            "Expected an array of 3 elements, got: {elems}"
+            "Expected an array of at least 3 elements, got: {elems}"
         )));
     }
     let timeout = read_timeout(&mut stream).map_err(decode_error("vshard storage timeout"))?;
@@ -171,6 +175,7 @@ pub fn query_meta_args_split(mp: &[u8]) -> IoResult<QueryMetaArgs<'_>> {
 pub fn execute_read_response(stream: &[u8]) -> IoResult<SqlExecute<'_>> {
     let mut stream = Cursor::new(stream);
     let map_len = read_map_len(&mut stream).map_err(IoError::other)?;
+    // The rows of a DQL response take the remaining bytes.
     if map_len != 1 {
         return Err(IoError::other(format!(
             "Expected a map of 1 element, got: {map_len}"
@@ -325,6 +330,13 @@ mod tests {
         for len in 0..buf.len() - 7 {
             assert!(execute_args_split(&buf[..len]).is_err(), "{len}");
         }
+    }
+
+    #[test]
+    fn test_query_meta_args_split_appended() {
+        // [3, "rid", 42, nil]: a newer version may append arguments.
+        let args = query_meta_args_split(b"\x94\x03\xa3rid\x2a\xc0").unwrap();
+        assert_eq!((args.request_id, args.plan_id), ("rid", 42));
     }
 
     #[test]

@@ -36,9 +36,27 @@ impl<'a> RawDmlPacket<'a> {
         })
     }
 
-    /// Checks the field count of the packet and returns the cursor after the
-    /// table version.
+    /// Checks that the packet has the `field_count` fields this version reads
+    /// and returns the cursor after the table version. A newer version may
+    /// append fields; they are not read.
     fn rest(
+        &mut self,
+        field_count: usize,
+        name: &str,
+    ) -> Result<&mut Cursor<&'a [u8]>, ProtocolError> {
+        if self.field_count < field_count {
+            return Err(ProtocolError::DecodeError(format!(
+                "Invalid {name} payload: expected array length at least {field_count}, got {}",
+                self.field_count
+            )));
+        }
+        Ok(&mut self.rest)
+    }
+
+    /// As [`Self::rest`] for a packet whose last field, the DQL packet, takes
+    /// the remaining bytes: a field appended after it would be read as a part
+    /// of it, so the count must match.
+    fn rest_before_dql(
         &mut self,
         field_count: usize,
         name: &str,
@@ -96,6 +114,7 @@ fn get_builder<'a>(raw_payload: &mut Cursor<&'a [u8]>) -> Result<&'a [u8], Proto
 mod tests {
     use super::*;
     use crate::dml::delete::DeleteFullPacket;
+    use crate::dml::insert::DecodedInsertPacket;
 
     #[test]
     fn test_raw_dml_packet_reads_only_the_target_table() {
@@ -105,5 +124,22 @@ mod tests {
         let raw = RawDmlPacket::decode(payload).unwrap();
         assert_eq!((raw.table_id, raw.table_version), (128, 1));
         assert!(DeleteFullPacket::decode(raw).is_err());
+    }
+
+    #[test]
+    fn test_dml_packet_appended_fields() {
+        // The packets of test_decode_insert and test_decode_delete_full with a
+        // field appended, and an option appended to the options.
+        let insert = b"\x95\xcc\x80\x01\x01\x92\xc4\x03\x92\x01\x02\xc4\x03\x92\x03\x04\xc0";
+        let packet = DecodedInsertPacket::decode(RawDmlPacket::decode(insert).unwrap()).unwrap();
+        assert_eq!(packet.tuples.len(), 2);
+        let delete =
+            b"\x95\xcc\x80\x01\xcf\xc5\x8e\xfc\xb9\x15\xb0\x8b\x1f\x93{\xcd\x01\xc8\xc0\xc0";
+        let packet = DeleteFullPacket::decode(RawDmlPacket::decode(delete).unwrap()).unwrap();
+        let options = packet.options;
+        assert_eq!(
+            (options.sql_motion_row_max, options.sql_vdbe_opcode_max),
+            (123, 456)
+        );
     }
 }
