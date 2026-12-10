@@ -124,6 +124,7 @@ build-base-image-fork:
   variables:
     BASE_IMAGE_NAME: ${BASE_IMAGE_FORK}
     DOCKERFILE: ./tarantool/docker/picodata.Dockerfile
+    GIT_STRATEGY: clone
     GIT_SUBMODULE_STRATEGY: recursive
     GIT_DEPTH: 0
 
@@ -135,6 +136,7 @@ build-base-image-fork-on-trigger:
     BASE_IMAGE_NAME: ${BASE_IMAGE_FORK}
     BASE_IMAGE_TAG: ${CI_COMMIT_SHA}-triggered
     DOCKERFILE: ./tarantool/docker/picodata.Dockerfile
+    GIT_STRATEGY: clone
     GIT_SUBMODULE_STRATEGY: recursive
     GIT_DEPTH: 0
 
