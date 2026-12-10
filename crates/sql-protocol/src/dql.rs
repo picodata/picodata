@@ -124,6 +124,7 @@ impl<'a> DecodedDqlPacket<'a> {
         let mut cursor = Cursor::new(raw_payload);
 
         let l = read_array_len(&mut cursor)?;
+        // A field appended after the parameters would be read as parameters.
         if l != DQL_PACKET_FIELD_COUNT as u32 {
             return Err(ProtocolError::DecodeError(format!(
                 "DQL package is invalid: expected to have package array length {DQL_PACKET_FIELD_COUNT}, got {l}"
@@ -162,10 +163,16 @@ pub(crate) fn get_index_schema_info<'a>(
     let data = skip_values(raw_payload, 2 * l as u64)?;
 
     let index_schema_decoder = |r: &mut Cursor<&'a [u8]>| -> Result<[u32; 2], ProtocolError> {
-        let l = read_array_len(r)? as usize;
-        debug_assert_eq!(l, 2);
+        let l = read_array_len(r)?;
+        if l < 2 {
+            return Err(ProtocolError::DecodeError(format!(
+                "DQL package is invalid: expected to have index key array length at least 2, got {l}"
+            )));
+        }
         let table_id = read_int(r)?;
         let index_id = read_int(r)?;
+        // A newer version may append elements.
+        skip_values(r, u64::from(l - 2))?;
 
         let pk = [table_id, index_id];
         Ok(pk)
@@ -197,18 +204,15 @@ pub(crate) fn get_tuples<'a>(
 
 pub(crate) fn get_options(raw_payload: &mut Cursor<&[u8]>) -> Result<DQLOptions, ProtocolError> {
     let options = read_array_len(raw_payload)?;
-    let (sql_motion_row_max, sql_vdbe_opcode_max) = match options {
-        2 => {
-            let sql_motion_row_max = read_int(raw_payload)?;
-            let sql_vdbe_opcode_max = read_int(raw_payload)?;
-            (sql_motion_row_max, sql_vdbe_opcode_max)
-        }
-        _ => {
-            return Err(ProtocolError::DecodeError(format!(
-                "DQL package is invalid: expected to have options array length 2, got {options}"
-            )));
-        }
-    };
+    if options < 2 {
+        return Err(ProtocolError::DecodeError(format!(
+            "DQL package is invalid: expected to have options array length at least 2, got {options}"
+        )));
+    }
+    let sql_motion_row_max = read_int(raw_payload)?;
+    let sql_vdbe_opcode_max = read_int(raw_payload)?;
+    // A newer version may append options.
+    skip_values(raw_payload, u64::from(options - 2))?;
     Ok(DQLOptions {
         sql_motion_row_max,
         sql_vdbe_opcode_max,
@@ -264,9 +268,10 @@ impl<'a> DecodedDqlCacheMissPacket<'a> {
         let mut cursor = Cursor::new(raw_payload);
 
         let l = read_array_len(&mut cursor)?;
-        if l != DQL_CACHE_MISS_PACKET_FIELD_COUNT as u32 {
+        // A newer version may append fields after the SQL; they are not read.
+        if l < DQL_CACHE_MISS_PACKET_FIELD_COUNT as u32 {
             return Err(ProtocolError::DecodeError(format!(
-                "DQL package is invalid: expected to have package array length {DQL_CACHE_MISS_PACKET_FIELD_COUNT}, got {l}"
+                "DQL package is invalid: expected to have package array length at least {DQL_CACHE_MISS_PACKET_FIELD_COUNT}, got {l}"
             )));
         }
 
@@ -291,16 +296,18 @@ fn get_vtables_metadata<'a>(
             // The values were skipped above, so `l` does not exceed the message.
             let mut columns = Vec::with_capacity(l);
             for _ in 0..l {
-                let l = read_array_len(r)? as usize;
-                if l != 2 {
+                let l = read_array_len(r)?;
+                if l < 2 {
                     return Err(ProtocolError::DecodeError(format!(
-                        "DQL Cache Miss package is invalid: expected to have array length 2, got {l}"
+                        "DQL Cache Miss package is invalid: expected to have array length at least 2, got {l}"
                     )));
                 }
                 let column_name = read_str(r)?;
                 let ct = rmp::decode::read_pfix(r)?;
                 let ct = ColumnType::try_from(ct)
                     .map_err(|err| ProtocolError::DecodeError(err.to_string()))?;
+                // A newer version may append elements.
+                skip_values(r, u64::from(l - 2))?;
                 columns.push((column_name, ct));
             }
             Ok(columns)
@@ -382,17 +389,47 @@ mod tests {
     #[test]
     fn test_handle_dql_cache_miss() {
         let data: &[u8] = b"\x94\x81\x0c\xcc\x8a\x81\x92\x0c\x0c\xcc\x8a\x81\xaa_tmp_1302_\x92\x92\xa1a\x05\x92\xa1b\x05\xb9select * from _tmp_1302_;";
+        // The same reply as a newer version may send it: a field after the SQL
+        // and an element appended to the index key and to each column.
+        let appended = [
+            &b"\x95\x81\x0c\xcc\x8a\x81\x93\x0c\x0c\x07\xcc\x8a"[..],
+            b"\x81\xaa_tmp_1302_\x92\x93\xa1a\x05\xc0\x93\xa1b\x05\x92\x01\x02",
+            b"\xb9select * from _tmp_1302_;\xa3new",
+        ]
+        .concat();
 
-        let packet = DecodedDqlCacheMissPacket::decode(data).unwrap();
+        for data in [data, &appended] {
+            let packet = DecodedDqlCacheMissPacket::decode(data).unwrap();
 
-        let tables = packet.table_schema_info.map(Result::unwrap);
-        assert_eq!(tables.collect::<Vec<_>>(), [(12, 138)]);
-        let indexes = packet.index_schema_info.map(Result::unwrap);
-        assert_eq!(indexes.collect::<Vec<_>>(), [([12, 12], 138)]);
-        let expected = vec![("a", ColumnType::Integer), ("b", ColumnType::Integer)];
-        let metadata = packet.vtables_metadata.map(Result::unwrap);
-        assert_eq!(metadata.collect::<Vec<_>>(), [("_tmp_1302_", expected)]);
-        assert_eq!(packet.sql, "select * from _tmp_1302_;");
+            let tables = packet.table_schema_info.map(Result::unwrap);
+            assert_eq!(tables.collect::<Vec<_>>(), [(12, 138)]);
+            let indexes = packet.index_schema_info.map(Result::unwrap);
+            assert_eq!(indexes.collect::<Vec<_>>(), [([12, 12], 138)]);
+            let expected = vec![("a", ColumnType::Integer), ("b", ColumnType::Integer)];
+            let metadata = packet.vtables_metadata.map(Result::unwrap);
+            assert_eq!(metadata.collect::<Vec<_>>(), [("_tmp_1302_", expected)]);
+            assert_eq!(packet.sql, "select * from _tmp_1302_;");
+        }
+    }
+
+    #[test]
+    fn test_dql_packet_appended_elements() {
+        // The packet of test_execute_dql_cache_hit with an element appended to
+        // the index key and to the options.
+        let data = [
+            &b"\x97\x81\x0c\xcc\x8a\x81\x93\x0c\x0c\x07\xcc\x8a\xcfI\x10 \x84\xb0h\xbbw\x2a"[..],
+            b"\x81\xaa_tmp_1302_\x92\xc4\x05\x94\x01\x02\x03\x00\xc4\x05\x94\x03\x02\x01\x01",
+            b"\x93{\xcd\x01\xc8\xc0\x93\xcc\x8a{\xcd\x01\xb0",
+        ]
+        .concat();
+        let packet = DecodedDqlPacket::decode(&data).unwrap();
+        assert_test_dql_packet(packet, 5264743718663535479);
+
+        // A field appended after the parameters would be read as parameters.
+        let mut data = data;
+        data[0] = 0x98;
+        data.push(0xc0);
+        assert!(DecodedDqlPacket::decode(&data).is_err());
     }
 
     #[test]

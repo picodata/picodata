@@ -152,7 +152,7 @@ pub type DecodedInsertMaterializedPacket<'a> =
 impl<'a> DecodedInsertMaterializedPacket<'a> {
     pub fn decode(mut raw: RawDmlPacket<'a>) -> Result<Self, ProtocolError> {
         let (table_id, table_version) = (raw.table_id, raw.table_version);
-        let rest = raw.rest(INSERT_MATERIALIZED_FIELD_COUNT, "Local Insert")?;
+        let rest = raw.rest_before_dql(INSERT_MATERIALIZED_FIELD_COUNT, "Local Insert")?;
         Ok(Self {
             table_id,
             table_version,
@@ -252,5 +252,12 @@ mod tests {
         );
         assert_eq!(packet.builder, [146, 12, 14]);
         assert_test_dql_packet(packet.dql, 14235593344027757343);
+
+        // The embedded DQL consumes the remaining bytes of the local INSERT.
+        let mut extended = msg.payload.to_vec();
+        extended[0] = 0x97;
+        extended.push(0xc0);
+        let raw = RawDmlPacket::decode(&extended).unwrap();
+        assert!(DecodedInsertMaterializedPacket::decode(raw).is_err());
     }
 }

@@ -105,7 +105,7 @@ pub type DecodedDeleteFilteredPacket<'a> =
 impl<'a> DecodedDeleteFilteredPacket<'a> {
     pub fn decode(mut raw: RawDmlPacket<'a>) -> Result<Self, ProtocolError> {
         let (table_id, table_version) = (raw.table_id, raw.table_version);
-        let rest = raw.rest(DELETE_FILTERED_FIELD_COUNT, "Filtered Delete")?;
+        let rest = raw.rest_before_dql(DELETE_FILTERED_FIELD_COUNT, "Filtered Delete")?;
         Ok(Self {
             table_id,
             table_version,
