@@ -1,6 +1,6 @@
 use crate::config::SbroadType;
 use crate::pico_service::pico_service_password;
-use crate::schema::PICO_SERVICE_USER_NAME;
+use crate::schema::{ADMIN_ID, PICO_SERVICE_USER_NAME};
 use crate::traft::error::Error;
 use ::sql::ir::value::{EncodedValue, Value};
 use std::any::{Any, TypeId};
@@ -740,6 +740,23 @@ pub fn file_exists(path: impl AsRef<Path>) -> bool {
 #[inline]
 pub(crate) fn effective_user_id() -> UserId {
     session::euid().expect("infallible in picodata")
+}
+
+/// Switch to the admin user for the duration of `f`, like
+/// [`tarantool::session::with_su`], but panic instead of returning an
+/// error.
+///
+/// The switch fails only when box is not configured or the admin user
+/// is missing from the user cache. Every caller runs on a bootstrapped
+/// instance, where admin always exists, so a failure means the
+/// instance state is broken.
+///
+/// Use [`tarantool::session::with_su`] instead at the boundaries of the
+/// public API, where a failed switch must be reported to the caller
+/// rather than abort the instance; this helper is for internal paths,
+/// where the elevation is an implementation detail.
+pub(crate) fn with_su_admin<T>(f: impl FnOnce() -> T) -> T {
+    session::with_su(ADMIN_ID, f).unwrap_or_else(|e| panic!("failed to switch to admin: {e}"))
 }
 
 #[cfg(test)]

@@ -1,6 +1,7 @@
 import os
 import re
 import signal
+from contextlib import suppress
 
 import pytest
 import yaml
@@ -3721,3 +3722,74 @@ def test_do_not_panic_after_attempt_to_truncate_pico_db_config(cluster: Cluster)
         instance.start_and_wait()
 
     cluster.check_health()
+
+
+def test_ddl_elevation_does_not_leak_into_the_session(cluster: Cluster):
+    """While one request of a session is parked inside the schema change
+    retry loop - elevated to admin - another request of the same session
+    must keep running with the session's own user.
+
+    The elevation is fiber-local (`with_su_admin`), so the parked request
+    does not rewrite the shared session credentials. With the old
+    session-wide su the second request inherited the admin credentials
+    there: it could read `_raft_log`.
+    """
+    i1, i2 = cluster.deploy(instance_count=2)
+    leader = cluster.leader()
+    follower = next(i for i in (i1, i2) if i is not leader)
+
+    user, password = "ddl_isolated_user", "T0psecret"
+    leader.sql(f"CREATE USER {user} WITH PASSWORD '{password}' USING chap-sha1")
+    leader.grant_privilege(user, "create", "table")
+    # The probe of request B: a table the user has no grants on, so only
+    # an elevated session could read it.
+    leader.sql("CREATE TABLE probe_hidden (id INTEGER PRIMARY KEY) DISTRIBUTED GLOBALLY")
+
+    # Shorten the ddl apply timeout, so the blocked apply turns into a fast
+    # backoff instead of a 30s rpc wait.
+    leader.sql("ALTER SYSTEM SET governor_ddl_rpc_timeout = 1", sudo=True)
+    # Block the schema change apply on the follower, so the ddl of request
+    # A below cannot commit and the request parks inside the retry loop.
+    follower.call("pico._inject_error", "BLOCK_APPLY_SCHEMA_CHANGE_TRANSACTION", True)
+    try:
+        # Both requests ride one connection, hence one session: request A
+        # is fired with `is_async` through the stored procedure entry and
+        # parks in the retry loop.
+        leader.eval(
+            """
+            local host, port, user, password = ...
+            local conn = require('net.box').connect(
+                ('%s:%s'):format(host, port), {user = user, password = password})
+            assert(conn.state == 'active', 'user connection state: ' .. conn.state)
+            _G.__su_ddl_conn = conn
+            _G.__su_ddl_fut = conn:call('.proc_sql_dispatch',
+                {'CREATE TABLE stuck_ddl_isolated (id INTEGER PRIMARY KEY)', {}},
+                {is_async = true})
+        """,
+            leader.host,
+            leader.port,
+            user,
+            password,
+        )
+        log_crawler(leader, BACKOFF_LOG_LINE).wait_matched()
+
+        # Request B, same connection: served while the parked request A is
+        # elevated, so it must be denied - the access check runs with the
+        # session's own user, not with the elevation of request A.
+        probe_ok, probe_err = leader.eval("""
+            local conn = _G.__su_ddl_conn
+            local ok, res = pcall(conn.call, conn, '.proc_sql_dispatch',
+                                  {'SELECT * FROM probe_hidden', {}})
+            return {ok, tostring(res)}
+        """)
+        assert not probe_ok and "denied" in probe_err, (
+            f"the second request could read probe_hidden: it ran elevated ({probe_err})"
+        )
+    finally:
+        with suppress(Exception):
+            follower.call("pico._inject_error", "BLOCK_APPLY_SCHEMA_CHANGE_TRANSACTION", False)
+        with suppress(Exception):
+            leader.sql("ALTER SYSTEM RESET governor_ddl_rpc_timeout", sudo=True)
+
+    # Request A completes once the apply is unblocked.
+    leader.eval("_G.__su_ddl_fut:wait_result(30)")

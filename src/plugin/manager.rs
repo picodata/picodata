@@ -6,11 +6,11 @@ use crate::plugin::LibraryWrapper;
 use crate::plugin::PluginError::{PluginNotFound, ServiceCollision};
 use crate::plugin::ServiceState;
 use crate::plugin::{
-    build_service_routes_replace_dml, reenterable_plugin_cas_request, remove_routes, topology,
-    Manifest, PluginAsyncEvent, PluginCallbackError, PluginError, PluginIdentifier,
+    build_service_routes_replace_dml, reenterable_plugin_cas_request_elevated, remove_routes,
+    topology, Manifest, PluginAsyncEvent, PluginCallbackError, PluginError, PluginIdentifier,
     PreconditionCheckResult, Result,
 };
-use crate::schema::{PluginDef, ServiceDef, ServiceRouteItem, ServiceRouteKey, ADMIN_ID};
+use crate::schema::{PluginDef, ServiceDef, ServiceRouteItem, ServiceRouteKey};
 use crate::storage::Catalog;
 use crate::traft::network::ConnectionPool;
 use crate::traft::network::WorkerOptions;
@@ -38,7 +38,6 @@ use std::time::Duration;
 use tarantool::error::BoxError;
 use tarantool::fiber;
 use tarantool::network::client::tls::TlsConnector;
-use tarantool::session;
 use tarantool::util::IntoClones;
 
 fn context_from_node(node: &Node) -> PicoContext {
@@ -472,9 +471,7 @@ impl PluginManager {
             )))
         };
 
-        let _su =
-            session::su(ADMIN_ID).expect("cant fail because admin should always have session");
-        reenterable_plugin_cas_request(node, check_and_make_op, deadline)
+        reenterable_plugin_cas_request_elevated(node, check_and_make_op, deadline)
             .map_err(|traft_err| PluginError::RemoteError(traft_err.to_string()))?;
 
         Ok(())
@@ -646,9 +643,7 @@ impl PluginManager {
             Ok(PreconditionCheckResult::AlreadyApplied)
         };
 
-        let _su =
-            session::su(ADMIN_ID).expect("cant fail because admin should always have session");
-        reenterable_plugin_cas_request(node, check_and_make_op, deadline)?;
+        reenterable_plugin_cas_request_elevated(node, check_and_make_op, deadline)?;
 
         Ok(())
     }
@@ -746,9 +741,7 @@ impl PluginManager {
             )))
         };
 
-        let _su =
-            session::su(ADMIN_ID).expect("cant fail because admin should always have session");
-        reenterable_plugin_cas_request(node, check_and_make_op, deadline)?;
+        reenterable_plugin_cas_request_elevated(node, check_and_make_op, deadline)?;
 
         Ok(())
     }
@@ -832,9 +825,7 @@ impl PluginManager {
                 vec![],
             )))
         };
-        let _su =
-            session::su(ADMIN_ID).expect("cant fail because admin should always have session");
-        reenterable_plugin_cas_request(node, check_and_make_op, deadline)
+        reenterable_plugin_cas_request_elevated(node, check_and_make_op, deadline)
             .map_err(|traft_err| PluginError::RemoteError(traft_err.to_string()))?;
 
         Ok(())
