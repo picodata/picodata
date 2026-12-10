@@ -209,8 +209,9 @@ fn box_access_check_ddl_as_user(
     access: PrivType,
     as_user: UserId,
 ) -> tarantool::Result<()> {
-    let _su = session::su(as_user)?;
-    box_access_check_ddl(object_name, object_id, owner_id, object_type, access)
+    session::with_su(as_user, || {
+        box_access_check_ddl(object_name, object_id, owner_id, object_type, access)
+    })?
 }
 
 fn access_check_dml(storage: &Catalog, dml: &Dml, as_user: UserId) -> tarantool::Result<()> {
@@ -228,8 +229,9 @@ fn access_check_dml(storage: &Catalog, dml: &Dml, as_user: UserId) -> tarantool:
         .into());
     }
 
-    let _su = session::su(as_user)?;
-    box_access_check_space(space_id, PrivType::Write)
+    session::with_su(as_user, || {
+        box_access_check_space(space_id, PrivType::Write)
+    })?
 }
 
 /// This function performs access control checks that are identical to ones performed in
