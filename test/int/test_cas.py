@@ -562,3 +562,52 @@ def test_cas_raft_proposal_drop(cluster: Cluster):
         "RaftProposalDropped",
         "raft: proposal dropped",
     )
+
+
+def test_pico_cas_lua_api(cluster: Cluster):
+    """Basic coverage of the `pico.cas` and `pico.batch_cas` Lua API.
+
+    The cas execution consults the internal `_raft_*` spaces, which needs
+    the fiber-local admin elevation, and records the effective user at the
+    entry as the initiator.
+    """
+    (i1, _, _) = cluster.deploy(instance_count=3)
+    i1.sql("""
+        CREATE TABLE lua_cas_space (key STRING PRIMARY KEY, value STRING)
+        DISTRIBUTED GLOBALLY
+    """)
+
+    read_index = i1.raft_read_index(_3_SEC)
+    index = i1.call(
+        "pico.cas",
+        dict(kind="insert", table="lua_cas_space", tuple=["fruit", "apple"]),
+        dict(index=read_index, term=i1.raft_term_by_index(read_index), ranges=[]),
+    )
+    assert index == read_index + 1
+    cluster.raft_wait_index(index)
+    assert i1.eval("return box.space.lua_cas_space:get('fruit').value") == "apple"
+
+    read_index = i1.raft_read_index(_3_SEC)
+    index, _, row_count = cluster.batch_cas(
+        ops=[
+            dict(kind="insert", table="lua_cas_space", tuple=["veg", "carrot"]),
+            dict(
+                kind="update",
+                table="lua_cas_space",
+                key=["fruit"],
+                # The update ops use zero-based field ids: field 1 is
+                # `value`, not `key`.
+                ops=[["=", 1, "orange"]],
+            ),
+        ],
+        index=read_index,
+        term=i1.raft_term_by_index(read_index),
+        instance=i1,
+    )
+    assert index == read_index + 1
+    assert row_count == 2
+    cluster.raft_wait_index(index)
+    assert i1.eval("return box.space.lua_cas_space:select()") == [
+        ["fruit", "orange"],
+        ["veg", "carrot"],
+    ]

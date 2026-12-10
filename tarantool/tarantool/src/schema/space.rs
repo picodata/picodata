@@ -45,9 +45,13 @@ pub fn create_space(name: &str, opts: &SpaceCreateOptions) -> Result<Space, Erro
         };
     }
 
-    // Resolve ID of user, specified in options, or use ID of current session's user.
+    // Resolve ID of user, specified in options, or use the ID of the current
+    // effective user, like the Lua `box.schema.space.create()` does
+    // (`box.session.euid()`): the DDL privilege check in tarantool is
+    // performed against the effective user, so the creator is the user whose
+    // privileges made the creation possible.
     let user_id = match &opts.user {
-        None => session::uid()?,
+        None => session::euid()?,
         Some(user) => {
             let resolved_uid = schema::resolve_user_or_role(user.as_str())?;
             match resolved_uid {

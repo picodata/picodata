@@ -73,6 +73,15 @@
 - `session::effective_user_name` returns the name of the effective user,
   which differs from `session::user_name` inside `box.session.su(user, func)`.
 
+### Changed (picodata)
+
+- `Space::create` and `SpaceBuilder::create` take the space owner from the
+  effective user of the creating fiber, the same as the Lua
+  `box.schema.space.create()` does. Before, they took it from the session
+  user, so a space created under `session::with_su()` belonged to the
+  caller instead of the switch target, and creation failed outright in a
+  fiber with no session.
+
 ### Fixed
 
 - `space::UpdateOps` now implements `Debug` & `Clone` builtin traits

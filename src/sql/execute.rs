@@ -775,6 +775,9 @@ fn table_create_impl(
         ..Default::default()
     };
 
+    // The space owner is the effective user of the creating fiber, so
+    // the elevation below also keeps the temp table owned by admin no
+    // matter who triggered the query.
     let space = with_su(ADMIN_ID, || -> Result<Space, SbroadError> {
         Space::create(name, &options).map_err(|e| {
             SbroadError::FailedTo(
