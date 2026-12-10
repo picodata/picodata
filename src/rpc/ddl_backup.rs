@@ -1,9 +1,7 @@
 use std::time::Duration;
 use tarantool::transaction::{transaction, TransactionError};
 
-use crate::catalog::governor_queue::GovernorOpFormat;
 use crate::rpc::ddl_apply::LOCK_APPLY_SCHEMA_CHANGE;
-use crate::storage::schema::ddl_create_tt_proc_on_master;
 use crate::storage::{get_backup_dir_name, local_schema_version, schema};
 use crate::tlog;
 use crate::traft::error::{Error as TraftError, ErrorInfo};
@@ -56,17 +54,8 @@ crate::define_rpc_request! {
 
         let is_master = req.is_master;
 
-        let Some(pending_schema_version) = storage.properties.pending_schema_version()? else {
-            let current_catalog_version = storage.properties.system_catalog_version()?.unwrap_or_default();
-            let pending_catalog_version = storage.properties.pending_catalog_version()?;
-            if let Some(next_op) = storage.governor_queue.next_pending_operation(&current_catalog_version, pending_catalog_version.as_deref())? {
-                if next_op.op_format == GovernorOpFormat::ProcName {
-                    ddl_create_tt_proc_on_master(&next_op.op)?;
-                    return Ok(Response::BackupPath(backup_path));
-                }
-            }
-            return Err(TraftError::other("pending schema version not found"));
-        };
+        let pending_schema_version = storage.properties.pending_schema_version()?
+            .ok_or_else(|| TraftError::other("pending schema version not found"))?;
 
 
         if local_schema_version()? >= pending_schema_version && is_master {
