@@ -1043,7 +1043,11 @@ fn set_on_access_denied_audit_trigger() {
                   _lua: tlua::LuaState| {
                 let privilege = privilege.to_lowercase();
 
-                let user = session::user_name().expect("user exists");
+                // The check may run in a fiber of a session other than the
+                // client's one (e.g. an internal RPC fiber), under a
+                // fiber-local su to the checked user: attribute the denial
+                // to that user, not to the ambient session user.
+                let user = session::effective_user_name().expect("user exists");
 
                 crate::audit!(
                     message: "{privilege} access denied \
