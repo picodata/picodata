@@ -13,7 +13,7 @@ use crate::info::PICODATA_VERSION;
 use crate::plugin::lock::PicoPropertyLock;
 use crate::plugin::migration::MigrationInfo;
 use crate::plugin::PluginError::PluginNotFound;
-use crate::schema::{PluginDef, ServiceDef, ServiceRouteItem, WebuiPageDef, ADMIN_ID};
+use crate::schema::{PluginDef, ServiceDef, ServiceRouteItem, WebuiPageDef};
 use crate::storage::{self, PropertyName, SystemTable};
 use crate::traft::error::Error;
 use crate::traft::error::ErrorInfo;
@@ -21,7 +21,7 @@ use crate::traft::node::Node;
 use crate::traft::op::PluginRaftOp;
 use crate::traft::op::{Dml, Op};
 use crate::traft::{node, RaftIndex};
-use crate::util::effective_user_id;
+use crate::util::{effective_user_id, with_su_admin};
 use crate::{cas, tlog, traft};
 use abi_stable::std_types::RString;
 use picodata_plugin::error_code::ErrorCode;
@@ -40,7 +40,6 @@ use std::io;
 use std::time::Duration;
 use tarantool::error::{BoxError, IntoBoxError};
 use tarantool::fiber;
-use tarantool::session;
 use tarantool::time::Instant;
 
 pub const LOCK_RELEASE_MINIMUM_TIMEOUT: Duration = Duration::from_secs(5);
@@ -535,8 +534,7 @@ pub fn remove_routes(timeout: Duration) -> traft::Result<()> {
         Ok(PreconditionCheckResult::DoOp((batch_dml, vec![])))
     };
 
-    let _su = session::su(ADMIN_ID).expect("cant fail because admin should always have session");
-    reenterable_plugin_cas_request(node, check_and_make_op, deadline)?;
+    reenterable_plugin_cas_request_elevated(node, check_and_make_op, deadline)?;
 
     Ok(())
 }
@@ -544,6 +542,26 @@ pub fn remove_routes(timeout: Duration) -> traft::Result<()> {
 ////////////////////////////////////////////////////////////////////////////////
 // reenterable_plugin_cas_request
 ////////////////////////////////////////////////////////////////////////////////
+
+/// [`reenterable_plugin_cas_request`] under the admin elevation: like the
+/// schema change retry loop in `crate::sql`, it consults the system spaces
+/// and proposes raft entries, so it must run elevated. The operations
+/// themselves are attributed to the effective user, which the precondition
+/// callback captures.
+fn reenterable_plugin_cas_request_elevated(
+    node: &Node,
+    check_operation_preconditions_and_make_op_for_cas: impl Fn()
+        -> Result<PreconditionCheckResult, Error>,
+    deadline: Instant,
+) -> traft::Result<RaftIndex> {
+    with_su_admin(|| {
+        reenterable_plugin_cas_request(
+            node,
+            check_operation_preconditions_and_make_op_for_cas,
+            deadline,
+        )
+    })
+}
 
 /// Performs a reenterable plugin change request. Goes into a loop where on each
 /// iteration first the preconditions for the operation are checked and the
