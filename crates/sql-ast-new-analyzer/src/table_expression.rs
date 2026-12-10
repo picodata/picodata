@@ -25,7 +25,7 @@
 
 use smol_str::{format_smolstr, SmolStr};
 
-use sql_ast_new_nodes::error::AstResult;
+use sql_ast_new_nodes::error::{check_target_count, AstResult};
 use sql_ast_new_nodes::expr::{Expr, ExprInner, FunctionCallArgs};
 use sql_ast_new_nodes::scope::{CteRef, Scope};
 use sql_ast_new_nodes::table_expression::{
@@ -503,6 +503,7 @@ impl<'q> Binder<'q> for JoinUsingColumn {
 
 impl<'q, M: Metadata> Discoverer<'q, M> for GroupBy<'q, Raw> {
     fn discover(self, meta: &mut AnalyzerCtx<'q, M>) -> AstResult<Self> {
+        check_target_count(self.0.len())?;
         let mut raw_elems = Vec::<OrdrByGrpByElem<'q, Raw>>::with_capacity(self.0.len());
 
         let frame = meta.binder.top_frame_mut()?;

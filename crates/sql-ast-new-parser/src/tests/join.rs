@@ -3,7 +3,7 @@
 use pest::Parser;
 use sql_ast_new_grammar::{PairParser, Rule};
 
-use super::{parse_table_expr, render_table_expr};
+use super::{parse, parse_table_expr, render_table_expr};
 
 #[test]
 fn join_inner() {
@@ -73,6 +73,7 @@ fn join_without_condition_fails() {
 fn join_with_parens_is_rejected() {
     let query =
         r#"SELECT * FROM t1 LEFT JOIN (t2 INNER JOIN t1 AS t3 ON t2.c = t3.a) ON t1.b = t2.d"#;
+    assert!(parse(query).is_err());
     let err_str = PairParser::parse(Rule::Command, query)
         .expect_err("expected a parenthesized join group to be rejected")
         .to_string();

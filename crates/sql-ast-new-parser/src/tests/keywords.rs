@@ -39,7 +39,7 @@ use pest::Parser;
 use sql_ast_new_grammar::{PairParser, Rule, GRAMMAR_SOURCE};
 use sql_ast_new_nodes::rendering::normalize_whitespace;
 
-use crate::parse;
+use super::parse;
 
 /// Parse a whole query and render the tree back, so one comparison checks both
 /// that the input was accepted and that it produced the tree it should have.
@@ -785,14 +785,14 @@ const SYNTAX_KEYWORDS: &[SyntaxKeyword] = &[
     SyntaxKeyword {
         covers: &["substring", "for"],
         used: "SELECT SUBSTRING(a FROM 2 FOR 3) FROM t",
-        renders: Parses::As("SELECT SUBSTRING(a FROM 2 FOR 3) FROM t"),
+        renders: Parses::As("SELECT SUBSTRING(a FROM 2 FOR (3)) FROM t"),
         glued: "SELECT substringx(a) FROM t",
         glued_reads_as: Parses::As("SELECT substringx(a) FROM t"),
     },
     SyntaxKeyword {
         covers: &["for"],
         used: "SELECT SUBSTRING(a FOR 3) FROM t",
-        renders: Parses::As("SELECT SUBSTRING(a FOR 3) FROM t"),
+        renders: Parses::As("SELECT SUBSTRING(a FOR (3)) FROM t"),
         glued: "SELECT SUBSTRING(a FORx 3) FROM t",
         glued_reads_as: Parses::Not,
     },

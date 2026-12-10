@@ -139,7 +139,18 @@ fn dql_using_and_indexed_by_identifiers_normalized() {
 /// A zero-length delimited identifier is a syntax error.
 #[test]
 fn zero_length_delimited_identifier_fails() {
-    insta::assert_snapshot!(expr_err(r#""" + 1"#), @r#"
+    let error = expr_err(r#""" + 1"#);
+    #[cfg(feature = "lalr")]
+    insta::assert_snapshot!(error, @r#"
+    rule parsing error:  --> 1:1
+      |
+    1 | "" + 1
+      | ^---
+      |
+      = zero-length delimited identifier
+    "#);
+    #[cfg(not(feature = "lalr"))]
+    insta::assert_snapshot!(error, @r#"
     expression parsing error:  --> 1:1
       |
     1 | "" + 1

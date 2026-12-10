@@ -3,7 +3,7 @@
 use sql_ast_new_nodes::rendering::normalize_whitespace;
 
 use super::expr::{expr_err, render_expr};
-use super::parse;
+use super::{parse, parse_error, render};
 
 #[test]
 fn parameters() {
@@ -31,10 +31,11 @@ fn parameter_0_index() {
 }
 
 #[test]
-fn pg_parameter_index_out_of_u16_range_is_rejected() {
+fn pg_parameter_index_boundary() {
+    assert_eq!(render("SELECT $65535"), "SELECT $65535");
     insta::assert_snapshot!(
-        expr_err("$70000"),
-        @"syntax error: parameter index must be between 1 and 65536"
+        parse_error("SELECT $65536"),
+        @"syntax error: parameter index must be between 1 and 65535"
     );
 }
 

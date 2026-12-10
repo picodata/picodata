@@ -7,7 +7,7 @@
 
 use sql_ast_new_grammar::{parse_with_budget, PairParser, Rule, TOO_COMPLEX};
 
-use crate::parse;
+use super::parse;
 
 /// Expressions as (innermost level, one level with `{}` for the inner one).
 const CORRECT: &[(&str, &str)] = &[
@@ -36,8 +36,9 @@ const CORRECT: &[(&str, &str)] = &[
     ("1", "substring('a', {}, 2)"),
     ("1", "sum(a) over (rows {} following)"),
     ("1", "((select {}) union select 2)"),
-    ("1", "1 in ((select {}) union select 2)"),
 ];
+
+const IN_SET_OPERATION: (&str, &str) = ("1", "1 in ((select {}) union select 2)");
 
 /// Forms with an error deep inside that no rule reads twice: they fail with
 /// the syntax error. The budget error here means a lookahead stopped working.
@@ -63,15 +64,26 @@ const TOO_COMPLEX_ERROR: &[(&str, &str)] = &[
 ];
 
 /// `select` of 40 levels of the form.
-fn query((seed, level): (&str, &str)) -> String {
-    let expr = (0..40).fold(seed.to_owned(), |x, _| level.replace("{}", &x));
+fn query(form: (&str, &str)) -> String {
+    nested(form, 40)
+}
+
+fn nested((seed, level): (&str, &str), levels: usize) -> String {
+    let expr = (0..levels).fold(seed.to_owned(), |x, _| level.replace("{}", &x));
     format!("select {expr}")
 }
 
 #[test]
 fn correct_forms_parse() {
-    for &form in CORRECT {
-        let query = query(form);
+    // Under LALR's cap, the IN, its subquery and the set operation add three
+    // tree levels per repetition. The other forms need at most two.
+    for (form, levels) in CORRECT
+        .iter()
+        .copied()
+        .map(|form| (form, 32))
+        .chain([(IN_SET_OPERATION, 21)])
+    {
+        let query = nested(form, if cfg!(feature = "lalr") { levels } else { 40 });
         if let Err(e) = parse(&query) {
             panic!("{form:?}: {e}\n{query}");
         }
@@ -89,7 +101,7 @@ fn trim_spaces_parse() {
 fn erroneous_forms_fail() {
     for (forms, too_complex) in [(SYNTAX_ERROR, false), (TOO_COMPLEX_ERROR, true)] {
         for &form in forms {
-            let Err(err) = parse(&query(form)) else {
+            let Err(err) = crate::parse(&query(form)) else {
                 panic!("{form:?} parsed");
             };
             let err = err.to_string();
@@ -101,7 +113,7 @@ fn erroneous_forms_fail() {
 /// The lookaheads must not add their rules to the error message.
 #[test]
 fn error_text_kept() {
-    let Err(err) = parse("select f(1 +) from t") else {
+    let Err(err) = crate::parse("select f(1 +) from t") else {
         panic!("parsed");
     };
     // pest writes "= unexpected ...; expected ..." when a rule leaks there.
@@ -112,7 +124,7 @@ fn error_text_kept() {
     assert!(err.to_string().contains(expected), "{err}");
 
     // The tails of substring are tried at their first word only.
-    let Err(err) = parse("select substring('x';)") else {
+    let Err(err) = crate::parse("select substring('x';)") else {
         panic!("parsed");
     };
     assert!(!err.to_string().contains("Tail"), "{err}");
@@ -122,7 +134,7 @@ fn error_text_kept() {
         ("select trim(both 'x' from name", "--> 1:31"),
         ("select trim(a from b from t", "--> 1:22"),
     ] {
-        let Err(err) = parse(query) else {
+        let Err(err) = crate::parse(query) else {
             panic!("parsed");
         };
         assert!(err.to_string().contains(pos), "{err}");

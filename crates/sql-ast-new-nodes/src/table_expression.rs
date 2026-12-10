@@ -31,7 +31,10 @@ use crate::rendering::{raw_display, render_via_display, Render};
 use crate::scope::{CteRef, Depth, FrameView, Scope};
 use crate::select::{ProjectionExpr, SelectList, SelectListExprs};
 use crate::window::NamedWindows;
-use crate::{write_sql_ident, Analyzed, AstState, Ident, NamedEntity, Raw, NONAME_COLUMN};
+use crate::{
+    write_sql_column_ref, write_sql_ident, Analyzed, AstState, Ident, NamedEntity, Raw,
+    NONAME_COLUMN,
+};
 use smol_str::format_smolstr;
 use sql_ir::ir::relation::{Column, Table};
 use sql_ir::ir::types::DerivedType;
@@ -975,13 +978,7 @@ impl<'q> Render<'q, Analyzed> for BoundVar {
         'q: 'a,
     {
         match scope.attribute(*self).and_then(|attr| attr.name()) {
-            Some(column_name) => {
-                if let Some(source_name) = scope.source_name(*self) {
-                    write_sql_ident(f, source_name)?;
-                    write!(f, ".")?;
-                }
-                write_sql_ident(f, column_name)
-            }
+            Some(column_name) => write_sql_column_ref(f, scope.source_name(*self), column_name),
             None => write!(f, "{NONAME_COLUMN}"),
         }
     }

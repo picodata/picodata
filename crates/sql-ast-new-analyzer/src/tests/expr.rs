@@ -603,7 +603,7 @@ fn unary_plus() {
 fn adjacent_sign_folds_into_literal() {
     insta::assert_snapshot!(
         analyzed("SELECT -1, - 1", &[]),
-        @"SELECT -1::int, (- 1::int)::int"
+        @"SELECT (-1)::int, (- 1::int)::int"
     );
 }
 
@@ -1200,7 +1200,7 @@ fn substring_regular_type() {
 fn substring_from_for_type() {
     insta::assert_snapshot!(
         analyzed("SELECT SUBSTRING(e FROM 1 FOR 2) FROM t1", &[]),
-        @"SELECT SUBSTRING(t1.e::text FROM 1::int FOR 2::int)::text FROM t1"
+        @"SELECT SUBSTRING(t1.e::text FROM 1::int FOR (2::int))::text FROM t1"
     );
 }
 
@@ -1216,7 +1216,7 @@ fn substring_from_type() {
 fn substring_for_type() {
     insta::assert_snapshot!(
         analyzed("SELECT SUBSTRING(e FOR 2) FROM t1", &[]),
-        @"SELECT SUBSTRING(t1.e::text FOR 2::int)::text FROM t1"
+        @"SELECT SUBSTRING(t1.e::text FOR (2::int))::text FROM t1"
     );
 }
 

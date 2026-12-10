@@ -1,8 +1,11 @@
 //! Window functions: OVER, FILTER, frames, and the WINDOW clause.
 
-use super::expr::{expr_err, render_expr};
+use super::expr::{expr_err, parse_expr, render_expr};
 use super::{parse, render, render_after, render_table_expr};
 use crate::AstResult;
+use sql_ast_new_nodes::expr::ExprInner;
+use sql_ast_new_nodes::table_expression::OrdrByGrpByElem;
+use sql_ast_new_nodes::window::WindowRef;
 
 /// A window function call, parsed as the whole select list.
 #[track_caller]
@@ -70,6 +73,15 @@ fn over_base_window_inheritance() {
     );
 }
 
+/// A base window name is rendered as a name, quotes included.
+#[test]
+fn over_quoted_base_window() {
+    insta::assert_snapshot!(
+        render_window_func(r#"sum(a) OVER ("W" ORDER BY b)"#),
+        @r#"sum(a) OVER ("W" ORDER BY b ASC)"#
+    );
+}
+
 #[test]
 fn over_single_bound_frame() {
     insta::assert_snapshot!(
@@ -131,6 +143,36 @@ fn window_order_by_literal_is_a_constant() {
     insta::assert_snapshot!(
         render_window_func("sum(a) OVER (ORDER BY 'x' DESC)"),
         @"sum(a) OVER (ORDER BY 'x' DESC)"
+    );
+
+    let call = parse_expr("sum(a) OVER (ORDER BY 2)").expect("window function parses");
+    let ExprInner::WindowFunction(function) = call.inner else {
+        panic!("expected a window function");
+    };
+    let (_, _, _, WindowRef::Spec(spec)) = function.into_parts() else {
+        panic!("expected an inline window specification");
+    };
+    let elements = spec.order_by.expect("expected ORDER BY").into_elements();
+    assert!(matches!(elements[0].expr, OrdrByGrpByElem::Expr(_)));
+}
+
+#[test]
+fn frame_units_as_names_and_signed_offsets() {
+    insta::assert_snapshot!(
+        render("SELECT rows-1, sum(a) OVER (range ORDER BY rows ROWS -1 PRECEDING) FROM t"),
+        @r#"SELECT rows - 1, sum(a) OVER ("range" ORDER BY rows ASC ROWS -1 PRECEDING) FROM t"#
+    );
+    insta::assert_snapshot!(
+        render_window_func("sum(a) OVER (rows RANGE BETWEEN 1 PRECEDING AND CURRENT ROW)"),
+        @r#"sum(a) OVER ("rows" RANGE BETWEEN 1 PRECEDING AND CURRENT ROW)"#
+    );
+    insta::assert_snapshot!(
+        render_window_func("sum(a) OVER (ROWS range PRECEDING)"),
+        @"sum(a) OVER (ROWS range PRECEDING)"
+    );
+    insta::assert_snapshot!(
+        render_window_func("sum(a) OVER (ROWS range BETWEEN a AND b PRECEDING)"),
+        @"sum(a) OVER (ROWS range BETWEEN a AND b PRECEDING)"
     );
 }
 

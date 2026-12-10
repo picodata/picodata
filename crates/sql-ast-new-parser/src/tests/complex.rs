@@ -55,7 +55,7 @@ fn dql_with_all_expression_kinds() {
     let ast = parse(query).expect("expected to build AST");
     let ast_str = normalize_whitespace(&ast.to_string());
 
-    insta::assert_snapshot!(ast_str, @r"SELECT count(*), CASE WHEN a IS NOT NULL THEN abs(b)::int ELSE $1 END AS c FROM t WHERE a LIKE 'x%' ESCAPE '\' AND b NOT BETWEEN 1 AND 10 AND c IN (1, 2) AND EXISTS (SELECT 1 FROM u) AND TRIM(LEADING 'x' FROM name) || SUBSTRING(name FROM 1 FOR 3) <> '' AND ts < CURRENT_TIMESTAMP(3)");
+    insta::assert_snapshot!(ast_str, @r"SELECT count(*), CASE WHEN a IS NOT NULL THEN abs(b)::int ELSE $1 END AS c FROM t WHERE a LIKE 'x%' ESCAPE '\' AND b NOT BETWEEN 1 AND 10 AND c IN (1, 2) AND EXISTS (SELECT 1 FROM u) AND TRIM(LEADING 'x' FROM name) || SUBSTRING(name FROM 1 FOR (3)) <> '' AND ts < CURRENT_TIMESTAMP(3)");
 }
 
 /// Every clause at once: a CTE, a SELECT using each of its clauses as one

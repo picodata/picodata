@@ -10,7 +10,7 @@ use crate::parser_err;
 use crate::syntax_err;
 use crate::ParseCtx;
 use sql_ast_new_grammar::Rule;
-use sql_ast_new_nodes::error::AstResult;
+use sql_ast_new_nodes::error::{AstErr, AstResult};
 use sql_ast_new_nodes::window::{
     FrameBound, FrameBounds, FrameType, NamedWindow, WindowFrame, WindowFunction,
     WindowFunctionArgs, WindowRef, WindowSpec,
@@ -64,13 +64,8 @@ pub(super) fn parse_window_function<'q>(
         parse_window_function_args(args_pair, ctx)?
     };
 
-    if matches!(args, WindowFunctionArgs::Asterisk)
-        && name.as_str() != AggregateKind::COUNT.to_string()
-    {
-        return Err(syntax_err(format_smolstr!(
-            "function {}(*) does not exist",
-            name.as_str()
-        )));
+    if matches!(args, WindowFunctionArgs::Asterisk) {
+        validate_window_asterisk(&name)?;
     }
 
     let (filter, window_pair) = {
@@ -123,11 +118,7 @@ fn parse_window_function_args<'q>(
             let mut exprs = Vec::new();
             for arg_pair in pair.into_inner() {
                 match arg_pair.as_rule() {
-                    Rule::Distinct => {
-                        return Err(syntax_err(format_smolstr!(
-                            "DISTINCT is not implemented for window functions"
-                        )))
-                    }
+                    Rule::Distinct => return Err(distinct_window_args()),
                     Rule::Expr => exprs.push(parse_expr(arg_pair, ctx)?),
                     rule => {
                         return Err(parser_err(format_smolstr!(
@@ -142,6 +133,22 @@ fn parse_window_function_args<'q>(
             "expected `CountAsterisk` or `FunctionArgs`, got {rule:?}"
         ))),
     }
+}
+
+pub(super) fn validate_window_asterisk(name: &Ident) -> AstResult<()> {
+    if name.as_str() != AggregateKind::COUNT.to_string() {
+        return Err(syntax_err(format_smolstr!(
+            "function {}(*) does not exist",
+            name.as_str()
+        )));
+    }
+    Ok(())
+}
+
+pub(super) fn distinct_window_args() -> AstErr {
+    syntax_err(format_smolstr!(
+        "DISTINCT is not implemented for window functions"
+    ))
 }
 
 fn parse_window_spec<'q>(pair: Pair<'q, Rule>, ctx: &ParseCtx) -> AstResult<WindowSpec<'q, Raw>> {

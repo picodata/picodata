@@ -58,15 +58,7 @@ pub(super) fn parse_multiset<'q>(
     })?;
 
     let inner = match pair.as_rule() {
-        Rule::MultisetInner => {
-            let mut parsed = parse_multiset_pratt(pair, ctx)?;
-            if !parsed.ctes.is_empty() && !ctes.is_empty() {
-                return Err(syntax_err(format_smolstr!("cannot use multiple WITH")));
-            } else if ctes.is_empty() {
-                std::mem::swap(&mut ctes, &mut parsed.ctes);
-            }
-            parsed
-        }
+        Rule::MultisetInner => attach_ctes(parse_multiset_pratt(pair, ctx)?, ctes)?,
         _ => {
             return Err(unexpected_rule_error(
                 ExpectedRules(&[Rule::MultisetInner]),
@@ -80,21 +72,9 @@ pub(super) fn parse_multiset<'q>(
     for pair in pairs {
         match pair.as_rule() {
             Rule::OrderBy => {
-                if inner.order_by.is_some() {
-                    return Err(syntax_err(format_smolstr!(
-                        "multiple ORDER BY clauses not allowed"
-                    )));
-                }
                 order_by = Some(parse_order_by(pair, ctx, OrderByLiterals::FoldOrdinals)?);
             }
-            Rule::Limit => {
-                if inner.limit.is_some() {
-                    return Err(syntax_err(format_smolstr!(
-                        "multiple LIMIT clauses not allowed"
-                    )));
-                }
-                limit = Some(parse_limit(pair)?);
-            }
+            Rule::Limit => limit = Some(parse_limit(pair)?),
             _ => {
                 return Err(unexpected_rule_error(
                     ExpectedRules(&[Rule::OrderBy, Rule::Limit]),
@@ -104,8 +84,43 @@ pub(super) fn parse_multiset<'q>(
         }
     }
 
+    finish_multiset(inner, order_by, limit)
+}
+
+/// The leading WITH shares a scope with a parenthesized body at this level.
+pub(crate) fn attach_ctes<'q>(
+    mut body: MultisetStmt<'q, Raw>,
+    ctes: Ctes<'q, Raw>,
+) -> AstResult<MultisetStmt<'q, Raw>> {
+    if ctes.is_empty() {
+        return Ok(body);
+    }
+    if !body.ctes.is_empty() {
+        return Err(syntax_err(format_smolstr!("cannot use multiple WITH")));
+    }
+    body.ctes = ctes;
+    Ok(body)
+}
+
+/// The ORDER BY and LIMIT written after `inner` merge into it, whichever
+/// parser read them; a clause it already has is a duplicate.
+pub(crate) fn finish_multiset<'q>(
+    inner: MultisetStmt<'q, Raw>,
+    order_by: Option<OrderBy<'q, Raw>>,
+    limit: Option<Limit>,
+) -> AstResult<MultisetStmt<'q, Raw>> {
+    if order_by.is_some() && inner.order_by.is_some() {
+        return Err(syntax_err(format_smolstr!(
+            "multiple ORDER BY clauses not allowed"
+        )));
+    }
+    if limit.is_some() && inner.limit.is_some() {
+        return Err(syntax_err(format_smolstr!(
+            "multiple LIMIT clauses not allowed"
+        )));
+    }
     Ok(MultisetStmt::from_parts(
-        ctes,
+        inner.ctes,
         inner.inner,
         order_by.or(inner.order_by),
         limit.or(inner.limit),
@@ -120,21 +135,23 @@ fn parse_limit(pair: Pair<'_, Rule>) -> AstResult<Limit> {
         .next()
         .ok_or_else(|| parser_err(format_smolstr!("expected limit <value> or limit all")))?;
     match pair.as_rule() {
-        Rule::Unsigned => {
-            let limit = pair.as_str().parse::<i64>().map_err(|_| {
-                syntax_err(format_smolstr!(
-                    "value doesn't fit into integer range: {}",
-                    pair.as_str()
-                ))
-            })?;
-            Ok(Limit::Value(limit as usize))
-        }
+        Rule::Unsigned => limit_value(pair.as_str()),
         Rule::LimitAll => Ok(Limit::All),
         _ => Err(unexpected_rule_error(
             ExpectedRules(&[Rule::Unsigned, Rule::LimitAll]),
             &pair,
         )),
     }
+}
+
+/// `LIMIT <text>`, whichever parser read it.
+pub(crate) fn limit_value(text: &str) -> AstResult<Limit> {
+    let limit = text.parse::<i64>().map_err(|_| {
+        syntax_err(format_smolstr!(
+            "value doesn't fit into integer range: {text}"
+        ))
+    })?;
+    Ok(Limit::Value(limit as usize))
 }
 
 /// Set operations via a Pratt parser: UNION and EXCEPT share one

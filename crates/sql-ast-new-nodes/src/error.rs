@@ -8,6 +8,8 @@ use sql_type_system::error::Error as TypeSystemError;
 
 use sql_ir::errors::SbroadError;
 
+use crate::MAX_TARGET_ENTRIES;
+
 /// AST-local error: a boxed [`SbroadError`].
 ///
 /// Every function inside the AST crates returns [`AstResult`]. The frontend's
@@ -66,6 +68,20 @@ pub const REPORT_TO_SUFFIX: &str = "Report to git.picodata.io/core/picodata/-/is
 
 pub fn ast_err(msg: SmolStr) -> AstErr {
     SbroadError::Other(msg).into()
+}
+
+pub fn target_list_too_wide() -> AstErr {
+    ast_err(format_smolstr!(
+        "target lists can have at most {MAX_TARGET_ENTRIES} entries"
+    ))
+}
+
+/// Rejects a list of `count` columns or keys past [`MAX_TARGET_ENTRIES`].
+pub fn check_target_count(count: usize) -> AstResult<()> {
+    if count > MAX_TARGET_ENTRIES {
+        return Err(target_list_too_wide());
+    }
+    Ok(())
 }
 
 fn upper_first(s: &SmolStr) -> SmolStr {

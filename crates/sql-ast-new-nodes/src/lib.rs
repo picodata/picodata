@@ -115,6 +115,13 @@ use self::select::{ProjectionExpr, SelectListElem};
 use self::table_expression::{AnalyzedCteOrTable, BoundVar};
 use self::window::{NamedWindow, ResolvedWindowFn, WindowFunction};
 
+/// Storage's limit on the height of an expression (`SQL_MAX_EXPR_DEPTH`). The
+/// parser and the analyzer go no deeper.
+pub const MAX_DEPTH: usize = 200;
+/// Storage's limit on the columns of a result and on the keys of a sort
+/// (`SQL_MAX_COLUMN`).
+pub const MAX_TARGET_ENTRIES: usize = 2000;
+
 /// A normalized SQL identifier — the single identifier representation used
 /// throughout `ast_new` (table, column, alias, CTE and window names).
 ///
@@ -182,6 +189,9 @@ impl std::borrow::Borrow<str> for Ident {
 /// (see `Display for RawVar`).
 fn write_sql_ident(f: &mut Formatter<'_>, name: &str) -> fmt::Result {
     let renders_bare = name == name.to_lowercase()
+        && !name.contains(['!', '|', '\r'])
+        // These names can start a TRIM modifier when emitted bare.
+        && !matches!(name, "both" | "leading" | "trailing")
         && PairParser::parse(Rule::RegularIdentifier, name)
             .ok()
             .and_then(|mut pairs| pairs.next())
@@ -189,8 +199,26 @@ fn write_sql_ident(f: &mut Formatter<'_>, name: &str) -> fmt::Result {
     if renders_bare {
         f.write_str(name)
     } else {
-        write!(f, "\"{}\"", name.replace('"', "\"\""))
+        write_quoted_sql_ident(f, name)
     }
+}
+
+fn write_quoted_sql_ident(f: &mut Formatter<'_>, name: &str) -> fmt::Result {
+    write!(f, "\"{}\"", name.replace('"', "\"\""))
+}
+
+fn write_sql_column_ref(f: &mut Formatter<'_>, table: Option<&str>, column: &str) -> fmt::Result {
+    if table == Some("public") {
+        // At the start of a select item, both parsers strip a bare `public.`.
+        f.write_str("(public.")?;
+        write_sql_ident(f, column)?;
+        return f.write_str(")");
+    }
+    if let Some(table) = table {
+        write_sql_ident(f, table)?;
+        f.write_str(".")?;
+    }
+    write_sql_ident(f, column)
 }
 
 /// Renders the identifier as re-parseable SQL (see [`write_sql_ident`]), which

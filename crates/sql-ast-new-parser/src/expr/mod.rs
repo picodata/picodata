@@ -27,8 +27,7 @@ use sql_ir::ir::operator::Arithmetic;
 
 use crate::multiset::parse_multiset;
 use crate::window::parse_window_function;
-use crate::ParseCtx;
-use crate::{parser_err, syntax_err, AstResult};
+use crate::{parser_err, syntax_err, AstResult, ParseCtx, MAX_PARAMETER_INDEX};
 use sql_ast_new_grammar::Rule;
 use sql_ast_new_nodes::expr::{
     BinaryOp, BooleanOp, Case, CastSyntax, CmpOp, Expr, ExprInner, FunctionCallArgs, IndexKey,
@@ -93,13 +92,13 @@ lazy_static::lazy_static! {
 /// Parentheses leave no AST node, but the non-associativity checks must tell
 /// `(a = b) = c` (legal — the parentheses reset the tier) apart from `a = b = c`.
 /// Never escapes [`parse_expr`].
-struct Operand<'q> {
-    expr: RawExpr<'q>,
-    parenthesized: bool,
+pub(super) struct Operand<'q> {
+    pub(super) expr: RawExpr<'q>,
+    pub(super) parenthesized: bool,
 }
 
 impl<'q> Operand<'q> {
-    fn new(expr: RawExpr<'q>) -> Self {
+    pub(super) fn new(expr: RawExpr<'q>) -> Self {
         Self {
             expr,
             parenthesized: false,
@@ -109,13 +108,26 @@ impl<'q> Operand<'q> {
 
 /// The two non-associative operator tiers.
 #[derive(Clone, Copy, PartialEq)]
-enum NonAssocTier {
+pub(super) enum NonAssocTier {
     /// `= <> < > <= >=`.
     Comparison,
     /// `[NOT] BETWEEN` / `[NOT] IN` / `[NOT] LIKE` / `[NOT] ILIKE` / `[NOT] SIMILAR`.
     /// `ESCAPE` is deliberately absent.
     /// It extends the preceding LIKE/SIMILAR node instead of chaining (see [`connect_escape`]).
     Matching,
+}
+
+pub(super) fn check_nonassoc(left: &Operand<'_>, tier: NonAssocTier) -> AstResult<()> {
+    if !left.parenthesized && node_nonassoc_tier(&left.expr) == Some(tier) {
+        let tier_ops = match tier {
+            NonAssocTier::Comparison => "comparison operators",
+            NonAssocTier::Matching => "BETWEEN/IN/LIKE/ILIKE/SIMILAR operators",
+        };
+        return Err(syntax_err(format_smolstr!(
+            "{tier_ops} are non-associative; use parentheses to group operands"
+        )));
+    }
+    Ok(())
 }
 
 /// The non-associative tier of an operator token, if any.
@@ -288,15 +300,7 @@ pub(super) fn parse_expr<'q>(pair: Pair<'q, Rule>, ctx: &ParseCtx) -> AstResult<
             // The check is one-sided: with left-associative folding and the tier ordering,
             // a violation always surfaces as the left operand of the second operator.
             if let Some(tier) = op_nonassoc_tier(op.as_rule()) {
-                if !left.parenthesized && node_nonassoc_tier(&left.expr) == Some(tier) {
-                    let tier_ops = match tier {
-                        NonAssocTier::Comparison => "comparison operators",
-                        NonAssocTier::Matching => "BETWEEN/IN/LIKE/ILIKE/SIMILAR operators",
-                    };
-                    return Err(syntax_err(format_smolstr!(
-                        "{tier_ops} are non-associative; use parentheses to group operands"
-                    )));
-                }
+                check_nonassoc(&left, tier)?;
             }
             let expr = match op.as_rule() {
                 Rule::Like => {
@@ -359,7 +363,7 @@ pub(super) fn parse_expr<'q>(pair: Pair<'q, Rule>, ctx: &ParseCtx) -> AstResult<
 /// The escape is folded into that node here.
 /// Any other left operand — including an already-escaped or a parenthesized one
 /// is a user error, not a parser invariant, e.g. `(a LIKE b) ESCAPE 'x'` is a syntax error.
-fn connect_escape<'q>(left: Operand<'q>, right: RawExpr<'q>) -> AstResult<RawExpr<'q>> {
+pub(super) fn connect_escape<'q>(left: Operand<'q>, right: RawExpr<'q>) -> AstResult<RawExpr<'q>> {
     let mut left_expr = left.expr;
     match &mut left_expr.inner {
         ExprInner::Like(Like { escape, .. }) | ExprInner::Similar(Similar { escape, .. })
@@ -415,15 +419,7 @@ fn parse_literal<'q>(pair: Pair<'q, Rule>) -> AstResult<RawExpr<'q>> {
                 Rule::Null => LiteralKind::Null,
                 Rule::Double => LiteralKind::Double,
                 Rule::Decimal => LiteralKind::Numeric,
-                Rule::Unsigned | Rule::Integer => {
-                    if pair.as_str().parse::<i64>().is_err() {
-                        return Err(syntax_err(format_smolstr!(
-                            "value doesn't fit into integer range: {}",
-                            pair.as_str()
-                        )));
-                    }
-                    LiteralKind::Integer
-                }
+                Rule::Unsigned | Rule::Integer => return integer_literal(pair.as_str()),
                 _ => {
                     return Err(parser_err(format_smolstr!(
                         "expected a concrete literal, got {rule:?}"
@@ -434,6 +430,16 @@ fn parse_literal<'q>(pair: Pair<'q, Rule>) -> AstResult<RawExpr<'q>> {
         }
     };
     Ok(literal)
+}
+
+/// An integer literal, whichever parser read it: its text must fit in `i64`.
+pub(crate) fn integer_literal(text: &str) -> AstResult<RawExpr<'_>> {
+    if text.parse::<i64>().is_err() {
+        return Err(syntax_err(format_smolstr!(
+            "value doesn't fit into integer range: {text}"
+        )));
+    }
+    Ok(Expr::literal(text, QuotesType::None, LiteralKind::Integer))
 }
 
 /// An identifier is classified by its continuation, which only the parse
@@ -483,23 +489,13 @@ pub(crate) fn parse_function_invocation<'q>(
 ) -> AstResult<RawExpr<'q>> {
     debug_assert_eq!(pair.as_rule(), Rule::FunctionInvocationContinuation);
 
-    let name = Ident::from_sql(name);
-
     let args = match pair.into_inner().next() {
         None => FunctionCallArgs::Exprs {
             distinct: false,
             exprs: Vec::new(),
         },
         Some(args_pair) => match args_pair.as_rule() {
-            Rule::CountAsterisk => {
-                if name.as_str() != AggregateKind::COUNT.to_string() {
-                    return Err(syntax_err(format_smolstr!(
-                        "\"*\" is allowed only inside \"{}\" aggregate function. Got: {name}",
-                        AggregateKind::COUNT
-                    )));
-                }
-                FunctionCallArgs::CountAsterisk
-            }
+            Rule::CountAsterisk => FunctionCallArgs::CountAsterisk,
             Rule::FunctionArgs => {
                 let mut distinct = false;
                 let mut exprs = Vec::new();
@@ -514,11 +510,6 @@ pub(crate) fn parse_function_invocation<'q>(
                         }
                     }
                 }
-                if distinct && !is_aggregate_function(&name) {
-                    return Err(syntax_err(format_smolstr!(
-                        "DISTINCT modifier is allowed only for aggregate functions"
-                    )));
-                }
                 FunctionCallArgs::Exprs { distinct, exprs }
             }
             rule => {
@@ -529,6 +520,29 @@ pub(crate) fn parse_function_invocation<'q>(
         },
     };
 
+    function_call(Ident::from_sql(name), args)
+}
+
+/// A function call, whichever parser read it: `*` only in `count`, DISTINCT
+/// only in an aggregate.
+pub(crate) fn function_call<'q>(
+    name: Ident,
+    args: FunctionCallArgs<'q, Raw>,
+) -> AstResult<RawExpr<'q>> {
+    match &args {
+        FunctionCallArgs::CountAsterisk if name.as_str() != AggregateKind::COUNT.to_string() => {
+            return Err(syntax_err(format_smolstr!(
+                "\"*\" is allowed only inside \"{}\" aggregate function. Got: {name}",
+                AggregateKind::COUNT
+            )));
+        }
+        FunctionCallArgs::Exprs { distinct: true, .. } if !is_aggregate_function(&name) => {
+            return Err(syntax_err(format_smolstr!(
+                "DISTINCT modifier is allowed only for aggregate functions"
+            )));
+        }
+        _ => {}
+    }
     Ok(Expr::function_call(name, args))
 }
 
@@ -557,20 +571,25 @@ fn parameter_from_pair(pair: Pair<'_, Rule>, ctx: &ParseCtx) -> AstResult<Parame
             let index_pair = pair.into_inner().next().ok_or_else(|| {
                 parser_err(format_smolstr!("`PgParameter` must contain `Unsigned`"))
             })?;
-            let index = index_pair.as_str().parse::<u16>().map_err(|_| {
-                syntax_err(format_smolstr!(
-                    "parameter index must be between 1 and 65536"
-                ))
-            })?;
-            if index == 0 {
-                return Err(syntax_err(format_smolstr!("parameter index must be >=1")));
-            }
-            Ok(Parameter(index))
+            pg_parameter(index_pair.as_str())
         }
         rule => Err(parser_err(format_smolstr!(
             "expected `TntParameter` or `PgParameter`, got {rule:?}"
         ))),
     }
+}
+
+/// The `n` of `$n`, whichever parser read it.
+pub(crate) fn pg_parameter(index: &str) -> AstResult<Parameter> {
+    let index = index.parse::<u16>().map_err(|_| {
+        syntax_err(format_smolstr!(
+            "parameter index must be between 1 and {MAX_PARAMETER_INDEX}"
+        ))
+    })?;
+    if index == 0 {
+        return Err(syntax_err(format_smolstr!("parameter index must be >=1")));
+    }
+    Ok(Parameter(index))
 }
 
 fn parse_parameter_expr<'q>(pair: Pair<'q, Rule>, ctx: &ParseCtx) -> AstResult<RawExpr<'q>> {
@@ -605,42 +624,35 @@ fn parse_cast_target(pair: Pair<'_, Rule>) -> AstResult<CastType> {
     let type_pair = inner_pairs
         .next()
         .ok_or_else(|| parser_err(format_smolstr!("`CastTarget` must contain `Type`")))?;
-    if inner_pairs.next().is_none() {
-        return parse_cast_type(type_pair);
+    let ty = parse_cast_type(type_pair)?;
+    if inner_pairs.next().is_some() {
+        return array_cast(ty);
     }
-    // An array suffix follows (`[]` / `ARRAY` / `ARRAY[N]`; a sized bound is
-    // accepted and ignored, like the old pipeline does).
-    let concrete_type_pair = type_pair
-        .into_inner()
-        .next()
-        .ok_or_else(|| parser_err(format_smolstr!("concrete type expected under `Type`")))?;
-    let elem = match concrete_type_pair.as_rule() {
-        Rule::TypeBool => NestedType::Boolean,
-        Rule::TypeDatetime => NestedType::Datetime,
-        Rule::TypeDecimal => NestedType::Numeric,
-        Rule::TypeDouble => NestedType::Double,
-        Rule::TypeInt => NestedType::Integer,
-        Rule::TypeJSON => return Err(array_element_unsupported("json").into()),
-        Rule::TypeString | Rule::TypeText => NestedType::Text,
-        Rule::TypeVarchar => {
-            if let Some(length_pair) = concrete_type_pair.into_inner().next() {
-                length_pair.as_str().parse::<usize>().map_err(|e| {
-                    syntax_err(format_smolstr!(
-                        "invalid varchar length {}: {e}",
-                        length_pair.as_str()
-                    ))
-                })?;
-            }
-            NestedType::Text
-        }
-        Rule::TypeUuid => NestedType::Uuid,
-        rule => {
-            return Err(parser_err(format_smolstr!(
-                "expected a concrete type under `Type`, got {rule:?}"
-            )))
+    Ok(ty)
+}
+
+pub(super) fn array_cast(ty: CastType) -> AstResult<CastType> {
+    let elem = match ty {
+        CastType::Boolean => NestedType::Boolean,
+        CastType::Datetime => NestedType::Datetime,
+        CastType::Decimal => NestedType::Numeric,
+        CastType::Double => NestedType::Double,
+        CastType::Integer => NestedType::Integer,
+        CastType::Json => return Err(array_element_unsupported("json").into()),
+        CastType::String => NestedType::Text,
+        CastType::Uuid => NestedType::Uuid,
+        CastType::Array(_) => {
+            return Err(parser_err(format_smolstr!("expected a scalar cast type")))
         }
     };
     Ok(CastType::Array(elem))
+}
+
+pub(super) fn varchar_length(length: &str) -> AstResult<()> {
+    length
+        .parse::<usize>()
+        .map_err(|e| syntax_err(format_smolstr!("invalid varchar length {length}: {e}")))?;
+    Ok(())
 }
 
 fn parse_cast_type(pair: Pair<'_, Rule>) -> AstResult<CastType> {
@@ -666,12 +678,7 @@ fn parse_cast_type(pair: Pair<'_, Rule>) -> AstResult<CastType> {
             // does not affect the cast type, but must be a valid unsigned
             // integer.
             if let Some(length_pair) = concrete_type_pair.into_inner().next() {
-                length_pair.as_str().parse::<usize>().map_err(|e| {
-                    syntax_err(format_smolstr!(
-                        "invalid varchar length {}: {e}",
-                        length_pair.as_str()
-                    ))
-                })?;
+                varchar_length(length_pair.as_str())?;
             }
             CastType::String
         }
@@ -968,13 +975,7 @@ fn parse_time_function<'q>(pair: Pair<'q, Rule>) -> AstResult<RawExpr<'q>> {
     let precision = pair
         .into_inner()
         .next()
-        .map(|precision_pair| {
-            precision_pair.as_str().parse::<u32>().map_err(|_| {
-                syntax_err(format_smolstr!(
-                    "time function precision must be an unsigned integer"
-                ))
-            })
-        })
+        .map(|precision_pair| time_precision(precision_pair.as_str()))
         .transpose()?;
 
     let time_function = match rule {
@@ -991,4 +992,12 @@ fn parse_time_function<'q>(pair: Pair<'q, Rule>) -> AstResult<RawExpr<'q>> {
     };
 
     Ok(Expr::time_function(time_function))
+}
+
+pub(super) fn time_precision(text: &str) -> AstResult<u32> {
+    text.parse().map_err(|_| {
+        syntax_err(format_smolstr!(
+            "time function precision must be an unsigned integer"
+        ))
+    })
 }

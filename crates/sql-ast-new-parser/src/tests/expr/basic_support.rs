@@ -158,6 +158,16 @@ fn literal_integer_out_of_range_fails() {
 
 //////////////////////////////// SubQuery ////////////////////////////////
 
+#[test]
+fn in_single_scalar_subquery_preserves_the_list() {
+    insta::assert_snapshot!(render_expr("a IN ((SELECT 1))"), @"a IN ((SELECT 1))");
+    insta::assert_snapshot!(
+        render_expr("a NOT IN ((VALUES (1), (2)))"),
+        @"a NOT IN ((VALUES (1), (2)))"
+    );
+    insta::assert_snapshot!(render_expr("a IN (SELECT 1)"), @"a IN (SELECT 1)");
+}
+
 //////////////////////////////// Row ////////////////////////////////
 
 //////////////////////////////// Array ////////////////////////////////
@@ -226,7 +236,10 @@ fn array_keyword_quoted_is_an_identifier() {
 
 #[test]
 fn array_literal_unclosed_is_an_error() {
-    insta::assert_snapshot!(expr_err("ARRAY[1"), @"
+    assert_syntax_error!(
+        expr_err("ARRAY[1"),
+        "1:8: unexpected end of query, expected one of `]`",
+        @"
     expression parsing error:  --> 1:8
       |
     1 | ARRAY[1
@@ -265,8 +278,9 @@ fn distinct_outside_aggregate_fails() {
 
 #[test]
 fn distinct_without_arguments_fails() {
-    insta::assert_snapshot!(
+    assert_syntax_error!(
         expr_err("count(DISTINCT )"),
+        "1:16: unexpected `)`",
         @"expression parsing error: expression parsing stopped before: `(DISTINCT )`"
     );
 }
@@ -388,8 +402,14 @@ fn cast_postfix_array_bound_belongs_to_keyword_suffix() {
 fn cast_postfix_array_rejects_multidim() {
     // Multidimensional bracket typing is a DDL-only feature; `unsigned`
     // is a DDL-only domain type, not a cast target.
-    insta::assert_snapshot!(expr_err("a::int[][]"), @"expression parsing error: expression parsing stopped before: `[]`");
-    insta::assert_snapshot!(expr_err("a::unsigned[]"), @"expression parsing error: expression parsing stopped before: `::unsigned[]`");
+    assert_syntax_error!(
+        expr_err("a::int[][]"),
+        "1:9: unexpected `[]`",
+        @"expression parsing error: expression parsing stopped before: `[]`");
+    assert_syntax_error!(
+        expr_err("a::unsigned[]"),
+        "1:4: unexpected `unsigned`",
+        @"expression parsing error: expression parsing stopped before: `::unsigned[]`");
 }
 
 #[test]
@@ -446,12 +466,30 @@ fn typed_literal_keeps_type_names_as_identifiers() {
 
 #[test]
 fn typed_literal_rejects() {
-    insta::assert_snapshot!(expr_err("int 1"), @"expression parsing error: expression parsing stopped before: `1`");
-    insta::assert_snapshot!(expr_err("int $1"), @"expression parsing error: expression parsing stopped before: `$1`");
-    insta::assert_snapshot!(expr_err("int[] '{1}'"), @"expression parsing error: expression parsing stopped before: `[] '{1}'`");
-    insta::assert_snapshot!(expr_err("int array '{1}'"), @"expression parsing error: expression parsing stopped before: `array '{1}'`");
-    insta::assert_snapshot!(expr_err("int 'a' 'b'"), @"expression parsing error: expression parsing stopped before: `'b'`");
-    insta::assert_snapshot!(expr_err("intx 'a'"), @"expression parsing error: expression parsing stopped before: `'a'`");
+    assert_syntax_error!(
+        expr_err("int 1"),
+        "1:5: unexpected `1`",
+        @"expression parsing error: expression parsing stopped before: `1`");
+    assert_syntax_error!(
+        expr_err("int $1"),
+        "1:5: unexpected `$1`",
+        @"expression parsing error: expression parsing stopped before: `$1`");
+    assert_syntax_error!(
+        expr_err("int[] '{1}'"),
+        "1:4: unexpected `[]`",
+        @"expression parsing error: expression parsing stopped before: `[] '{1}'`");
+    assert_syntax_error!(
+        expr_err("int array '{1}'"),
+        "1:5: unexpected `array`",
+        @"expression parsing error: expression parsing stopped before: `array '{1}'`");
+    assert_syntax_error!(
+        expr_err("int 'a' 'b'"),
+        "1:9: unexpected `'b'`",
+        @"expression parsing error: expression parsing stopped before: `'b'`");
+    assert_syntax_error!(
+        expr_err("intx 'a'"),
+        "1:6: unexpected `'a'`",
+        @"expression parsing error: expression parsing stopped before: `'a'`");
 }
 
 #[test]
@@ -644,16 +682,18 @@ fn between_inside_cast_arg() {
 
 #[test]
 fn between_without_and_fails() {
-    insta::assert_snapshot!(
+    assert_syntax_error!(
         expr_err("a BETWEEN 1"),
+        "1:12: unexpected end of query, expected one of `AND`",
         @"expression parsing error: expression parsing stopped before: `BETWEEN 1`"
     );
 }
 
 #[test]
 fn between_without_and_under_or_fails() {
-    insta::assert_snapshot!(
+    assert_syntax_error!(
         expr_err("a BETWEEN 1 OR b"),
+        "1:13: unexpected `OR`, expected one of `AND`",
         @"expression parsing error: expression parsing stopped before: `BETWEEN 1 OR b`"
     );
 }
@@ -661,16 +701,18 @@ fn between_without_and_under_or_fails() {
 // LIKE binds looser than BETWEEN, so it cannot appear (unparenthesized) in the middle operand.
 #[test]
 fn between_middle_like_fails() {
-    insta::assert_snapshot!(
+    assert_syntax_error!(
         expr_err("a BETWEEN b LIKE c AND d"),
+        "1:13: unexpected `LIKE`, expected one of `AND`",
         @"expression parsing error: expression parsing stopped before: `BETWEEN b LIKE c AND d`"
     );
 }
 
 #[test]
 fn between_without_and_in_paren_fails() {
-    insta::assert_snapshot!(
+    assert_syntax_error!(
         expr_err("(1 BETWEEN 2) AND true"),
+        "1:13: unexpected `)`, expected one of `AND`",
         @"
     expression parsing error:  --> 1:13
       |
@@ -684,16 +726,18 @@ fn between_without_and_in_paren_fails() {
 
 #[test]
 fn between_without_and_in_func_call_fails() {
-    insta::assert_snapshot!(
+    assert_syntax_error!(
         expr_err("abs(1 BETWEEN 2)"),
+        "1:16: unexpected `)`, expected one of `AND`",
         @"expression parsing error: expression parsing stopped before: `(1 BETWEEN 2)`"
     );
 }
 
 #[test]
 fn between_without_and_in_cast_arg_fails() {
-    insta::assert_snapshot!(
+    assert_syntax_error!(
         expr_err("CAST(1 BETWEEN 2 AS int)"),
+        "1:18: unexpected `AS`, expected one of `AND`",
         @"
     expression parsing error:  --> 1:18
       |
@@ -707,16 +751,18 @@ fn between_without_and_in_cast_arg_fails() {
 
 #[test]
 fn between_without_and_in_index_fails() {
-    insta::assert_snapshot!(
+    assert_syntax_error!(
         expr_err("a[1 BETWEEN 2]"),
+        "1:14: unexpected `]`, expected one of `AND`",
         @"expression parsing error: expression parsing stopped before: `[1 BETWEEN 2]`"
     );
 }
 
 #[test]
 fn between_without_and_in_case_condition_fails() {
-    insta::assert_snapshot!(
+    assert_syntax_error!(
         expr_err("CASE WHEN 1 BETWEEN 2 THEN 3 END"),
+        "1:23: unexpected `THEN`, expected one of `AND`",
         @"
     expression parsing error:  --> 1:23
       |
@@ -730,8 +776,9 @@ fn between_without_and_in_case_condition_fails() {
 
 #[test]
 fn between_without_and_in_case_search_fails() {
-    insta::assert_snapshot!(
+    assert_syntax_error!(
         expr_err("CASE 1 BETWEEN 2 WHEN true THEN 3 END"),
+        "1:18: unexpected `WHEN`, expected one of `AND`",
         @"
     expression parsing error:  --> 1:18
       |
@@ -745,16 +792,18 @@ fn between_without_and_in_case_search_fails() {
 
 #[test]
 fn between_without_and_in_trim_fails() {
-    insta::assert_snapshot!(
+    assert_syntax_error!(
         expr_err("TRIM('x' BETWEEN 'y' FROM name)"),
+        "1:22: unexpected `FROM`, expected one of `AND`",
         @"expression parsing error: expression parsing stopped before: `('x' BETWEEN 'y' FROM name)`"
     );
 }
 
 #[test]
 fn between_without_and_in_substring_fails() {
-    insta::assert_snapshot!(
+    assert_syntax_error!(
         expr_err("SUBSTRING(s FROM 1 BETWEEN 2)"),
+        "1:29: unexpected `)`, expected one of `AND`",
         @"
     expression parsing error:  --> 1:29
       |
@@ -874,7 +923,7 @@ fn trim_pattern_only() {
 fn substring_from_for() {
     insta::assert_snapshot!(
         render_expr("SUBSTRING(s FROM 2 FOR 3)"),
-        @"SUBSTRING(s FROM 2 FOR 3)"
+        @"SUBSTRING(s FROM 2 FOR (3))"
     );
 }
 
@@ -888,7 +937,7 @@ fn substring_regular() {
 
 #[test]
 fn substring_for() {
-    insta::assert_snapshot!(render_expr("SUBSTRING(s FOR 3)"), @"SUBSTRING(s FOR 3)");
+    insta::assert_snapshot!(render_expr("SUBSTRING(s FOR 3)"), @"SUBSTRING(s FOR (3))");
 }
 
 #[test]
@@ -996,8 +1045,9 @@ fn localtime_simple() {
 /// consume.
 #[test]
 fn dql_with_dangling_between_fails() {
-    insta::assert_snapshot!(
+    assert_syntax_error!(
         parse_error("SELECT a FROM t WHERE a BETWEEN 1"),
+        "1:34: unexpected end of query, expected one of `AND`",
         @"
     rule parsing error:  --> 1:34
       |
@@ -1011,8 +1061,9 @@ fn dql_with_dangling_between_fails() {
 
 #[test]
 fn dql_with_dangling_between_in_projection_fails() {
-    insta::assert_snapshot!(
+    assert_syntax_error!(
         parse_error("SELECT 1 BETWEEN 2 FROM t"),
+        "1:20: unexpected `FROM`, expected one of `AND`",
         @"
     rule parsing error:  --> 1:20
       |

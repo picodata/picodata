@@ -15,7 +15,7 @@
 
 use smol_str::format_smolstr;
 
-use sql_ast_new_nodes::error::AstResult;
+use sql_ast_new_nodes::error::{check_target_count, AstResult};
 use sql_ast_new_nodes::expr::{Expr, ExprInner, LiteralKind, ValuesRow};
 use sql_ast_new_nodes::multiset::{
     Cte, Ctes, MultisetInner, MultisetStmt, Operation, OrderBy, OrderByElement, ValuesStmt,
@@ -33,7 +33,7 @@ use sql_type_system::expr::Type as TypeSystemType;
 use crate::{
     analyze_err, duplicated_name, frame::Stage, frame::Stmt, semantic_err, Analyzer, AnalyzerCtx,
     AstTypeExpr, AstTypeExprKind, AstTypeReport, Binder, ExprTypeDeriver, FinishingScope,
-    TypeDeriver, TypeSystem,
+    TypeDeriver, TypeSystem, STATEMENT_DEPTH,
 };
 
 impl<'q> Analyzer<'q> for MultisetStmt<'q, Raw> {
@@ -64,6 +64,7 @@ impl<'q> Binder<'q> for MultisetStmt<'q, Raw> {
     type BoundNode = MultisetStmt<'q, Analyzed>;
 
     fn bind<M: Metadata>(self, meta: &mut AnalyzerCtx<'q, M>) -> AstResult<Self::BoundNode> {
+        let _depth = meta.depth.enter(STATEMENT_DEPTH)?;
         let (ctes, inner, order_by, limit) = self.into_parts();
 
         // Push new statement frame into context stack.
@@ -167,6 +168,7 @@ impl<'q> Binder<'q> for ValuesStmt<'q, Raw> {
         let mut bound_rows = Vec::with_capacity(rows.len());
         for row in rows {
             let exprs = row.into_parts();
+            check_target_count(exprs.len())?;
 
             let mut bound_exprs = Vec::with_capacity(exprs.len());
             let mut t_exprs = Vec::with_capacity(exprs.len());
@@ -397,6 +399,7 @@ impl<'q> Binder<'q> for OrderBy<'q, Raw> {
     type BoundNode = OrderBy<'q, Analyzed>;
 
     fn bind<M: Metadata>(self, meta: &mut AnalyzerCtx<'q, M>) -> AstResult<Self::BoundNode> {
+        check_target_count(self.len())?;
         meta.binder.top_frame_mut()?.set_stage(Stage::OrderBy);
 
         let body = meta.binder.take_stmt_body()?;

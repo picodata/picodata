@@ -955,3 +955,78 @@ fn values_in_predicate() {
         @"SELECT t1.a::int FROM t1 WHERE (t1.a::int IN (VALUES (1::int), (2::int))::int)::bool"
     );
 }
+
+// ------------- Limits -------------
+
+/// Bind stops past `MAX_DEPTH`, where a statement takes `STATEMENT_DEPTH`: an
+/// AND chain, nested subqueries and a set operation chain.
+#[test]
+fn depth_limit() {
+    let nested = |n, expr| (0..n).fold(expr, |inner, _| format!("(SELECT {inner})"));
+    let arms = |n| vec!["SELECT a FROM t1"; n].join(" UNION ALL ");
+    let conjuncts = |n| format!("SELECT {}", vec!["1 = 1"; n].join(" AND "));
+    // The operands of the deepest comparison are a level below it.
+    let chain = crate::MAX_DEPTH - crate::STATEMENT_DEPTH - 1;
+    // A statement per arm, and the column of the first.
+    let union = (crate::MAX_DEPTH - 1) / crate::STATEMENT_DEPTH;
+    let deep_enough = [
+        conjuncts(chain),
+        format!("SELECT {}", nested(39, "1".to_owned())),
+        arms(union),
+    ];
+    let too_deep = [
+        conjuncts(chain + 1),
+        format!("SELECT {}", nested(40, "1".to_owned())),
+        arms(union + 1),
+    ];
+    for query in deep_enough {
+        analyzed(&query, &[]);
+    }
+    for query in too_deep {
+        let err = analyze_error(&query, &[]);
+        assert!(
+            err.starts_with("query is too complex: it nests deeper than 200"),
+            "{err}"
+        );
+    }
+}
+
+#[test]
+fn values_and_select_target_width() {
+    let targets = |n| vec!["1"; n].join(", ");
+    for template in ["SELECT {targets}", "VALUES ({targets}), ({targets})"] {
+        let query = |n| template.replace("{targets}", &targets(n));
+        analyzed(&query(2000), &[]);
+        assert_eq!(
+            analyze_error(&query(2001), &[]),
+            "target lists can have at most 2000 entries"
+        );
+    }
+    analyzed(&format!("VALUES {}", vec!["(1)"; 2001].join(", ")), &[]);
+}
+
+/// Binding checks the keys written in each clause.
+#[test]
+fn key_count_limit() {
+    for (template, limit) in [
+        ("SELECT a FROM t1 ORDER BY {keys}", 2000),
+        ("SELECT count(*) FROM t1 GROUP BY {keys}", 2000),
+        ("SELECT row_number() OVER (ORDER BY {keys}) FROM t1", 2000),
+        (
+            "SELECT row_number() OVER (PARTITION BY b ORDER BY {keys}) FROM t1",
+            1999,
+        ),
+        (
+            "SELECT row_number() OVER w FROM t1 WINDOW w AS (PARTITION BY {keys})",
+            2000,
+        ),
+    ] {
+        let query = |n| template.replace("{keys}", &vec!["a"; n].join(", "));
+        analyzed(&query(limit), &[]);
+        assert_eq!(
+            analyze_error(&query(limit + 1), &[]),
+            "target lists can have at most 2000 entries",
+            "{template}"
+        );
+    }
+}

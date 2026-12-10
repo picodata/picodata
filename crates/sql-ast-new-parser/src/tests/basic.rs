@@ -28,6 +28,18 @@ fn select_qualified_asterisk() {
 }
 
 #[test]
+fn select_public_schema_qualifiers() {
+    let sql = r#"SELECT DISTINCT public.*, PUBLIC.t.a, "public".abs(t.a)
+        FROM PUBLIC.t JOIN "public".u ON t.a = u.a"#;
+    insta::assert_snapshot!(render(sql), @"SELECT DISTINCT public.*, t.a, abs(t.a) FROM t INNER JOIN u ON t.a = u.a");
+    insta::assert_snapshot!(
+        render("SELECT a FROM t AS public WHERE trim('x' FROM public.a) = 'y'"),
+        @"SELECT a FROM t AS public WHERE TRIM('x' FROM (public.a)) = 'y'"
+    );
+    assert!(parse("SELECT * FROM other.t").is_err());
+}
+
+#[test]
 fn select_aliases() {
     insta::assert_snapshot!(render("select a as x, b y from t as s"), @"SELECT a AS x, b AS y FROM t AS s");
 }

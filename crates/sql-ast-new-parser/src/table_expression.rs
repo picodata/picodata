@@ -159,16 +159,29 @@ fn parse_table_factor<'q>(pair: Pair<'q, Rule>, ctx: &ParseCtx) -> AstResult<Tab
         }
     }
 
-    if indexed_by.is_some() && matches!(inner, Some(TableFactorInner::Function(_))) {
+    finish_table_factor(
+        inner.ok_or_else(|| {
+            parser_err(format_smolstr!("grammar guarantees a table factor source"))
+        })?,
+        alias,
+        indexed_by,
+    )
+}
+
+/// The check every parsed table factor passes, whichever parser built it.
+pub(crate) fn finish_table_factor<'q>(
+    inner: TableFactorInner<'q, Raw>,
+    alias: Option<Ident>,
+    indexed_by: Option<IndexedBy<'q, Raw>>,
+) -> AstResult<TableFactor<'q, Raw>> {
+    if indexed_by.is_some() && matches!(inner, TableFactorInner::Function(_)) {
         return Err(syntax_err(format_smolstr!(
             "cannot use INDEXED BY with a table function"
         )));
     }
 
     Ok(TableFactor {
-        inner: inner.ok_or_else(|| {
-            parser_err(format_smolstr!("grammar guarantees a table factor source"))
-        })?,
+        inner,
         alias,
         indexed_by,
     })
@@ -193,9 +206,6 @@ fn parse_table_function<'q>(
     })
 }
 
-/// The grammar accepts any join shape. The semantic rules — CROSS JOIN takes
-/// no condition, INNER/LEFT require ON or USING — are enforced here to give
-/// targeted errors instead of opaque grammar failures.
 fn parse_joined_table<'q>(pair: Pair<'q, Rule>, ctx: &ParseCtx) -> AstResult<JoinedTable<'q, Raw>> {
     debug_assert_eq!(pair.as_rule(), Rule::JoinedTable);
 
@@ -210,20 +220,8 @@ fn parse_joined_table<'q>(pair: Pair<'q, Rule>, ctx: &ParseCtx) -> AstResult<Joi
             Rule::LeftJoin => kind = JoinKind::Left,
             Rule::CrossJoin => kind = JoinKind::Cross,
             Rule::TableFactor => table = Some(parse_table_factor(pair, ctx)?),
-            Rule::Expr => {
-                if matches!(kind, JoinKind::Cross) {
-                    return Err(syntax_err(format_smolstr!(
-                        "cannot use join condition with `CROSS JOIN`"
-                    )));
-                }
-                condition = Some(parse_expr(pair, ctx)?);
-            }
+            Rule::Expr => condition = Some(pair),
             Rule::Identifier => {
-                if matches!(kind, JoinKind::Cross) {
-                    return Err(syntax_err(format_smolstr!(
-                        "cannot use join using condition with `CROSS JOIN`"
-                    )));
-                }
                 let var = RawVar::new(None, Ident::from_sql(pair.as_str()));
                 using_cols.push(JoinUsingColumn(var));
             }
@@ -246,11 +244,8 @@ fn parse_joined_table<'q>(pair: Pair<'q, Rule>, ctx: &ParseCtx) -> AstResult<Joi
     let table = table
         .ok_or_else(|| parser_err(format_smolstr!("grammar guarantees a joined table factor")))?;
 
-    if !matches!(kind, JoinKind::Cross) && condition.is_none() && using_cols.is_empty() {
-        return Err(syntax_err(format_smolstr!(
-            "cannot use `INNER/LEFT OUTER JOIN` without `ON <condition>` and `USING (<column_list>)`"
-        )));
-    }
+    validate_join_condition(&kind, condition.is_some(), !using_cols.is_empty())?;
+    let condition = condition.map(|pair| parse_expr(pair, ctx)).transpose()?;
 
     Ok(JoinedTable {
         kind,
@@ -258,6 +253,23 @@ fn parse_joined_table<'q>(pair: Pair<'q, Rule>, ctx: &ParseCtx) -> AstResult<Joi
         condition,
         using_cols,
     })
+}
+
+/// Both grammars accept an optional qualifier so invalid combinations get targeted errors.
+pub(crate) fn validate_join_condition(
+    kind: &JoinKind,
+    has_on: bool,
+    has_using: bool,
+) -> AstResult<()> {
+    let message = match (kind, has_on, has_using) {
+        (JoinKind::Cross, true, _) => "cannot use join condition with `CROSS JOIN`",
+        (JoinKind::Cross, _, true) => "cannot use join using condition with `CROSS JOIN`",
+        (JoinKind::Inner | JoinKind::Left, false, false) => {
+            "cannot use `INNER/LEFT OUTER JOIN` without `ON <condition>` and `USING (<column_list>)`"
+        }
+        _ => return Ok(()),
+    };
+    Err(syntax_err(message.into()))
 }
 
 fn parse_selection<'q>(pair: Pair<'q, Rule>, ctx: &ParseCtx) -> AstResult<Expr<'q, Raw>> {
@@ -301,7 +313,7 @@ impl OrdinalClause {
 /// by - rows are compared field by field, the constant `1` first - and folding
 /// its fields into `ORDER BY 1, b` would sort by the first output column
 /// instead. So an ORDER BY element goes straight to [`parse_ordrby_grpby_elem`].
-fn parse_group_by_elem<'q>(
+pub(crate) fn parse_group_by_elem<'q>(
     expr: Expr<'q, Raw>,
     elems: &mut Vec<OrdrByGrpByElem<'q, Raw>>,
 ) -> AstResult<()> {

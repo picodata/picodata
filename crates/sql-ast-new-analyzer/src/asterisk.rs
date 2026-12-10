@@ -15,7 +15,7 @@ use smol_str::format_smolstr;
 
 use crate::expr::using_merged_expr;
 use crate::{analyze_err, semantic_err, texpr_from_attribute, texpr_from_derived_type};
-use sql_ast_new_nodes::error::{AstErr, AstResult};
+use sql_ast_new_nodes::error::{target_list_too_wide, AstErr, AstResult};
 use sql_ast_new_nodes::expr::{Expr, ExprInner};
 use sql_ast_new_nodes::multiset::MultisetStmt;
 use sql_ast_new_nodes::rendering::Rendered;
@@ -47,6 +47,7 @@ pub(crate) trait ResolveFromAsterisk<'q> {
         qualifier: Option<&str>,
         asterisk_id: usize,
         depth: Depth,
+        remaining: usize,
         type_system: &mut TypeSystem,
         scope: &S,
     ) -> Option<AstResult<Vec<ProjectionExpr<'q, Analyzed>>>>;
@@ -88,6 +89,7 @@ impl<'q> ResolveFromAsterisk<'q> for From<'q, Analyzed> {
         qualifier: Option<&str>,
         asterisk_id: usize,
         depth: Depth,
+        mut remaining: usize,
         type_system: &mut TypeSystem,
         scope: &S,
     ) -> Option<AstResult<Vec<ProjectionExpr<'q, Analyzed>>>> {
@@ -97,6 +99,7 @@ impl<'q> ResolveFromAsterisk<'q> for From<'q, Analyzed> {
                 self,
                 depth,
                 asterisk_id,
+                remaining,
                 type_system,
                 scope,
             ));
@@ -108,18 +111,19 @@ impl<'q> ResolveFromAsterisk<'q> for From<'q, Analyzed> {
             .enumerate()
             .find(|(_, entry)| entry.name().is_some_and(|name| name == t_name))
             .map(|(entry_pos, entry)| {
-                entry.resolve_asterisk(AsteriskResolver::new(
+                entry.resolve_asterisk(AsteriskResolver {
                     depth,
-                    entry_pos,
-                    entry.tbl_factor(),
+                    entry: entry_pos,
+                    tbl_factor: entry.tbl_factor(),
                     type_system,
-                    &HashSet::new(),
+                    reduced_vars: &HashSet::new(),
                     scope,
-                    Some(ReferenceAsteriskSource::new(
+                    remaining: &mut remaining,
+                    tag: Some(ReferenceAsteriskSource::new(
                         Some(t_name.into()),
                         asterisk_id,
                     )),
-                ))
+                })
             })
     }
 }
@@ -149,6 +153,7 @@ fn resolve_unqualified_asterisk<'q, S: Scope<'q> + ?Sized>(
     from: &From<'q, Analyzed>,
     depth: Depth,
     asterisk_id: usize,
+    mut remaining: usize,
     type_system: &mut TypeSystem,
     scope: &S,
 ) -> AstResult<Vec<ProjectionExpr<'q, Analyzed>>> {
@@ -164,6 +169,7 @@ fn resolve_unqualified_asterisk<'q, S: Scope<'q> + ?Sized>(
         let (left, joined) = using.parts();
         reduced_columns.insert(joined);
         if reduced_columns.insert(left) {
+            consume_column(&mut remaining)?;
             let id = type_system.inc_expr_id();
             // The merged column an unqualified `*` emits is the same
             // expression an unqualified reference to it analyzes to - the left
@@ -190,15 +196,16 @@ fn resolve_unqualified_asterisk<'q, S: Scope<'q> + ?Sized>(
         .is_empty()
         .then(|| ReferenceAsteriskSource::new(None, asterisk_id));
     for (entry_pos, entry) in from.entries().iter().enumerate() {
-        let resolved = entry.resolve_asterisk(AsteriskResolver::new(
+        let resolved = entry.resolve_asterisk(AsteriskResolver {
             depth,
-            entry_pos,
-            entry.tbl_factor(),
+            entry: entry_pos,
+            tbl_factor: entry.tbl_factor(),
             type_system,
-            &reduced_columns,
+            reduced_vars: &reduced_columns,
             scope,
-            tag.clone(),
-        ))?;
+            remaining: &mut remaining,
+            tag: tag.clone(),
+        })?;
         total_proj.extend(resolved);
     }
     Ok(total_proj)
@@ -281,43 +288,29 @@ struct AsteriskResolver<'q, 'ast, S: Scope<'q> + ?Sized> {
     type_system: &'ast mut TypeSystem,
     reduced_vars: &'ast HashSet<BoundVar>,
     scope: &'ast S,
+    remaining: &'ast mut usize,
     tag: Option<ReferenceAsteriskSource>,
 }
 
 const SUBQUERY_DISPLAY_PREFIX: usize = 32;
 
-fn proj_expr<'q>(
-    ts: &mut TypeSystem,
-    attr: AttributeView<'q, '_>,
-    var: BoundVar,
-    tag: Option<ReferenceAsteriskSource>,
-) -> ProjectionExpr<'q, Analyzed> {
-    let name = attr.name().map(Ident::normalized);
-    let t_expr = texpr_from_attribute(attr, ts.inc_expr_id());
-    let proj_expr = ProjectionExpr::from_bound_var(var, t_expr.id(), name, tag);
-    ts.add_proj_elem(t_expr);
-    proj_expr
+fn consume_column(remaining: &mut usize) -> AstResult<()> {
+    *remaining = remaining.checked_sub(1).ok_or_else(target_list_too_wide)?;
+    Ok(())
 }
 
 impl<'q, 'ast, S: Scope<'q> + ?Sized> AsteriskResolver<'q, 'ast, S> {
-    fn new(
-        depth: Depth,
-        entry: usize,
-        tbl_factor: &'ast TableFactor<'q, Analyzed>,
-        type_system: &'ast mut TypeSystem,
-        reduced_vars: &'ast HashSet<BoundVar>,
-        scope: &'ast S,
-        tag: Option<ReferenceAsteriskSource>,
-    ) -> Self {
-        Self {
-            depth,
-            entry,
-            tbl_factor,
-            type_system,
-            reduced_vars,
-            scope,
-            tag,
-        }
+    fn projection(
+        &mut self,
+        attr: AttributeView<'q, '_>,
+        var: BoundVar,
+    ) -> AstResult<ProjectionExpr<'q, Analyzed>> {
+        consume_column(self.remaining)?;
+        let name = attr.name().map(Ident::normalized);
+        let t_expr = texpr_from_attribute(attr, self.type_system.inc_expr_id());
+        let expr = ProjectionExpr::from_bound_var(var, t_expr.id(), name, self.tag.clone());
+        self.type_system.add_proj_elem(t_expr);
+        Ok(expr)
     }
 
     fn bound_var(&self, column_pos: usize, data_type: DerivedType) -> BoundVar {
@@ -329,7 +322,7 @@ impl<'q, 'ast, S: Scope<'q> + ?Sized> AsteriskResolver<'q, 'ast, S> {
         self.reduced_vars.contains(&var)
     }
 
-    fn resolve_from_cte(self, cte: CteRef) -> AstResult<Vec<ProjectionExpr<'q, Analyzed>>> {
+    fn resolve_from_cte(mut self, cte: CteRef) -> AstResult<Vec<ProjectionExpr<'q, Analyzed>>> {
         let cte = self.scope.cte(cte).ok_or_else(|| {
             analyze_err(format_smolstr!(
                 "expected the declaration of CTE '{}' in scope",
@@ -349,14 +342,14 @@ impl<'q, 'ast, S: Scope<'q> + ?Sized> AsteriskResolver<'q, 'ast, S> {
                 continue;
             }
 
-            proj_exprs.push(proj_expr(self.type_system, attr, var, self.tag.clone()));
+            proj_exprs.push(self.projection(attr, var)?);
         }
         Ok(proj_exprs)
     }
 
     /// Expand the user columns of a table or of a table function.
     fn resolve_from_columns(
-        self,
+        mut self,
         columns: &'ast [Column],
     ) -> AstResult<Vec<ProjectionExpr<'q, Analyzed>>> {
         let mut proj_exprs = vec![];
@@ -369,18 +362,13 @@ impl<'q, 'ast, S: Scope<'q> + ?Sized> AsteriskResolver<'q, 'ast, S> {
             if self.reduced(var) {
                 continue;
             }
-            proj_exprs.push(proj_expr(
-                self.type_system,
-                AttributeView::Column(column, None),
-                var,
-                self.tag.clone(),
-            ));
+            proj_exprs.push(self.projection(AttributeView::Column(column, None), var)?);
         }
         Ok(proj_exprs)
     }
 
     fn resolve_from_subquery(
-        self,
+        mut self,
         stmt: &'ast MultisetStmt<'q, Analyzed>,
     ) -> AstResult<Vec<ProjectionExpr<'q, Analyzed>>> {
         let mut proj_exprs = vec![];
@@ -405,7 +393,7 @@ impl<'q, 'ast, S: Scope<'q> + ?Sized> AsteriskResolver<'q, 'ast, S> {
                 continue;
             }
 
-            proj_exprs.push(proj_expr(self.type_system, attr, var, self.tag.clone()));
+            proj_exprs.push(self.projection(attr, var)?);
         }
         Ok(proj_exprs)
     }

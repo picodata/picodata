@@ -14,7 +14,8 @@ use std::fmt::{Display, Error, Formatter};
 use sql_ir::ir::types::{CastType, NestedType};
 
 use super::*;
-use crate::rendering::{raw_display, render_via_display, Render};
+use crate::rendering::{raw_display, Render};
+use crate::write_sql_column_ref;
 
 impl<'q, State: AstState<'q>> Expr<'q, State> {
     /// Binding tier of this expression's rendered form: [`Precedence::Atom`]
@@ -30,6 +31,12 @@ impl<'q, State: AstState<'q>> Expr<'q, State> {
             // The unary signs; a sign directly adjacent to a number is not
             // this node — it folds into the literal token at parse time.
             ExprInner::UnaryOperation(_) => Precedence::UnarySign,
+            // Keep casts and subscripts outside the sign
+            ExprInner::Literal(Literal {
+                value,
+                kind: LiteralKind::Integer | LiteralKind::Numeric | LiteralKind::Double,
+                ..
+            }) if value.starts_with(['+', '-']) => Precedence::UnarySign,
             ExprInner::Like(_)
             | ExprInner::Similar(_)
             | ExprInner::Between(_)
@@ -227,7 +234,7 @@ impl BinaryOp {
         }
     }
 
-    fn precedence(&self) -> Precedence {
+    pub fn precedence(&self) -> Precedence {
         match self {
             BinaryOp::Boolean(BooleanOp::Or) => Precedence::Or,
             BinaryOp::Boolean(BooleanOp::And) => Precedence::And,
@@ -271,7 +278,18 @@ impl Display for RawVar {
     }
 }
 
-render_via_display!(RawVar);
+impl<'q, State: AstState<'q>> Render<'q, State> for RawVar {
+    fn render<'a>(
+        &'a self,
+        f: &mut Formatter<'_>,
+        _scope: &mut State::RenderScope<'a>,
+    ) -> Result<(), Error>
+    where
+        'q: 'a,
+    {
+        write_sql_column_ref(f, self.table_name(), self.column_name.as_str())
+    }
+}
 
 impl<'q, State: AstState<'q>> Render<'q, State> for ValuesRow<'q, State> {
     fn render<'a>(
@@ -530,6 +548,7 @@ fn renders_as_bexpr<'q, State: AstState<'q>>(expr: &Expr<'q, State>) -> bool {
         // subquery delimits it — even though the negated form binds at the
         // `NOT` tier.
         ExprInner::Exists(_) => true,
+        ExprInner::Literal(_) => true,
         // Every tier still reachable here is a keyword operator, and `BExpr`
         // has no production for one.
         _ => false,
@@ -705,14 +724,16 @@ impl<'q, State: AstState<'q>> Render<'q, State> for Substring<'q, State> {
     where
         'q: 'a,
     {
+        // Parentheses reset the lexer's operand context after FOR.
         f.write_str("SUBSTRING(")?;
         match self {
             Substring::FromFor(target, start, length) => {
                 target.render(f, scope)?;
                 f.write_str(" FROM ")?;
                 start.render(f, scope)?;
-                f.write_str(" FOR ")?;
+                f.write_str(" FOR (")?;
                 length.render(f, scope)?;
+                f.write_str(")")?;
             }
             Substring::Regular(target, start, length) => {
                 target.render(f, scope)?;
@@ -723,8 +744,9 @@ impl<'q, State: AstState<'q>> Render<'q, State> for Substring<'q, State> {
             }
             Substring::For(target, length) => {
                 target.render(f, scope)?;
-                f.write_str(" FOR ")?;
+                f.write_str(" FOR (")?;
                 length.render(f, scope)?;
+                f.write_str(")")?;
             }
             Substring::From(target, start) => {
                 target.render(f, scope)?;

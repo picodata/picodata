@@ -1,6 +1,6 @@
 use sql_ast_new_corpus::MockCatalog;
 
-use sql_ast_new_nodes::AbstractSyntaxTree;
+use sql_ast_new_nodes::{AbstractSyntaxTree, MAX_TARGET_ENTRIES};
 
 use sql_frontend::frontend::sql::transform_into_plan_old;
 
@@ -221,6 +221,62 @@ fn analyzed<'q>(
         .expect("expected to build AST")
         .analyze(metadata, param_types)
         .expect("expected to analyze AST")
+}
+
+/// The hidden item of a sort key counts toward the width of the projection, and
+/// a key that reads the projected items adds none.
+#[test]
+fn hidden_sort_item_counts_toward_width() {
+    let meta = catalog();
+    let query = |width: usize, key| {
+        let items = vec!["a"; width - 1].join(", ");
+        format!("SELECT {items}, b + 1 FROM t1 ORDER BY {key}")
+    };
+    analyzed(&query(2000, "a + 1"), &[], &meta)
+        .translate()
+        .unwrap();
+    for key in ["b", "b + 1"] {
+        analyzed(&query(1999, key), &[], &meta).translate().unwrap();
+        let err = analyzed(&query(2000, key), &[], &meta)
+            .translate()
+            .map(drop)
+            .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "target lists can have at most 2000 entries",
+            "{key}"
+        );
+    }
+}
+
+#[test]
+fn effective_sort_key_count_limit() {
+    let meta = catalog();
+    let doubled_keys = vec!["a NULLS LAST"; MAX_TARGET_ENTRIES / 2].join(", ");
+    let partition_keys = vec!["a"; MAX_TARGET_ENTRIES - 1].join(", ");
+    for template in [
+        format!("SELECT a FROM t1 ORDER BY {doubled_keys}{{extra}}"),
+        format!("SELECT row_number() OVER (ORDER BY {doubled_keys}{{extra}}) FROM t1"),
+        format!(
+            "SELECT row_number() OVER w FROM t1 WINDOW w AS (ORDER BY {doubled_keys}{{extra}})"
+        ),
+        format!(
+            "SELECT row_number() OVER (w ORDER BY b{{extra}}) FROM t1 \
+                 WINDOW w AS (PARTITION BY {partition_keys})"
+        ),
+    ] {
+        analyzed(&template.replace("{extra}", ""), &[], &meta)
+            .translate()
+            .unwrap();
+        let err = analyzed(&template.replace("{extra}", ", a"), &[], &meta)
+            .translate()
+            .map(drop)
+            .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "target lists can have at most 2000 entries"
+        );
+    }
 }
 
 #[test]

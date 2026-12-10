@@ -47,6 +47,8 @@
 pub(super) mod render;
 mod structural_eq;
 
+pub use render::Precedence;
+
 use std::borrow::Cow;
 
 use smol_str::format_smolstr;

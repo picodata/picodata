@@ -30,7 +30,7 @@
 
 use smol_str::format_smolstr;
 
-use sql_ast_new_nodes::error::{AstErr, AstResult};
+use sql_ast_new_nodes::error::{check_target_count, AstErr, AstResult};
 use sql_ast_new_nodes::expr::{Expr, ExprInner};
 use sql_ast_new_nodes::multiset::{OrderBy, OrderByElement};
 use sql_ast_new_nodes::table_expression::OrdrByGrpByElem;
@@ -361,6 +361,8 @@ fn bind_window_spec_exprs<'q, M: Metadata>(
         frame,
     } = spec;
 
+    // Storage sorts by both lists at once.
+    check_target_count(partition_by.len() + order_by.as_ref().map_or(0, OrderBy::len))?;
     let (bound_partition_by, partition_by_t_exprs) = bind_window_partition_by(partition_by, meta)?;
     let (bound_order_by, order_by_t_exprs) = bind_window_order_by(order_by, meta)?;
 

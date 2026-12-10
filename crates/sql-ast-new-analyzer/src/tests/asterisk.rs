@@ -360,3 +360,28 @@ fn join_asterisk_mixed() {
     let query = "SELECT *, t2.* FROM (SELECT a, b FROM t1) t1 INNER JOIN (SELECT c a, d b FROM t2) t2 USING (a)";
     insta::assert_snapshot!(analyzed(query, &[]), @"SELECT t1.a::int, t1.b::int, t2.b::text, t2.a::int, t2.b::text FROM (SELECT t1.a::int, t1.b::int FROM t1) AS t1 INNER JOIN (SELECT t2.c::int AS a, t2.d::text AS b FROM t2) AS t2 USING (a)");
 }
+
+#[test]
+fn result_column_limit() {
+    let targets = |n| vec!["1"; n].join(", ");
+    let too_wide = "target lists can have at most 2000 entries";
+    for (star, from, prefix) in [
+        ("t.*", "(SELECT 1 AS a, 2 AS b) t", 1998),
+        ("*", "t3 JOIN t4 USING (a)", 1997),
+    ] {
+        let query = |n| format!("SELECT {}, {star} FROM {from}", targets(n));
+        analyzed(&query(prefix), &[]);
+        assert_eq!(analyze_error(&query(prefix + 1), &[]), too_wide);
+        assert_eq!(analyze_error(&query(2000), &[]), too_wide);
+    }
+    assert_eq!(
+        analyze_error(
+            &format!(
+                "SELECT * FROM t3 CROSS JOIN t4 CROSS JOIN (SELECT {}) t",
+                targets(1997)
+            ),
+            &[]
+        ),
+        too_wide,
+    );
+}

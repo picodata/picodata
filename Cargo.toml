@@ -201,6 +201,7 @@ demo = ["dep:picodata-pike"]
 dynamic_build = []
 error_injection = []
 jemalloc = ["dep:tikv-jemallocator"]
+lalr = ["sql-planner/lalr"]
 load_test = []
 webui = []
 
@@ -244,6 +245,13 @@ members = [
 debug = 1
 lto = "fat"
 codegen-units = 1
+
+# The parser LALRPOP generates for the `lalr` feature dispatches its
+# reductions in one function with 798 arms. Unoptimized, each arm keeps its own
+# stack slots: 61 KB of the 512 KiB fiber stack, against 8 KB that
+# check-sql-stack allows a function of the SQL crates; at opt-level 1 it is 4 KB.
+[profile.dev.package.sql-ast-new-parser]
+opt-level = 1
 
 # A faster release build that is used in CI on non-master branches.
 [profile.fast-release]

@@ -60,6 +60,22 @@ fn parentheses_around_multiset_operation_operands() {
     let stmt = parse_multiset("(SELECT 1 LIMIT 1) UNION SELECT 2").expect("expected multiset AST");
 
     insta::assert_snapshot!(stmt.to_string(), @"(SELECT 1 LIMIT 1) UNION (SELECT 2)");
+    insta::assert_snapshot!(
+        render("(SELECT 1 LIMIT 1) UNION VALUES (2) ORDER BY 1 LIMIT 2"),
+        @"(SELECT 1 LIMIT 1) UNION (VALUES (2)) ORDER BY 1 ASC LIMIT 2"
+    );
+}
+
+#[test]
+fn parenthesized_first_operand_in_scalar_subquery() {
+    insta::assert_snapshot!(
+        render("SELECT ((SELECT 1) INTERSECT SELECT 2 UNION SELECT 3 INTERSECT SELECT 4)"),
+        @"SELECT (((SELECT 1) INTERSECT (SELECT 2)) UNION ((SELECT 3) INTERSECT (SELECT 4)))"
+    );
+    insta::assert_snapshot!(
+        render("SELECT ((SELECT 1) ORDER BY 1 LIMIT 2), ((SELECT 2) LIMIT 1)"),
+        @"SELECT (SELECT 1 ORDER BY 1 ASC LIMIT 2), (SELECT 2 LIMIT 1)"
+    );
 }
 
 #[test]

@@ -13,6 +13,15 @@ smol_str = { workspace = true }
 sql-ast-new-grammar = { path = "../sql-ast-new-grammar" }
 sql-ast-new-nodes = { path = "../sql-ast-new-nodes" }
 sql-ir = { path = "../sql-ir" }
+logos = { version = "0.16.2", optional = true }
+lalrpop-util = { version = "0.23.2", optional = true }
+
+[build-dependencies]
+lalrpop = { version = "0.23.2", optional = true, default-features = false }
+
+[features]
+# Enable the Logos + LALRPOP DQL parser.
+lalr = ["dep:logos", "dep:lalrpop-util", "dep:lalrpop"]
 
 [dev-dependencies]
 insta = { workspace = true, features = ["yaml"] }

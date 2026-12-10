@@ -23,6 +23,7 @@ use crate::multiset::analyze_subquery;
 use crate::window::{bind_win_fn, derive_window_function_types};
 use crate::{
     analyze_err, semantic_err, texpr_from_derived_type, Binder, ExprTypeDeriver, Stage, Stmt,
+    CALL_DEPTH,
 };
 use sql_ast_new_nodes::error::{AstErr, AstResult};
 use sql_ast_new_nodes::expr::{
@@ -1126,6 +1127,13 @@ impl<'q> Binder<'q> for Expr<'q, Raw> {
     /// for reading types and implicit casts back after root-level analysis.
     /// Unsupported expression kinds fail here: rejected, never dropped.
     fn bind<M: Metadata>(self, meta: &mut AnalyzerCtx<'q, M>) -> AstResult<Self::BoundNode> {
+        let weight = match self.inner_ref() {
+            ExprInner::FunctionCall(_) | ExprInner::WindowFunction(_) | ExprInner::Case(_) => {
+                CALL_DEPTH
+            }
+            _ => 1,
+        };
+        let _depth = meta.depth.enter(weight)?;
         let curr_id = meta.type_system.inc_expr_id();
 
         // Taken before the subtree is bound, so that if this node turns out to be

@@ -159,7 +159,18 @@ fn dense_list_parses() {
 #[test]
 fn too_complex_recognized() {
     let query = query(("1 +", "1 in ({})"));
-    let err = <RawAst as Ast>::new(&query).map(drop).unwrap_err();
+    #[cfg(not(feature = "lalr"))]
+    let dql = &query;
+    #[cfg(feature = "lalr")]
+    let dql = {
+        let mut sql = String::from("select ");
+        sql.extend(std::iter::repeat_n(
+            ' ',
+            sql_ast_new_grammar::DEFAULT_STEP_MAX,
+        ));
+        sql
+    };
+    let err = <RawAst as Ast>::new(dql.as_str()).map(drop).unwrap_err();
     assert!(is_too_complex(&err), "{err}");
     assert!(is_too_complex(&parse(&query).unwrap_err()));
     assert!(!is_too_complex(&parse("select 1 +").unwrap_err()));

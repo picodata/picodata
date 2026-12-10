@@ -16,7 +16,7 @@
 
 use smol_str::format_smolstr;
 
-use sql_ast_new_nodes::error::AstResult;
+use sql_ast_new_nodes::error::{check_target_count, AstResult};
 use sql_ast_new_nodes::expr::Expr;
 use sql_ast_new_nodes::scope::Scope;
 use sql_ast_new_nodes::select::{
@@ -26,7 +26,7 @@ use sql_ast_new_nodes::table_expression::{
     BoundVar, From, GroupBy, OrdrByGrpByElem, TableExpression,
 };
 use sql_ast_new_nodes::window::NamedWindows;
-use sql_ast_new_nodes::{Analyzed, Ident, Raw};
+use sql_ast_new_nodes::{Analyzed, Ident, Raw, MAX_TARGET_ENTRIES};
 use sql_ir::ir::metadata::Metadata;
 use sql_ir::ir::types::UnrestrictedType;
 use sql_ir::utils::get_unnamed_column_alias;
@@ -218,7 +218,9 @@ impl<'q> Binder<'q> for SelectList<'q, Raw> {
         meta.binder
             .top_frame_mut()?
             .set_bound_sel_lst(SelectList::from_parts(
-                SelectListExprs::from(Vec::with_capacity(expr_list.0.len())),
+                SelectListExprs::from(Vec::with_capacity(
+                    expr_list.0.len().min(MAX_TARGET_ENTRIES),
+                )),
                 is_distinct,
             ));
 
@@ -263,6 +265,7 @@ impl<'q> Binder<'q> for SelectList<'q, Raw> {
                                 t_name.as_ref().map(Ident::as_str),
                                 asterisk_id,
                                 lvl,
+                                MAX_TARGET_ENTRIES - expanded_pos,
                                 &mut meta.type_system,
                                 &meta.binder,
                             )
@@ -282,7 +285,6 @@ impl<'q> Binder<'q> for SelectList<'q, Raw> {
                         })?;
 
                     let resolved = resolved?;
-
                     for (offset, proj) in resolved.iter().enumerate() {
                         // In case of JOIN/USING column deriving common type.
                         let Some(bound_var) = proj.transient_var_ref() else {
@@ -322,6 +324,7 @@ impl<'q> Binder<'q> for SelectList<'q, Raw> {
                     asterisk_id += 1;
                 }
                 SelectListElem::Expr(proj_expr) => {
+                    check_target_count(expanded_pos + 1)?;
                     let (expr, alias) = proj_expr.into_parts();
 
                     // Whether this element is referenced by GROUP BY element (ordinal or alias)

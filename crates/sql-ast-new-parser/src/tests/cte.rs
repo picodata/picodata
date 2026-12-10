@@ -156,3 +156,12 @@ fn single_multiset_stmt_in_parentheses() {
         @"WITH q AS (SELECT 1) SELECT * FROM q"
     );
 }
+
+#[test]
+fn cte_in_scalar_subquery() {
+    let query = "SELECT ((WITH q(n) AS (VALUES (1)) SELECT n FROM q))";
+    insta::assert_snapshot!(
+        render(query),
+        @"SELECT (WITH q (n) AS (VALUES (1)) SELECT n FROM q)"
+    );
+}

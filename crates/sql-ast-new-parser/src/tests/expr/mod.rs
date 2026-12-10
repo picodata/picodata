@@ -15,19 +15,48 @@
 //! * [`basic_support`] covers the expression forms one by one,
 //! * [`precedence`] covers how they combine.
 
+// Keep the Pest snapshots and pin the place and the offending token or missing
+// delimiter for LALRPOP, `row:col: message`, without depending on its
+// generated list of expected tokens.
+macro_rules! assert_syntax_error {
+    ($error:expr, $lalr:literal, @$pest:literal $(,)?) => {{
+        let error = $error;
+        #[cfg(feature = "lalr")]
+        {
+            let at = error.split_once("--> ").and_then(|(_, rest)| rest.split_once('\n'));
+            let message = error.rsplit_once("\n  = ").map(|(_, message)| message);
+            let summary = format!("{}: {}", at.unwrap_or_default().0, message.unwrap_or_default());
+            assert!(summary.starts_with($lalr), "{error}");
+        }
+        #[cfg(not(feature = "lalr"))]
+        insta::assert_snapshot!(error, @$pest);
+    }};
+}
+
 mod basic_support;
 mod precedence;
 
-use pest::Parser;
+#[cfg(not(feature = "lalr"))]
 use smol_str::format_smolstr;
 
 use super::round_trip;
-use crate::ParseCtx;
-use sql_ast_new_grammar::{PairParser, Rule};
 use sql_ast_new_nodes::expr::*;
 use sql_ast_new_nodes::Raw;
-use sql_ir::errors::{Entity, SbroadError};
+#[cfg(not(feature = "lalr"))]
+use sql_ir::errors::Entity;
+use sql_ir::errors::SbroadError;
+
+#[cfg(feature = "lalr")]
 pub(super) fn parse_expr(query: &str) -> Result<Expr<'_, Raw>, SbroadError> {
+    crate::lalr::parse_expr(query).map_err(SbroadError::from)
+}
+
+#[cfg(not(feature = "lalr"))]
+pub(super) fn parse_expr(query: &str) -> Result<Expr<'_, Raw>, SbroadError> {
+    use crate::ParseCtx;
+    use pest::Parser;
+    use sql_ast_new_grammar::{PairParser, Rule};
+
     let pair = match PairParser::parse(Rule::Expr, query) {
         Ok(mut pairs) => pairs.next().expect("expected expression pair"),
         Err(error) => {

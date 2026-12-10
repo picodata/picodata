@@ -1,0 +1,849 @@
+// The DQL grammar for LALRPOP, shaped after PostgreSQL's gram.y
+// (simple_select, target_list, table_ref, a_expr): a construct that is added
+// later ports by reading gram.y. The accepted language is the pest grammar's
+// (`query.pest`) for what both cover.
+//
+// LALRPOP fails the build on any conflict: a build that passes proves the
+// grammar unambiguous.
+
+use sql_ast_new_nodes::error::AstErr;
+use sql_ast_new_nodes::expr::{
+    BinaryOp, BooleanOp, Case, CastSyntax, CmpOp, Expr, FunctionCallArgs, IndexKey, IsValue,
+    LiteralKind, Parameter, QuotesType, RawExpr, RawVar, Substring, TimeFunction, TrimKind,
+    UnaryOp, ValuesRow,
+};
+use sql_ast_new_nodes::multiset::{
+    Cte, Ctes, Limit, MultisetStmt, OpDupElimination, OperationKind, OrderBy, OrderByDirection,
+    OrderByElement, OrderByNulls, ValuesStmt,
+};
+use sql_ast_new_nodes::select::{ProjectionExpr, SelectList, SelectListElem, SelectListExprs, SelectStmt};
+use sql_ast_new_nodes::table_expression::{
+    From as FromNode, FromEntry, GroupBy, IndexedBy, JoinKind, JoinUsingColumn, JoinedTable,
+    OrdrByGrpByElem, TableExpression, TableFactor, TableFactorInner, TableFunction,
+};
+use sql_ast_new_nodes::window::{
+    FrameBound, FrameBounds, FrameType, NamedWindow, NamedWindows, WindowFrame, WindowRef, WindowSpec,
+};
+use sql_ast_new_nodes::{DqlStmt, Ident, Node, Raw, SqlOption, SqlOptionParameter};
+use sql_ir::ir::operator::Arithmetic;
+use sql_ir::ir::types::CastType;
+
+use crate::expr::{array_cast, function_call, integer_literal, pg_parameter, time_precision, Operand};
+use crate::lalr::expr::{apply_signs, ExprChain, Infix};
+use crate::lalr::lexer::Tok;
+use crate::lalr::{
+    cast_type, finish_query, group_by, query_operand, row, set_operation, sql_option_param,
+    nesting_error, string_literal, trim_call, user, window_call, window_offset, Depth, Nested,
+    OptionValue, MAX_DEPTH,
+};
+use crate::multiset::{attach_ctes, limit_value};
+use crate::select::finish_select;
+use crate::table_expression::{
+    finish_table_factor, parse_ordrby_grpby_elem, validate_join_condition, OrdinalClause,
+};
+
+grammar<'q>(query: &'q str);
+
+extern {
+    type Location = usize;
+    type Error = AstErr;
+
+    enum Tok<'q> {
+        "all" => Tok::All,
+        "and" => Tok::And,
+        "as" => Tok::As,
+        "asc" => Tok::Asc,
+        "between" => Tok::Between,
+        "by" => Tok::By,
+        "cast" => Tok::Cast,
+        "cross" => Tok::Cross,
+        "desc" => Tok::Desc,
+        "distinct" => Tok::Distinct,
+        "except" => Tok::Except,
+        "filter" => Tok::Filter,
+        "from" => Tok::From,
+        "group" => Tok::Group,
+        "having" => Tok::Having,
+        "inner" => Tok::Inner,
+        "intersect" => Tok::Intersect,
+        "join" => Tok::Join,
+        "left" => Tok::Left,
+        "limit" => Tok::Limit,
+        "not" => Tok::Not,
+        "on" => Tok::On,
+        "option" => Tok::Option,
+        "or" => Tok::Or,
+        "order" => Tok::Order,
+        "outer" => Tok::Outer,
+        "over" => Tok::Over,
+        "select" => Tok::Select,
+        "union" => Tok::Union,
+        "using" => Tok::Using,
+        "values" => Tok::Values,
+        "where" => Tok::Where,
+        "window" => Tok::Window,
+        "with" => Tok::With,
+        "true" => Tok::True(<&'q str>),
+        "false" => Tok::False(<&'q str>),
+        "null" => Tok::Null(<&'q str>),
+        "first" => Tok::First,
+        "indexed" => Tok::Indexed,
+        "last" => Tok::Last,
+        "nulls" => Tok::Nulls,
+        "ordinality" => Tok::Ordinality,
+        "partition" => Tok::Partition,
+        "rows" => Tok::FrameRows,
+        "range" => Tok::FrameRange,
+        "current row" => Tok::CurrentRow,
+        "preceding" => Tok::Preceding,
+        "following" => Tok::Following,
+        "array" => Tok::Array,
+        "case" => Tok::Case,
+        "current_date" => Tok::CurrentDate,
+        "current_time" => Tok::CurrentTime,
+        "current_timestamp" => Tok::CurrentTimestamp,
+        "current_user" => Tok::CurrentUser,
+        "else" => Tok::Else,
+        "end" => Tok::End,
+        "escape" => Tok::Escape(<&'q str>),
+        "exists" => Tok::Exists,
+        "for" => Tok::For,
+        "ilike" => Tok::ILike(<&'q str>),
+        "in" => Tok::In,
+        "is" => Tok::Is,
+        "like" => Tok::Like(<&'q str>),
+        "localtime" => Tok::LocalTime,
+        "localtimestamp" => Tok::LocalTimestamp,
+        "similar" => Tok::Similar,
+        "substring" => Tok::Substring,
+        "then" => Tok::Then,
+        "trim" => Tok::Trim,
+        "unknown" => Tok::Unknown,
+        "when" => Tok::When,
+        "trim both" => Tok::TrimBoth,
+        "trim leading" => Tok::TrimLeading,
+        "trim trailing" => Tok::TrimTrailing,
+        "SIZED_ARRAY" => Tok::SizedArray,
+        "TYPE_NAME" => Tok::TypeName(<&'q str>),
+        "TYPE_WITH_MODIFIERS" => Tok::TypeWithModifiers(<(&'q str, &'q str)>),
+        "public." => Tok::PublicSchema,
+        "[" => Tok::LBracket,
+        "]" => Tok::RBracket,
+        "[]" => Tok::EmptyBrackets,
+        "::" => Tok::CastPostfix,
+        ":" => Tok::Colon,
+        "IDENT" => Tok::Ident(<&'q str>),
+        "QUOTED_IDENT" => Tok::QuotedIdent(<&'q str>),
+        "INT" => Tok::Int(<&'q str>),
+        "DECIMAL" => Tok::Decimal(<&'q str>),
+        "DOUBLE" => Tok::Double(<&'q str>),
+        "SIGNED_INT" => Tok::SignedInt(<&'q str>),
+        "SIGNED_DECIMAL" => Tok::SignedDecimal(<&'q str>),
+        "SIGNED_DOUBLE" => Tok::SignedDouble(<&'q str>),
+        "STRING" => Tok::Str(<&'q str>),
+        "?" => Tok::TntParam(<u16>),
+        "PG_PARAM" => Tok::PgParam(<&'q str>),
+        "(" => Tok::LParen,
+        ")" => Tok::RParen,
+        "," => Tok::Comma,
+        "." => Tok::Dot,
+        ";" => Tok::Semicolon,
+        "*" => Tok::Star,
+        "+" => Tok::Plus,
+        "-" => Tok::Minus,
+        "/" => Tok::Slash,
+        "%" => Tok::Percent,
+        "||" => Tok::Concat,
+        "=" => Tok::Eq,
+        "<>" => Tok::NotEq,
+        "<" => Tok::Lt,
+        ">" => Tok::Gt,
+        "<=" => Tok::LtEq,
+        ">=" => Tok::GtEq,
+    }
+}
+
+Comma<T>: Vec<T> = {
+    <mut v:(<T> ",")*> <e:T> => {
+        v.push(e);
+        v
+    },
+};
+
+// Trailing semicolons are dropped; nothing but semicolons is an empty query.
+pub Command: Node<'q, Raw> = {
+    <s:DqlStmt?> ";"* => s.map(Node::DqlStmt).unwrap_or_default(),
+};
+
+DqlStmt: DqlStmt<'q, Raw> = {
+    <stmt:QueryStmt> <option:SqlOption?> => DqlStmt::from_parts(stmt.value, option),
+};
+
+// gram.y `select_no_parens`: a body, in parentheses or not, and the clauses
+// after it, which merge into a body in parentheses.
+QueryStmt: Nested<Box<MultisetStmt<'q, Raw>>> = {
+    <body:QueryBody> <order_by:OrderBy<OrdinalSortExpr>?> <limit:Limit?> =>? {
+        finish_query(body, order_by, limit).map_err(user)
+    },
+};
+
+QueryBody: Nested<Box<MultisetStmt<'q, Raw>>> = {
+    WithBody,
+    UnionExcept<Intersect<QueryPrimary>>,
+};
+
+WithBody: Nested<Box<MultisetStmt<'q, Raw>>> = {
+    "with" <ctes:Comma<Cte>> <body:UnionExcept<Intersect<QueryPrimary>>> =>? {
+        let mut depth = Depth::default();
+        let ctes = depth.unbox_items(ctes);
+        let body = depth.take(body);
+        let body = attach_ctes(*body, Ctes::from(ctes)).map_err(user)?;
+        Ok(depth.keep(Box::new(body)))
+    },
+};
+
+Cte: Nested<Box<Cte<'q, Raw>>> = {
+    <name:ColId> <columns:("(" <Comma<ColId>> ")")?> "as" "(" <body:QueryStmt> ")" =>? {
+        body.wrap(|body| Ok(Box::new(Cte::new(name, columns.unwrap_or_default(), *body)))).map_err(user)
+    },
+};
+
+UnionExcept<First>: Nested<Box<MultisetStmt<'q, Raw>>> = {
+    <left:UnionExcept<First>> <op:UnionExceptOp> <dup:SetQuantifier> <right:Intersect<QueryPrimary>> =>? {
+        set_operation(left, op, dup, right).map_err(user)
+    },
+    First,
+};
+
+UnionExceptOp: OperationKind = {
+    "union" => OperationKind::Union,
+    "except" => OperationKind::Except,
+};
+
+Intersect<First>: Nested<Box<MultisetStmt<'q, Raw>>> = {
+    <left:Intersect<First>> "intersect" <dup:SetQuantifier> <right:QueryPrimary> =>? {
+        set_operation(left, OperationKind::Intersect, dup, right).map_err(user)
+    },
+    First,
+};
+
+SetQuantifier: OpDupElimination = {
+    "all" => OpDupElimination::All,
+    "distinct" => OpDupElimination::Distinct,
+    => OpDupElimination::Distinct,
+};
+
+QueryPrimary: Nested<Box<MultisetStmt<'q, Raw>>> = {
+    SimpleStmt,
+    "(" <QueryStmt> ")",
+};
+
+SubQueryStmt: Nested<Box<MultisetStmt<'q, Raw>>> = {
+    <body:SubQueryBody> <order_by:OrderBy<OrdinalSortExpr>?> <limit:Limit?> =>? {
+        finish_query(body, order_by, limit).map_err(user)
+    },
+    <body:ParenthesizedQuery> <order_by:OrderBy<OrdinalSortExpr>> <limit:Limit?> =>? {
+        finish_query(body, Some(order_by), limit).map_err(user)
+    },
+    <body:ParenthesizedQuery> <limit:Limit> =>? {
+        finish_query(body, None, Some(limit)).map_err(user)
+    },
+};
+
+SubQueryBody: Nested<Box<MultisetStmt<'q, Raw>>> = {
+    WithBody,
+    UnionExcept<Intersect<SimpleStmt>>,
+    UnionExcept<FirstParenthesizedOperation>,
+};
+
+// Without a following set operator, ORDER BY, or LIMIT, the parentheses
+// group the scalar expression. In particular, ((SELECT 1)) has one subquery.
+ParenthesizedQuery: Nested<Box<MultisetStmt<'q, Raw>>> = {
+    <operand:ParenthesizedOperand> =>? query_operand(operand.map(|operand| operand.expr)).map_err(user),
+};
+
+FirstParenthesizedOperation: Nested<Box<MultisetStmt<'q, Raw>>> = {
+    <left:ParenthesizedQuery> <op:UnionExceptOp> <dup:SetQuantifier> <right:Intersect<QueryPrimary>> =>? {
+        set_operation(left, op, dup, right).map_err(user)
+    },
+    Intersect<FirstParenthesizedIntersect>,
+};
+
+FirstParenthesizedIntersect: Nested<Box<MultisetStmt<'q, Raw>>> = {
+    <left:ParenthesizedQuery> "intersect" <dup:SetQuantifier> <right:QueryPrimary> =>? {
+        set_operation(left, OperationKind::Intersect, dup, right).map_err(user)
+    },
+};
+
+SimpleStmt: Nested<Box<MultisetStmt<'q, Raw>>> = {
+    <select:SelectStmt> => select.map(|select| Box::new(MultisetStmt::new_select(select))),
+    <values:ValuesStmt> => values.map(|values| Box::new(MultisetStmt::new_values(values))),
+};
+
+// gram.y `simple_select`. No WHERE/GROUP BY/HAVING without FROM, as in pest.
+SelectStmt: Nested<SelectStmt<'q, Raw>> = {
+    "select" <distinct:"distinct"?> <targets:Comma<TargetEl>> <te:TableExpr?> =>? {
+        let mut depth = Depth::default();
+        let targets = depth.unbox_items(targets);
+        let te = depth.optional(te);
+        let list = SelectList::from_parts(SelectListExprs(targets), distinct.is_some());
+        Ok(depth.keep(finish_select(SelectStmt::from_parts(list, te)).map_err(user)?))
+    },
+};
+
+TableExpr: Nested<Box<TableExpression<'q, Raw>>> = {
+    <from:FromClause> <selection:("where" <Expr>)?> <group_by:GroupBy?> <having:("having" <Expr>)?>
+    <windows:("window" <Comma<NamedWindow>>)?> => {
+        let mut depth = Depth::default();
+        let table = TableExpression::from_parts(
+            depth.take(from),
+            depth.optional(selection),
+            depth.optional(group_by).unwrap_or_else(GroupBy::empty),
+            depth.optional(having),
+            NamedWindows(depth.unbox_items(windows.unwrap_or_default())),
+        );
+        depth.keep(Box::new(table))
+    },
+};
+
+// gram.y `target_el`.
+TargetEl: Nested<Box<SelectListElem<'q>>> = {
+    "*" => Nested::leaf(Box::new(SelectListElem::Asterisk(None))),
+    <t:ColId> "." "*" => Nested::leaf(Box::new(SelectListElem::Asterisk(Some(t)))),
+    "public."? <e:Expr> <alias:Alias?> => e.map(|e| Box::new(SelectListElem::Expr(ProjectionExpr::new(e, alias)))),
+};
+
+Alias: Ident = {
+    "as" <ColId>,
+    ColId,
+};
+
+// gram.y `ColId`: a name, or a keyword that is a name outside its own place
+// (`unreserved_keyword`).
+ColId: Ident = {
+    NonTrimColId,
+    "trim" => Ident::normalized("trim"),
+};
+
+NonTrimColId: Ident = {
+    "TYPE_NAME" => Ident::from_sql(<>),
+    "for" => Ident::normalized("for"),
+    "unknown" => Ident::normalized("unknown"),
+    "IDENT" => Ident::from_sql(<>),
+    "QUOTED_IDENT" => Ident::from_sql(<>),
+    "first" => Ident::normalized("first"),
+    "indexed" => Ident::normalized("indexed"),
+    "last" => Ident::normalized("last"),
+    "nulls" => Ident::normalized("nulls"),
+    "ordinality" => Ident::normalized("ordinality"),
+    "partition" => Ident::normalized("partition"),
+    "preceding" => Ident::normalized("preceding"),
+    "following" => Ident::normalized("following"),
+};
+
+// pest has no comma list in FROM, only joins.
+FromClause: Nested<FromNode<'q, Raw>> = {
+    "from" <first:TableRef> <joins:JoinClause*> => {
+        let mut depth = Depth::default();
+        let mut entries = vec![FromEntry::TableFactor(depth.take(first))];
+        entries.extend(joins.into_iter().map(|join| *depth.take(join)));
+        depth.keep(FromNode::from_entries(entries))
+    },
+};
+
+JoinClause: Nested<Box<FromEntry<'q, Raw>>> = {
+    <kind:JoinType> <table:TableRef> <qualifier:JoinCondition?> =>? {
+        let mut depth = Depth::default();
+        let table = depth.take(table);
+        let (condition, using_cols) = depth.optional(qualifier).unwrap_or_default();
+        validate_join_condition(&kind, condition.is_some(), !using_cols.is_empty()).map_err(user)?;
+        let joined = FromEntry::JoinedTable(JoinedTable { table, kind, condition, using_cols });
+        Ok(depth.keep(Box::new(joined)))
+    },
+};
+
+JoinType: JoinKind = {
+    "inner"? "join" => JoinKind::Inner,
+    "left" "outer"? "join" => JoinKind::Left,
+    "cross" "join" => JoinKind::Cross,
+};
+
+JoinCondition: Nested<(Option<RawExpr<'q>>, Vec<JoinUsingColumn>)> = {
+    "on" <condition:Expr> => condition.map(|expr| (Some(expr), Vec::new())),
+    "using" "(" <columns:Comma<ColId>> ")" => Nested::leaf((
+        None,
+        columns.into_iter().map(|column| JoinUsingColumn(RawVar::new(None, column))).collect(),
+    )),
+};
+
+// gram.y `table_ref`. `?` is inlined, so `t indexed` (an alias) and
+// `t indexed by i` part on the token after `indexed`.
+TableRef: Nested<TableFactor<'q, Raw>> = {
+    <source:TableSource> <alias:Alias?> <indexed_by:IndexedBy?> =>? {
+        source.try_map(|source| finish_table_factor(source, alias, indexed_by)).map_err(user)
+    },
+};
+
+TableSource: Nested<TableFactorInner<'q, Raw>> = {
+    "public."? <name:ColId> => Nested::leaf(TableFactorInner::CteOrTable(name)),
+    <name:ColId> "(" <args:CallArgs> ")" <ordinality:("with" "ordinality")?> =>? {
+        args.wrap(|args| {
+            let call = function_call(name, args)?;
+            Ok(TableFactorInner::Function(Box::new(TableFunction {
+                call,
+                with_ordinality: ordinality.is_some(),
+                columns: Vec::new(),
+            })))
+        }).map_err(user)
+    },
+    "(" <stmt:QueryStmt> ")" =>? stmt.wrap(|stmt| Ok(TableFactorInner::SubQuery(stmt))).map_err(user),
+};
+
+IndexedBy: IndexedBy<'q, Raw> = {
+    "indexed" "by" <name:ColId> => IndexedBy { name, index_id: () },
+};
+
+GroupBy: Nested<GroupBy<'q, Raw>> = {
+    "group" "by" <items:Comma<Expr>> =>? {
+        let mut depth = Depth::default();
+        let items = depth.items(items);
+        Ok(depth.keep(group_by(items).map_err(user)?))
+    },
+};
+
+OrderBy<SortExpr>: Nested<OrderBy<'q, Raw>> = {
+    "order" "by" <elems:Comma<OrderByElem<SortExpr>>> => {
+        let mut depth = Depth::default();
+        let mut order_by = OrderBy::default();
+        for elem in elems {
+            order_by.push_element(depth.take(elem));
+        }
+        depth.keep(order_by)
+    },
+};
+
+OrderByElem<SortExpr>: Nested<OrderByElement<'q, Raw>> = {
+    <expr:SortExpr> <direction:Direction?> <nulls:Nulls?> => expr.map(|expr| OrderByElement {
+        expr,
+        direction: direction.unwrap_or_default(),
+        nulls: nulls.unwrap_or_default(),
+    }),
+};
+
+OrdinalSortExpr: Nested<OrdrByGrpByElem<'q, Raw>> = {
+    <expr:Expr> =>? expr.try_map(|expr| parse_ordrby_grpby_elem(expr, OrdinalClause::OrderBy)).map_err(user),
+};
+
+WindowSortExpr: Nested<OrdrByGrpByElem<'q, Raw>> = {
+    <expr:Expr> => expr.map(OrdrByGrpByElem::Expr),
+};
+
+Direction: OrderByDirection = {
+    "asc" => OrderByDirection::Asc,
+    "desc" => OrderByDirection::Desc,
+};
+
+Nulls: OrderByNulls = {
+    "nulls" "first" => OrderByNulls::First,
+    "nulls" "last" => OrderByNulls::Last,
+};
+
+Limit: Limit = {
+    "limit" <"INT"> =>? limit_value(<>).map_err(user),
+    "limit" "all" => Limit::All,
+    "limit" "null" => Limit::All,
+};
+
+SqlOption: SqlOption = {
+    "option" "(" <first:OptionParam> <rest:("," <OptionParam>)*> ")" => {
+        let mut option = SqlOption::new(first);
+        for param in rest {
+            option.add_param(param);
+        }
+        option
+    },
+};
+
+// The option names are not keywords: any name is read, and the action picks
+// the option.
+OptionParam: SqlOptionParameter = {
+    <name_at:@L> <name:"IDENT"> "=" <value_at:@L> <value:OptionValue> =>? {
+        sql_option_param(query, (name_at, name), (value_at, value)).map_err(user)
+    },
+};
+
+OptionValue: OptionValue<'q> = {
+    "INT" => OptionValue::Unsigned(<>),
+    Param => OptionValue::Param(<>),
+    "IDENT" => OptionValue::Word(<>),
+    "TYPE_NAME" => OptionValue::Word(<>),
+    "on" => OptionValue::Word("on"),
+};
+
+ValuesStmt: Nested<ValuesStmt<'q, Raw>> = {
+    "values" <rows:Comma<ValuesRow>> => {
+        let mut depth = Depth::default();
+        let mut stmt = ValuesStmt::default();
+        for row in rows {
+            stmt.add_row(depth.take(row));
+        }
+        depth.keep(stmt)
+    },
+};
+
+ValuesRow: Nested<ValuesRow<'q, Raw>> = {
+    "(" <values:Comma<Expr>> ")" => {
+        let mut depth = Depth::default();
+        let values = depth.items(values);
+        depth.keep(row(values))
+    },
+};
+
+// Keep the operator stream flat: prefix NOT can occur on either side of an
+// infix operator, and IS finishes its operand before a tighter operator.
+pub Expr: Nested<RawExpr<'q>> = {
+    <ExprChain> =>? <>.finish().map_err(user),
+};
+
+ExprChain: ExprChain<'q> = {
+    <prefixes:PrefixRun<Prefix>?> <value:PostfixExpr> <tests:IsTest*> =>? {
+        let mut chain = ExprChain::new(value);
+        chain.apply_prefixes_and_is(prefixes.unwrap_or_default(), tests).map_err(user)?;
+        Ok(chain)
+    },
+    <mut chain:ExprChain> <op:Infix> <prefixes:PrefixRun<Prefix>?> <value:PostfixExpr> <tests:IsTest*> =>? {
+        chain.push_infix(op, value).map_err(user)?;
+        chain.apply_prefixes_and_is(prefixes.unwrap_or_default(), tests).map_err(user)?;
+        Ok(chain)
+    },
+};
+
+Not: () = "not" => ();
+
+PrefixRun<P>: Vec<UnaryOp> = {
+    <prefix:P> => vec![prefix],
+    <mut prefixes:PrefixRun<P>> <prefix:P> =>? {
+        if prefixes.len() == MAX_DEPTH {
+            return Err(user(nesting_error()));
+        }
+        prefixes.push(prefix);
+        Ok(prefixes)
+    },
+};
+
+Prefix: UnaryOp = {
+    "not" => UnaryOp::Not,
+    Sign,
+};
+
+Sign: UnaryOp = {
+    "-" => UnaryOp::Minus,
+    "+" => UnaryOp::Plus,
+};
+
+Infix: Infix<'q> = {
+    SymbolOp => Infix::Binary(<>),
+    "and" => Infix::Binary(BinaryOp::Boolean(BooleanOp::And)),
+    "or" => Infix::Binary(BinaryOp::Boolean(BooleanOp::Or)),
+    <not:Not?> "between" <middle:BExpr> "and" => Infix::Between(not.is_some(), middle),
+    <not:Not?> "in" => Infix::In(not.is_some()),
+    <not:Not?> "like" => Infix::Like { negated: not.is_some(), ilike: false },
+    <not:Not?> "ilike" => Infix::Like { negated: not.is_some(), ilike: true },
+    <not:Not?> "similar" => Infix::Similar(not.is_some()),
+    "escape" => Infix::Escape,
+};
+
+// No keyword operators in BETWEEN's middle operand, so AND closes it.
+BExpr: Nested<RawExpr<'q>> = {
+    <BExprChain> =>? <>.finish().map_err(user),
+};
+
+BExprChain: ExprChain<'q> = {
+    SignedExpr => ExprChain::new(<>),
+    <mut chain:BExprChain> <op:SymbolOp> <right:SignedExpr> =>? {
+        chain.push_infix(Infix::Binary(op), right).map_err(user)?;
+        Ok(chain)
+    },
+};
+
+SymbolOp: BinaryOp = {
+    "+" => BinaryOp::Arithmetic(Arithmetic::Add),
+    "-" => BinaryOp::Arithmetic(Arithmetic::Subtract),
+    "*" => BinaryOp::Arithmetic(Arithmetic::Multiply),
+    "/" => BinaryOp::Arithmetic(Arithmetic::Divide),
+    "%" => BinaryOp::Arithmetic(Arithmetic::Modulo),
+    "||" => BinaryOp::Concat,
+    "=" => BinaryOp::Comparison(CmpOp::Eq),
+    "<>" => BinaryOp::Comparison(CmpOp::Neq),
+    "<" => BinaryOp::Comparison(CmpOp::Lt),
+    ">" => BinaryOp::Comparison(CmpOp::Gt),
+    "<=" => BinaryOp::Comparison(CmpOp::Lte),
+    ">=" => BinaryOp::Comparison(CmpOp::Gte),
+};
+
+IsTest: (bool, IsValue) = {
+    "is" <not:Not?> <value:IsValue> => (not.is_some(), value),
+};
+
+IsValue: IsValue = {
+    "true" => IsValue::Bool(true),
+    "false" => IsValue::Bool(false),
+    "null" => IsValue::Null,
+    "unknown" => IsValue::Unknown,
+};
+
+// A sign glued to a number is the number's own (see lexer::tokens).
+SignedExpr: Nested<Operand<'q>> = {
+    <signs:PrefixRun<Sign>> <right:PostfixExpr> =>? apply_signs(signs, right).map_err(user),
+    PostfixExpr,
+};
+
+PostfixExpr: Nested<Operand<'q>> = {
+    <left:PostfixExpr> "[" <key:IndexKey> "]" =>? {
+        Depth(left.depth.max(key.depth))
+            .wrap(1, || Ok(Operand::new(Expr::index(left.value.expr, key.value))))
+            .map_err(user)
+    },
+    <left:PostfixExpr> "::" <ty:CastTarget> =>? {
+        left.wrap(|left| Ok(Operand::new(Expr::cast(left.expr, ty, CastSyntax::Postfix)))).map_err(user)
+    },
+    ParenthesizedOperand,
+    <primary:Primary> => primary.map(Operand::new),
+};
+
+IndexKey: Nested<IndexKey<'q, Raw>> = {
+    <index:Expr> => index.map(|index| IndexKey::Element(Box::new(index))),
+    <from:Expr?> ":" <to:Expr?> => {
+        let mut depth = Depth::default();
+        let from = depth.optional(from).map(Box::new);
+        let to = depth.optional(to).map(Box::new);
+        depth.keep(IndexKey::Slice { from, to })
+    },
+};
+
+ParenthesizedOperand: Nested<Operand<'q>> = {
+    "(" <expr:Expr> ")" => expr.map(|expr| Operand { expr, parenthesized: true }),
+    "(" <stmt:SubQueryStmt> ")" =>? stmt.wrap(|stmt| Ok(Operand::new(Expr::subquery(*stmt)))).map_err(user),
+};
+
+Primary: Nested<RawExpr<'q>> = {
+    <literal:Literal> => Nested::leaf(literal),
+    <param:Param> => Nested::leaf(Expr::parameter(param)),
+    <column:ColId> => Nested::leaf(Expr::var(column, None)),
+    <table:ColId> "." <column:ColId> => Nested::leaf(Expr::var(column, Some(table))),
+    <name:NonTrimColId> "(" <args:CallArgs> ")" =>? args.wrap(|args| function_call(name, args)).map_err(user),
+    <name:NonTrimColId> "(" <args:CallArgs> ")" <over:OverClause> =>? {
+        Depth(args.depth.max(over.depth)).wrap(1, || window_call(name, args.value, *over.value)).map_err(user)
+    },
+    "cast" "(" <expr:Expr> "as" <ty:CastTarget> ")" =>? {
+        expr.wrap(|expr| Ok(Expr::cast(expr, ty, CastSyntax::Call))).map_err(user)
+    },
+    <ty:ScalarType> <s:"STRING"> => Depth(1).keep(Expr::cast(string_literal(s), ty, CastSyntax::TypedLiteral)),
+    "(" <first:Expr> "," <mut rest:Comma<Expr>> ")" =>? {
+        rest.insert(0, first);
+        let mut depth = Depth::default();
+        let values = depth.items(rest);
+        depth.wrap(1, || Ok(Expr::row(row(values)))).map_err(user)
+    },
+    "array" "[]" => Nested::leaf(Expr::array(Vec::new())),
+    "array" "[" <values:Comma<Expr>> "]" =>? {
+        let mut depth = Depth::default();
+        let values = depth.items(values);
+        depth.wrap(1, || Ok(Expr::array(values))).map_err(user)
+    },
+    "exists" "(" <stmt:QueryStmt> ")" =>? stmt.wrap(|stmt| Ok(Expr::exists(false, *stmt))).map_err(user),
+    Trim,
+    Substring,
+    Case,
+    <function:TimeFunction> => Nested::leaf(Expr::time_function(function)),
+    "current_user" => Nested::leaf(Expr::current_user()),
+};
+
+CallArgs: Nested<FunctionCallArgs<'q, Raw>> = {
+    "*" => Nested::leaf(FunctionCallArgs::CountAsterisk),
+    <distinct:"distinct"?> <exprs:Comma<Expr>> => {
+        let mut depth = Depth::default();
+        let exprs = depth.items(exprs);
+        depth.keep(FunctionCallArgs::Exprs { distinct: distinct.is_some(), exprs })
+    },
+    => Nested::leaf(FunctionCallArgs::Exprs { distinct: false, exprs: Vec::new() }),
+};
+
+WindowFilter: Nested<RawExpr<'q>> = "filter" "(" "where" <Expr> ")";
+
+OverClause: Nested<Box<(Option<RawExpr<'q>>, WindowRef<'q, Raw>)>> = {
+    <filter:WindowFilter?> "over" <window:WindowRef> => {
+        let mut depth = Depth::default();
+        let filter = depth.optional(filter);
+        let window = depth.take(window);
+        depth.keep(Box::new((filter, window)))
+    },
+};
+
+WindowRef: Nested<WindowRef<'q, Raw>> = {
+    <name:ColId> => Nested::leaf(WindowRef::Name(name)),
+    <body:WindowBody> => body.map(WindowRef::Spec),
+};
+
+NamedWindow: Nested<Box<NamedWindow<'q, Raw>>> = {
+    <name:ColId> "as" <spec:WindowBody> => spec.map(|spec| Box::new(NamedWindow::from_parts(name, spec))),
+};
+
+WindowBody: Nested<WindowSpec<'q, Raw>> = {
+    "(" <base:ColId?> <partition:("partition" "by" <Comma<Expr>>)?>
+        <order_by:OrderBy<WindowSortExpr>?> <frame:WindowFrame?> ")" => {
+        let mut depth = Depth::default();
+        let spec = WindowSpec {
+            base,
+            partition_by: depth.items(partition.unwrap_or_default()),
+            order_by: depth.optional(order_by),
+            frame: depth.optional(frame),
+        };
+        depth.keep(spec)
+    },
+};
+
+WindowFrame: Nested<Box<WindowFrame<'q, Raw>>> = {
+    <ty:FrameType> <bounds:FrameBounds> => bounds.map(|bounds| Box::new(WindowFrame { ty, bounds: *bounds })),
+};
+
+FrameType: FrameType = {
+    "rows" => FrameType::Rows,
+    "range" => FrameType::Range,
+};
+
+FrameBounds: Nested<Box<FrameBounds<'q, Raw>>> = {
+    <bound:FrameBound> => bound.map(|bound| Box::new(FrameBounds::Single(bound))),
+    "between" <from:FrameBound> "and" <to:FrameBound> => {
+        Depth(from.depth.max(to.depth)).keep(Box::new(FrameBounds::Between(from.value, to.value)))
+    },
+};
+
+FrameBound: Nested<FrameBound<'q, Raw>> = {
+    "current row" => Nested::leaf(FrameBound::CurrentRow),
+    <start:@L> <offset:Expr> <end:@R> "preceding" => offset.map(|offset| window_offset(offset, &query[start..end], true)),
+    <start:@L> <offset:Expr> <end:@R> "following" => offset.map(|offset| window_offset(offset, &query[start..end], false)),
+};
+
+Trim: Nested<RawExpr<'q>> = {
+    "trim" "(" <args:CallArgs> ")" =>? args.wrap(trim_call).map_err(user),
+    "trim" "(" <args:CallArgs> ")" <over:OverClause> =>? {
+        Depth(args.depth.max(over.depth))
+            .wrap(1, || window_call(Ident::normalized("trim"), args.value, *over.value))
+            .map_err(user)
+    },
+    "trim" "(" <pattern:Expr> "from" <target:Expr> ")" =>? {
+        Depth(pattern.depth.max(target.depth))
+            .wrap(1, || Ok(Expr::trim(None, Some(Box::new(pattern.value)), target.value)))
+            .map_err(user)
+    },
+    "trim" "(" <kind:TrimKind> <pattern:Expr?> "from" <target:Expr> ")" =>? {
+        let mut depth = Depth(target.depth);
+        let pattern = depth.optional(pattern);
+        depth.wrap(1, || Ok(Expr::trim(Some(kind), pattern.map(Box::new), target.value))).map_err(user)
+    },
+    "trim" "(" <kind:TrimKind> <target:Expr> ")" =>? {
+        target.wrap(|target| Ok(Expr::trim(Some(kind), None, target))).map_err(user)
+    },
+};
+
+TrimKind: TrimKind = {
+    "trim leading" => TrimKind::Leading,
+    "trim trailing" => TrimKind::Trailing,
+    "trim both" => TrimKind::Both,
+};
+
+Substring: Nested<RawExpr<'q>> = {
+    "substring" "(" <s:Expr> ")" =>? s.wrap(|s| Ok(Expr::substring(Substring::Similar(Box::new(s))))).map_err(user),
+    "substring" "(" <s:Expr> <from:SubstringStart> ")" =>? {
+        Depth(s.depth.max(from.depth))
+            .wrap(1, || Ok(Expr::substring(Substring::From(Box::new(s.value), Box::new(from.value)))))
+            .map_err(user)
+    },
+    "substring" "(" <s:Expr> "for" <len:Expr> ")" =>? {
+        Depth(s.depth.max(len.depth))
+            .wrap(1, || Ok(Expr::substring(Substring::For(Box::new(s.value), Box::new(len.value)))))
+            .map_err(user)
+    },
+    "substring" "(" <s:Expr> "from" <from:Expr> "for" <len:Expr> ")" =>? {
+        Depth(s.depth.max(from.depth).max(len.depth)).wrap(1, || {
+            Ok(Expr::substring(Substring::FromFor(
+                Box::new(s.value), Box::new(from.value), Box::new(len.value),
+            )))
+        }).map_err(user)
+    },
+    "substring" "(" <s:Expr> "," <from:Expr> "," <len:Expr> ")" =>? {
+        Depth(s.depth.max(from.depth).max(len.depth)).wrap(1, || {
+            Ok(Expr::substring(Substring::Regular(
+                Box::new(s.value), Box::new(from.value), Box::new(len.value),
+            )))
+        }).map_err(user)
+    },
+};
+
+SubstringStart: Nested<RawExpr<'q>> = {
+    "from" <Expr>,
+    "," <Expr>,
+};
+
+Case: Nested<RawExpr<'q>> = {
+    "case" <search:Expr?> <when_blocks:When+> <else_expr:("else" <Expr>)?> "end" =>? {
+        let mut depth = Depth::default();
+        let search = depth.optional(search).map(Box::new);
+        let when_blocks = depth.unbox_items(when_blocks);
+        let else_expr = depth.optional(else_expr).map(Box::new);
+        depth.wrap(1, || Ok(Expr::case(Case { search, when_blocks, else_expr }))).map_err(user)
+    },
+};
+
+When: Nested<Box<(RawExpr<'q>, RawExpr<'q>)>> = {
+    "when" <condition:Expr> "then" <value:Expr> => {
+        Depth(condition.depth.max(value.depth)).keep(Box::new((condition.value, value.value)))
+    },
+};
+
+TimeFunction: TimeFunction = {
+    "current_date" => TimeFunction::CurrentDate,
+    "current_time" <Precision?> => TimeFunction::CurrentTime(<>),
+    "current_timestamp" <Precision?> => TimeFunction::CurrentTimestamp(<>),
+    "localtime" <Precision?> => TimeFunction::LocalTime(<>),
+    "localtimestamp" <Precision?> => TimeFunction::LocalTimestamp(<>),
+};
+
+Precision: u32 = {
+    "(" <"INT"> ")" =>? time_precision(<>).map_err(user),
+};
+
+CastTarget: CastType = {
+    ScalarType,
+    <ty:ScalarType> CastArraySuffix =>? array_cast(ty).map_err(user),
+};
+
+CastArraySuffix: () = {
+    "[]" => (),
+    "array" => (),
+    "SIZED_ARRAY" => (),
+};
+
+ScalarType: CastType = {
+    <name:"TYPE_NAME"> =>? cast_type(name, None).map_err(user),
+    <spec:"TYPE_WITH_MODIFIERS"> =>? cast_type(spec.0, Some(spec.1)).map_err(user),
+};
+
+Param: Parameter = {
+    "?" => Parameter(<>),
+    "PG_PARAM" =>? pg_parameter(&<>[1..]).map_err(user),
+};
+
+Literal: RawExpr<'q> = {
+    "INT" =>? integer_literal(<>).map_err(user),
+    "SIGNED_INT" =>? integer_literal(<>).map_err(user),
+    "DECIMAL" => Expr::literal(<>, QuotesType::None, LiteralKind::Numeric),
+    "SIGNED_DECIMAL" => Expr::literal(<>, QuotesType::None, LiteralKind::Numeric),
+    "DOUBLE" => Expr::literal(<>, QuotesType::None, LiteralKind::Double),
+    "SIGNED_DOUBLE" => Expr::literal(<>, QuotesType::None, LiteralKind::Double),
+    "STRING" => string_literal(<>),
+    "true" => Expr::literal(<>, QuotesType::None, LiteralKind::Boolean),
+    "false" => Expr::literal(<>, QuotesType::None, LiteralKind::Boolean),
+    "null" => Expr::literal(<>, QuotesType::None, LiteralKind::Null),
+};

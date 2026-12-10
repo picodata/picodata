@@ -118,6 +118,7 @@ mod select;
 mod table_expression;
 mod window;
 
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::rc::Rc;
 
@@ -130,7 +131,7 @@ use sql_ast_new_nodes::scope::{Depth, FrameView, Scope};
 use sql_ast_new_nodes::table_expression::{AttributeView, BoundVar, From};
 use sql_ast_new_nodes::{
     Analyzed, AnalyzedAst, AstNodeId, DqlStmt, NamedEntity, Node, Raw, RawAst, SqlOption,
-    SqlOptionParameter, SqlOptionValue,
+    SqlOptionParameter, SqlOptionValue, MAX_DEPTH,
 };
 
 use frame::{GroupingKeyMark, Stage, Stmt};
@@ -166,6 +167,49 @@ pub(crate) fn analyze_err(msg: SmolStr) -> AstErr {
     ast_invariant_err(msg)
 }
 
+/// The depth a statement takes: a subquery or an operand of a set operation,
+/// about 5.2 KB of stack.
+pub(crate) const STATEMENT_DEPTH: usize = 4;
+/// The depth of a call or CASE: their arguments go through lists.
+pub(crate) const CALL_DEPTH: usize = 2;
+
+/// How deep the bind walk is, in [`MAX_DEPTH`] units. It, the type system, the
+/// translation and the plan passes recurse through every level, and past the
+/// limit a 512 KiB fiber stack overflows: bind takes the most, about 1.4 KB per
+/// expression level. The guards share it rather than borrow the context.
+#[derive(Default)]
+pub(crate) struct BindDepth(Rc<Cell<usize>>);
+
+impl BindDepth {
+    /// Go `weight` deeper until the guard is dropped.
+    pub(crate) fn enter(&self, weight: usize) -> AstResult<BindDepthGuard> {
+        let depth = self.0.get() + weight;
+        if depth > MAX_DEPTH {
+            return Err(ast_err(format_smolstr!(
+                "query is too complex: it nests deeper than {MAX_DEPTH} levels, where a \
+                subquery takes {STATEMENT_DEPTH}, a call or CASE {CALL_DEPTH} and any other \
+                operator one, even in a flat chain; reduce its nesting"
+            )));
+        }
+        self.0.set(depth);
+        Ok(BindDepthGuard {
+            depth: Rc::clone(&self.0),
+            weight,
+        })
+    }
+}
+
+pub(crate) struct BindDepthGuard {
+    depth: Rc<Cell<usize>>,
+    weight: usize,
+}
+
+impl Drop for BindDepthGuard {
+    fn drop(&mut self) {
+        self.depth.set(self.depth.get() - self.weight);
+    }
+}
+
 /// Entry point: resolve names against `metadata` and infer expression types,
 /// turning the raw tree into the analyzed one.
 ///
@@ -191,6 +235,7 @@ pub(crate) struct AnalyzerCtx<'q, M> {
     /// Set by `bind_operand` for the subquery it binds next: a comparison or
     /// IN operand may return several columns.
     pub(crate) multi_column_subquery: bool,
+    pub(crate) depth: BindDepth,
 }
 
 impl<'q, M: Metadata> AnalyzerCtx<'q, M> {
@@ -211,6 +256,7 @@ impl<'q, M: Metadata> AnalyzerCtx<'q, M> {
             },
             binder: BinderCtx::default(),
             multi_column_subquery: false,
+            depth: BindDepth::default(),
         }
     }
 

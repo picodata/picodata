@@ -896,7 +896,7 @@ fn group_by_signed_position() {
     );
     insta::assert_snapshot!(
         analyzed("SELECT sum(a) FROM t1 GROUP BY +1", &[]),
-        @"SELECT sum(t1.a::int)::decimal FROM t1 GROUP BY +1::int"
+        @"SELECT sum(t1.a::int)::decimal FROM t1 GROUP BY (+1)::int"
     );
     insta::assert_snapshot!(
         analyze_error("SELECT a FROM t1 GROUP BY +1", &[]),

@@ -9,7 +9,7 @@ use sql_ast_new_nodes::multiset::MultisetStmt;
 use sql_ast_new_nodes::{Node, Raw};
 
 fn parse_stmt(query: &str) -> Box<MultisetStmt<'_, Raw>> {
-    let ast = crate::parse(query).expect("query must parse");
+    let ast = super::parse(query).expect("query must parse");
     match ast.root {
         Node::DqlStmt(dql) => dql.stmt,
         Node::Empty => panic!("expected a DQL statement, got an empty node"),
@@ -72,6 +72,79 @@ fn spelling_differences_the_tree_does_not_keep() {
         "SELECT a FROM t1 LEFT JOIN t2 ON t1.a = t2.a",
         "SELECT a FROM t1 LEFT OUTER JOIN t2 ON t1.a = t2.a",
     );
+}
+
+#[test]
+fn unicode_keyword_lookalikes_are_identifiers() {
+    assert_same("SELECT falſe", r#"SELECT "falſe""#);
+    assert_same("SELECT firſt", r#"SELECT "firſt""#);
+    assert_same(
+        "SELECT diſtinct a FROM t",
+        r#"SELECT "diſtinct" AS a FROM t"#,
+    );
+    assert_same("SELECT ſubſtring(a)", r#"SELECT "ſubſtring"(a)"#);
+}
+
+#[test]
+fn rendering_preserves_identifiers_and_substring_lengths() {
+    for query in [
+        r#"SELECT "falſe""#,
+        "SELECT (public.a), (public.a) + 1 FROM t AS public JOIN u ON true",
+        "SELECT SUBSTRING(x FOR (-1))",
+        "SELECT SUBSTRING(x FROM 1 FOR ((+2)::int + 3))",
+        "SELECT \"foo!bar\", \"foo|bar\", \"foo\rbar\"",
+        r#"SELECT f() OVER ("rows" RANGE NOT x PRECEDING)"#,
+    ] {
+        let rendered = parse_stmt(query).to_string();
+        assert_same(query, &rendered);
+        assert_eq!(parse_stmt(&rendered).to_string(), rendered);
+    }
+}
+
+#[cfg(feature = "lalr")]
+#[test]
+fn postgres_windows_whitespace_and_prefix_operators() {
+    assert_same("SELECT foo\rbar", "SELECT foo AS bar");
+    assert_same("SELECT foo!=bar", "SELECT foo<>bar");
+    assert_same("SELECT(1)", "SELECT 1");
+    assert_same("SELECT t . a FROM t", "SELECT t.a FROM t");
+    let query = "SELECT public . a FROM t AS public JOIN u ON true";
+    assert_same(query, &parse_stmt(query).to_string());
+    assert_same(
+        "SELECT - NOT EXISTS (SELECT 1) IS TRUE",
+        "SELECT -(NOT (EXISTS (SELECT 1) IS TRUE))",
+    );
+    assert_same(
+        "SELECT - NOT EXISTS (SELECT 1) AND true",
+        "SELECT -(NOT EXISTS (SELECT 1)) AND true",
+    );
+    for query in [
+        "SELECT x BETWEEN NOT EXISTS (SELECT 1) AND y",
+        "SELECT x BETWEEN - NOT EXISTS (SELECT 1) AND y",
+        "SELECT f() OVER (rows RANGE NOT x PRECEDING)",
+    ] {
+        assert!(super::parse(query).is_err(), "{query}");
+    }
+    for query in [
+        "SELECT - NOT EXISTS (SELECT 1)",
+        "SELECT x BETWEEN (NOT EXISTS (SELECT 1)) AND y",
+        r#"SELECT f() OVER ("rows" RANGE NOT x PRECEDING)"#,
+    ] {
+        assert_same(query, &parse_stmt(query).to_string());
+    }
+}
+
+#[cfg(feature = "lalr")]
+#[test]
+fn trim_reads_unquoted_modifiers_as_keywords() {
+    for kind in ["both", "leading", "trailing"] {
+        let unquoted = format!("SELECT TRIM({kind} IS NULL FROM s)");
+        assert!(super::parse(&unquoted).is_err(), "{unquoted}");
+        let quoted = format!("SELECT TRIM(\"{kind}\" IS NULL FROM s)");
+        assert_same(&quoted, &parse_stmt(&quoted).to_string());
+        assert_same(&format!("SELECT {kind}"), &format!("SELECT \"{kind}\""));
+    }
+    assert_same("SELECT TRIM(BOTH - a)", "SELECT TRIM(BOTH FROM - a)");
 }
 
 #[test]

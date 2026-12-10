@@ -39,6 +39,8 @@
 #![allow(rustdoc::private_intra_doc_links)]
 
 mod expr;
+#[cfg(feature = "lalr")]
+pub mod lalr;
 mod multiset;
 mod pairs_traversal;
 mod select;
@@ -275,15 +277,10 @@ fn parse_unsigned_sql_option_value(
 
     let value_pair = get_sql_option_value_pair(pair)?;
     match value_pair.as_rule() {
-        Rule::Unsigned => Ok(SqlOptionValue::Literal(
-            value_pair.as_str().parse::<u64>().map_err(|_| {
-                syntax_err(format_smolstr!(
-                    "{} value doesn't fit into integer range: {}",
-                    sql_option_name(option_rule),
-                    value_pair.as_str()
-                ))
-            })?,
-        )),
+        Rule::Unsigned => Ok(SqlOptionValue::Literal(sql_option_u64(
+            sql_option_name(option_rule),
+            value_pair.as_str(),
+        )?)),
         Rule::Parameter => Ok(SqlOptionValue::Parameter(
             parse_parameter(value_pair, ctx)?,
             DerivedType::unknown(),
@@ -293,6 +290,15 @@ fn parse_unsigned_sql_option_value(
             &value_pair,
         )),
     }
+}
+
+/// The number an option is set to, whichever parser read it.
+pub(crate) fn sql_option_u64(option: &str, text: &str) -> AstResult<u64> {
+    text.parse::<u64>().map_err(|_| {
+        syntax_err(format_smolstr!(
+            "{option} value doesn't fit into integer range: {text}"
+        ))
+    })
 }
 
 fn parse_read_preference_sql_option_value(

@@ -38,6 +38,8 @@ use crate::frontend::sql::Ast;
 use crate::ir::metadata::Metadata;
 use crate::ir::types::DerivedType;
 
+use super::dql_parser;
+
 pub(in crate::frontend::sql) use sql_ast_new_nodes::AnalyzedAst;
 pub use sql_ast_new_nodes::{AbstractSyntaxTree, Analyzed, Raw, RawAst};
 
@@ -46,7 +48,7 @@ impl<'q> Ast<'q> for AbstractSyntaxTree<'q, Raw> {
 
     /// Parse `query` into a raw AST.
     fn new(query: &'q str) -> Result<Self, SbroadError> {
-        sql_ast_new_parser::parse(query).map_err(SbroadError::from)
+        dql_parser::parse(query).map_err(SbroadError::from)
     }
 
     /// Consume the raw tree and produce the analyzed one: names resolved

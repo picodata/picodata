@@ -7,7 +7,7 @@
 //! written bare. Probing the grammar rather than restating its character
 //! classes is what keeps the two from drifting.
 //!
-//! [`parse_limited`] is here too: both SQL parsers parse a query through it.
+//! The Pest and LALRPOP parsers share the configuration for [`ParseBudget`].
 
 #![deny(rustdoc::broken_intra_doc_links)]
 
@@ -17,7 +17,7 @@ use std::sync::{Mutex, PoisonError};
 
 use pest::error::{Error, ErrorVariant, LineColLocation};
 use pest::iterators::Pairs;
-use pest::{Parser, RuleType};
+use pest::{Parser, Position, RuleType};
 use pest_derive::Parser;
 
 #[derive(Parser)]
@@ -70,6 +70,51 @@ pub fn set_step_max(max: usize) {
     STEP_MAX.store(max, Ordering::Relaxed);
 }
 
+/// The configured work limit for one parse. Each backend counts its own steps.
+pub struct ParseBudget {
+    input_len: usize,
+    steps: usize,
+    capped: bool,
+}
+
+impl ParseBudget {
+    pub fn new(input_len: usize) -> Self {
+        Self::with_max(input_len, STEP_MAX.load(Ordering::Relaxed))
+    }
+
+    pub fn with_max(input_len: usize, max: usize) -> Self {
+        let budget = STEPS_PER_BYTE
+            .saturating_mul(input_len)
+            .saturating_add(NESTED_STEPS);
+        let capped = max != 0 && max < budget;
+        Self {
+            input_len,
+            steps: if capped { max } else { budget },
+            capped,
+        }
+    }
+
+    pub fn steps(&self) -> usize {
+        self.steps
+    }
+
+    pub fn exceeded(&self) -> String {
+        let budget = self.steps;
+        if self.capped {
+            format!(
+                "{TOO_COMPLEX}: it takes over {budget} parser steps, the limit of \
+                sql_parse_step_max; split it into smaller queries"
+            )
+        } else {
+            format!(
+                "{TOO_COMPLEX}: it takes over {budget} parser steps for its {} bytes; \
+                reduce its nesting",
+                self.input_len
+            )
+        }
+    }
+}
+
 /// Guards the step limit, which pest keeps in one process-wide variable and
 /// reads when a parse starts.
 ///
@@ -100,36 +145,16 @@ pub fn parse_limited<P: Parser<R>, R: RuleType>(
     rule: R,
     input: &str,
 ) -> Result<Pairs<'_, R>, String> {
-    parse_capped::<P, R>(rule, input, STEP_MAX.load(Ordering::Relaxed))
+    parse_budgeted::<P, R>(rule, input, ParseBudget::new(input.len()))
 }
 
-/// [`parse_limited`] with the cap `max`, 0 for none.
-fn parse_capped<P: Parser<R>, R: RuleType>(
+fn parse_budgeted<P: Parser<R>, R: RuleType>(
     rule: R,
     input: &str,
-    max: usize,
+    budget: ParseBudget,
 ) -> Result<Pairs<'_, R>, String> {
-    let budget = STEPS_PER_BYTE
-        .saturating_mul(input.len())
-        .saturating_add(NESTED_STEPS);
-    let capped = max != 0 && max < budget;
-    let budget = if capped { max } else { budget };
-    parse_steps::<P, R>(rule, input, budget).map_err(|e| {
-        e.unwrap_or_else(|| {
-            if capped {
-                format!(
-                    "{TOO_COMPLEX}: it takes over {budget} parser steps, the limit of \
-                    sql_parse_step_max; split it into smaller queries"
-                )
-            } else {
-                format!(
-                    "{TOO_COMPLEX}: it takes over {budget} parser steps for its {} bytes; \
-                    reduce its nesting",
-                    input.len()
-                )
-            }
-        })
-    })
+    parse_steps::<P, R>(rule, input, budget.steps())
+        .map_err(|e| e.unwrap_or_else(|| budget.exceeded()))
 }
 
 /// [`parse_limited`] with a given budget, for the tests of what a rule costs.
@@ -204,6 +229,17 @@ fn syntax_error<R: RuleType>(e: &Error<R>) -> String {
     )
 }
 
+/// The text of a syntax error at byte `pos` of `input` that another parser
+/// found, in the format of pest and cut as pest's own: the line and column,
+/// the line of the query around them, and `message`.
+pub fn error_at(input: &str, pos: usize, message: String) -> String {
+    let pos = Position::new(input, pos).unwrap_or_else(|| Position::from_start(input));
+    syntax_error(&Error::<Rule>::new_from_pos(
+        ErrorVariant::CustomError { message },
+        pos,
+    ))
+}
+
 /// The grammar source itself.
 ///
 /// The generated [`Rule`] enum names the rules but not the literals they spell,
@@ -232,7 +268,8 @@ mod tests {
     #[test]
     fn budget_capped() {
         let parse = |query: &str, max| {
-            parse_capped::<PairParser, Rule>(Rule::Command, query, max).map(drop)
+            let budget = ParseBudget::with_max(query.len(), max);
+            parse_budgeted::<PairParser, Rule>(Rule::Command, query, budget).map(drop)
         };
         // About 170 steps per byte, 3.4 million.
         let long = format!("select {}x", "x,".repeat(10_000));

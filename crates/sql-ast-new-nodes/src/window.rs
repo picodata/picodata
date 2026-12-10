@@ -44,7 +44,7 @@ use sql_ir::ir::aggregates::AggregateKind;
 use crate::expr::Expr;
 use crate::multiset::OrderBy;
 use crate::rendering::{raw_display, Render};
-use crate::{Analyzed, AstState, Ident, Raw};
+use crate::{write_quoted_sql_ident, Analyzed, AstState, Ident, Raw};
 
 /// Window function invocation: `name(args) [FILTER (WHERE expr)] OVER window`.
 pub struct WindowFunction<'q, State: AstState<'q>> {
@@ -222,7 +222,13 @@ impl<'q, State: AstState<'q>> Render<'q, State> for WindowSpec<'q, State> {
     {
         let mut sep = "";
         if let Some(base) = self.base.as_ref() {
-            write!(f, "{base}")?;
+            // PostgreSQL reads these bare names as the start of a window clause.
+            match base.as_str() {
+                name @ ("partition" | "range" | "rows" | "groups") => {
+                    write_quoted_sql_ident(f, name)?
+                }
+                _ => write!(f, "{base}")?,
+            }
             sep = " ";
         }
         if let Some((first, rest)) = self.partition_by.split_first() {

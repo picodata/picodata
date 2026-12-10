@@ -1,50 +1,6 @@
-//! Parser tests, one module per feature.
-//!
-//! # Layout
-//! Each feature module checks one part of the language and nothing else:
-//! [`basic`] the smallest statements, then one module per clause or construct
-//! ([`where_clause`], [`group_by`], [`having`], [`order_by`], [`limit`],
-//! [`set_operations`], [`cte`], [`join`], [`window`], [`options`]), the
-//! expression language in [`expr`], and the cross-cutting [`identifiers`] and
-//! [`parameters`]. [`complex`] combines them all in single statements.
-//!
-//! [`keywords`], [`parse_cost`] and [`structural_eq`] check the grammar and
-//! the tree as a whole rather than a feature.
-//!
-//! Feature tests parse whole queries through [`crate::parse`]; a test of a
-//! fragment (a FROM clause, a window call) wraps it in the smallest statement
-//! with [`render_after`]. Only [`expr`] still parses a fragment rule directly.
-//!
-//!
-//! # The round trip
-//! Every `render*` helper runs the rendering round trip in [`round_trip`].
-//!
-//! ## The invariant
-//! `sql-ast-new-corpus` states it for whole statements (`corpus_dql_round_trip`)
-//! and this is the same contract, applied to the fragments the unit tests pin:
-//! rendering back the exact input text is not a goal, so render-idempotence is
-//! the fixed point that *is* checkable — and because rendering re-derives
-//! grouping from the same precedence ladder the parser used, a tree grouped the
-//! wrong way fails the re-render comparison.
-//!
-//! The corpus covers the shapes production sends; the unit tests cover the odd
-//! corners, which is exactly where a dropped parenthesis hides.
-//!
-//!
-//! ## Why it lives in the helpers
-//! Every rendering assertion in the crate goes through a `render_*` helper, so
-//! putting the round trip there buys the invariant for all of them without a
-//! line of per-test boilerplate.
-//!
-//! Only the first rendering is snapshotted. The second is compared against it
-//! with [`assert_eq`], which says the same thing — the inline snapshot already
-//! pins the first — and sidesteps insta's constraint that two inline snapshots
-//! expanded from one helper share a `file!()`/`line!()` and so cannot be
-//! rewritten independently by `cargo insta accept`.
-//!
-//! It also means a broken round trip panics *before* `assert_snapshot!` is
-//! handed a value: it is not a snapshot diff, and `cargo insta accept` can
-//! never paper over it.
+//! Feature tests use Pest by default and LALRPOP with the `lalr` feature.
+//! Render helpers check that reparsing and rendering again produces the same SQL.
+//! Precedence tests compare AST structure for bare and parenthesized expressions.
 
 mod basic;
 mod complex;
@@ -71,8 +27,12 @@ use sql_ast_new_nodes::multiset::{MultisetInner, MultisetStmt, Operation};
 use sql_ast_new_nodes::rendering::normalize_whitespace;
 use sql_ast_new_nodes::{Node, Raw};
 
-use crate::parse;
 use crate::AstResult;
+
+#[cfg(feature = "lalr")]
+use crate::lalr::parse;
+#[cfg(not(feature = "lalr"))]
+use crate::parse;
 
 /// Render `query`, re-parse that rendering and render it again; the two
 /// renderings must be byte-identical.

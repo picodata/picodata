@@ -20,7 +20,7 @@ use std::collections::{HashMap, HashSet};
 
 use smol_str::{format_smolstr, SmolStr};
 
-use sql_ast_new_nodes::error::{ast_err, ast_invariant_err, AstErr, AstResult};
+use sql_ast_new_nodes::error::{ast_err, ast_invariant_err, check_target_count, AstErr, AstResult};
 use sql_ast_new_nodes::expr::{
     Between, BinaryOp, BinaryOperation, BooleanOp, Case, Cast, CastSyntax, CmpOp, Exists, Expr,
     ExprInner, FunctionCall, FunctionCallArgs, InExpr, IndexKey, IsExpr, IsValue, Like, Literal,
@@ -416,6 +416,7 @@ impl<'q> NodeTranslator<'q> for OrderBy<'q, Analyzed> {
             };
             elems.extend(key.translate(ir, ctx)?);
         }
+        check_target_count(elems.len())?;
         let (order_by_id, proj_id) = ir.add_order_by(sq, elems)?;
         ctx.attach_subqueries(ir, order_by_id)?;
         ir.set_top(proj_id)?;
@@ -721,6 +722,7 @@ impl<'q> NodeTranslator<'q> for SortKey<'_, 'q> {
                         }
                         let row = ir.get_relational_output(body)?;
                         let pos = ir.get_row_list(row)?.len();
+                        check_target_count(pos + 1)?;
                         let name = free
                             .next()
                             .ok_or_else(|| internal_err(format_smolstr!("expected free name")))?;
@@ -1177,18 +1179,25 @@ impl<'q> NodeTranslator<'q> for WindowDef<'q> {
                 copy.ordering = ordering;
             }
             copy.frame = frame;
+            check_window_key_count(copy)?;
             return Ok(copy_id);
         }
 
-        Ok(ir.nodes.push(
-            Window {
-                partition,
-                ordering,
-                frame,
-            }
-            .into(),
-        ))
+        let window = Window {
+            partition,
+            ordering,
+            frame,
+        };
+        check_window_key_count(&window)?;
+        Ok(ir.nodes.push(window.into()))
     }
+}
+
+fn check_window_key_count(window: &Window) -> AstResult<()> {
+    // Storage sorts by the inherited partition keys and the expanded order keys together.
+    let partition = window.partition.as_ref().map_or(0, Vec::len);
+    let ordering = window.ordering.as_ref().map_or(0, Vec::len);
+    check_target_count(partition + ordering)
 }
 
 impl<'q> NodeTranslator<'q> for WindowFrame<'q, Analyzed> {

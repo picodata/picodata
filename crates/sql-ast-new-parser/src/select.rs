@@ -45,8 +45,14 @@ pub(super) fn parse_select_stmt<'q>(
     let select_list =
         select_list.ok_or_else(|| parser_err(format_smolstr!("expected non empty select list")))?;
 
-    let select = SelectStmt::from_parts(select_list, table_expression.map(Box::new));
+    finish_select(SelectStmt::from_parts(
+        select_list,
+        table_expression.map(Box::new),
+    ))
+}
 
+/// The check every parsed SELECT passes, whichever parser built it.
+pub(crate) fn finish_select(select: SelectStmt<'_, Raw>) -> AstResult<SelectStmt<'_, Raw>> {
     if select.has_asterisk() && !select.has_table_expression() {
         return Err(syntax_err(format_smolstr!(
             "cannot use asterisk '*' in select list without table expression"
