@@ -33,6 +33,7 @@ use crate::traft::error::Error;
 use crate::traft::Result;
 use crate::traft::{op, PeerAddress};
 use crate::util::effective_user_id;
+use crate::util::with_su_admin;
 use ::raft::prelude as raft;
 use ::raft::Storage;
 use ::sql::frontend::sql::transform_to_regex_pattern;
@@ -801,13 +802,13 @@ fn set_login_check() {
         };
 
         // Switch to admin to access system spaces.
-        let admin_guard = session::su(ADMIN_ID).expect("switching to admin should not fail");
-        let Some(user) = node
-            .storage
-            .users
-            .by_name(&user_name)
-            .expect("accessing storage should not fail")
-        else {
+        let user = with_su_admin(|| {
+            node.storage
+                .users
+                .by_name(&user_name)
+                .expect("accessing storage should not fail")
+        });
+        let Some(user) = user else {
             // Prevent DOS attacks by first checking whether the user exists.
             // If it doesn't, we shouldn't even bother tracking its attempts.
             // Too many hashmap records will cause a global OOM event.
@@ -815,17 +816,17 @@ fn set_login_check() {
             return Verdict::UnknownUser;
         };
         let max_login_attempts = node.alter_system_parameters.borrow().auth_login_attempt_max;
-        if node
-            .storage
-            .privileges
-            .get(user.id, "universe", 0, "login")
-            .expect("storage should not fail")
-            .is_none()
-        {
+        let has_login_privilege = with_su_admin(|| {
+            node.storage
+                .privileges
+                .get(user.id, "universe", 0, "login")
+                .expect("storage should not fail")
+                .is_some()
+        });
+        if !has_login_privilege {
             // User does not have login privilege so should not be allowed to connect.
             return Verdict::UserBlocked(NO_LOGIN_PRIVILEGE);
         }
-        drop(admin_guard);
 
         // Borrowing will not panic as there are no yields while it's borrowed
         let mut attempts = node.storage.login_attempts.borrow_mut();

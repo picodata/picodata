@@ -12,6 +12,7 @@ use crate::storage::RoutineId;
 use crate::storage::{set_local_schema_version, space_by_id_unchecked};
 use crate::traft::error::Error;
 use crate::traft::op::Ddl;
+use crate::util::with_su_admin;
 use crate::{column_name, tlog, traft};
 use serde::Serialize;
 use smol_str::SmolStr;
@@ -929,17 +930,24 @@ pub fn ddl_create_tt_proc_on_master(new_proc_name: &str) -> traft::Result<()> {
         proc_exports.push("SQL");
     }
 
-    lua.exec_with(
-        "local name, is_public, param_list, exports = ...
+    // Change user to make admin the owner of the created stored procedure, as this function
+    // may be called from an RPC, making pico_service the owner otherwise.
+    // This makes upgraded procs consistent with ones created during bootstrap, which are always
+    // owned by admin.
+    with_su_admin(|| -> traft::Result<()> {
+        lua.exec_with(
+            "local name, is_public, param_list, exports = ...
         local proc_name = '.' .. name
         box.schema.func.create(proc_name, {language = 'C', if_not_exists = true, param_list = param_list, exports = exports, returns = 'any'})
         if is_public then
             box.schema.role.grant('public', 'execute', 'function', proc_name, {if_not_exists = true})
         end
         ",
-        (proc.name(), proc.is_public(), proc_params, proc_exports),
-    )
-    .map_err(LuaError::from)?;
+            (proc.name(), proc.is_public(), proc_params, proc_exports),
+        )
+        .map_err(LuaError::from)?;
+        Ok(())
+    })?;
 
     Ok(())
 }

@@ -25,7 +25,7 @@ use crate::traft::error::{self, Error};
 use crate::traft::node::Node as TraftNode;
 use crate::traft::op::{Acl as OpAcl, Ddl as OpDdl, Dml, DmlKind, Op, RenameMappingBuilder};
 use crate::traft::{self, node};
-use crate::util::effective_user_id;
+use crate::util::{effective_user_id, with_su_admin};
 use crate::version::Version;
 use crate::{audit, schema};
 use crate::{cas, has_states, plugin, tlog};
@@ -42,7 +42,7 @@ use ::tarantool::session::{with_su, UserId};
 use ::tarantool::space::{FieldType, Space, SpaceId, SystemSpace, UpdateOps};
 use ::tarantool::time::Instant;
 use ::tarantool::tuple::{Decode, FunctionArgs, FunctionCtx, ToTupleBuffer, Tuple};
-use ::tarantool::{msgpack, session, set_error};
+use ::tarantool::{msgpack, set_error};
 use chrono::Utc;
 use picodata_plugin::error_code::ErrorCode;
 use rmp::decode::{read_array_len, read_bin_len, read_str_len};
@@ -2454,38 +2454,18 @@ fn ensure_ddl_allowed_in_cluster(node: &TraftNode, ir_node: &NodeOwned) -> traft
     Ok(())
 }
 
-pub(crate) fn reenterable_schema_change_request(
+/// The retry loop of [`reenterable_schema_change_request`]: consults system
+/// spaces and proposes raft entries, so it must run elevated - the caller
+/// wraps it in `with_su_admin`. The operations are still attributed to
+/// `current_user`, the initiator of the request, not to admin.
+fn schema_change_retry_loop(
     node: &TraftNode,
-    ir_node: NodeOwned,
-    override_deadline: Option<Instant>,
+    ir_node: &NodeOwned,
+    deadline: Instant,
+    current_user: UserId,
     governor_op_id: Option<u64>,
 ) -> traft::Result<Tuple> {
     let storage = &node.storage;
-
-    ensure_ddl_allowed_in_cluster(node, &ir_node)?;
-
-    // Save current user as later user is switched to admin
-    let current_user = effective_user_id();
-
-    // This timeout comes from `OPTION (TIMEOUT = ?)` part of the SQL query,
-    // or from the ALTER SYSTEM default if no explicit timeout was specified.
-    let timeout = match &ir_node {
-        NodeOwned::Ddl(ddl) => ddl.timeout(),
-        NodeOwned::Acl(acl) => acl.timeout(),
-        n => {
-            unreachable!("this function should only be called for ddl or acl nodes, not {n:?}")
-        }
-    };
-    let timeout = Duration::from(timeout);
-    let mut deadline = Instant::now_fiber().saturating_add(timeout);
-    // This timeout comes from the arugments to this function.
-    // For example this could be a timeout passed to `ALTER PLUGIN MIGRATE TO`.
-    if let Some(override_deadline) = override_deadline {
-        deadline = override_deadline.min(deadline);
-    }
-
-    let _su = session::su(ADMIN_ID).expect("cant fail because admin should always have session");
-
     'retry: loop {
         if Instant::now_fiber() > deadline {
             return Err(Error::timeout());
@@ -2514,7 +2494,7 @@ pub(crate) fn reenterable_schema_change_request(
         let schema_version = storage.properties.next_schema_version()?;
 
         let wait_applied_globally;
-        let op_or_result = match &ir_node {
+        let op_or_result = match ir_node {
             NodeOwned::Acl(acl) => {
                 wait_applied_globally = acl.wait_applied_globally();
                 acl_ir_node_to_op_or_result(acl, current_user, schema_version, node, storage)?
@@ -2664,6 +2644,39 @@ pub(crate) fn reenterable_schema_change_request(
         };
         return Ok(tuple);
     }
+}
+
+pub(crate) fn reenterable_schema_change_request(
+    node: &TraftNode,
+    ir_node: NodeOwned,
+    override_deadline: Option<Instant>,
+    governor_op_id: Option<u64>,
+) -> traft::Result<Tuple> {
+    ensure_ddl_allowed_in_cluster(node, &ir_node)?;
+
+    // Save current user as later user is switched to admin
+    let current_user = effective_user_id();
+
+    // This timeout comes from `OPTION (TIMEOUT = ?)` part of the SQL query,
+    // or from the ALTER SYSTEM default if no explicit timeout was specified.
+    let timeout = match &ir_node {
+        NodeOwned::Ddl(ddl) => ddl.timeout(),
+        NodeOwned::Acl(acl) => acl.timeout(),
+        n => {
+            unreachable!("this function should only be called for ddl or acl nodes, not {n:?}")
+        }
+    };
+    let timeout = Duration::from(timeout);
+    let mut deadline = Instant::now_fiber().saturating_add(timeout);
+    // This timeout comes from the arugments to this function.
+    // For example this could be a timeout passed to `ALTER PLUGIN MIGRATE TO`.
+    if let Some(override_deadline) = override_deadline {
+        deadline = override_deadline.min(deadline);
+    }
+
+    with_su_admin(|| {
+        schema_change_retry_loop(node, &ir_node, deadline, current_user, governor_op_id)
+    })
 }
 
 fn rows_changed(tuple: Tuple) -> IoResult<u64> {
