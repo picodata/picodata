@@ -25,7 +25,14 @@ pub fn prepare_rs_to_ir_map(
     let Some(((last, last_bucket_ids), other)) = rs_bucket_vec.split_last() else {
         return Ok(rs_ir);
     };
-    let skip_global = !other.is_empty() && sub_plan.subtree_shape(top_id)?.has_global_read_flag;
+    if other.is_empty() {
+        if !vtables_hold_one_of(&sub_plan, last_bucket_ids) {
+            keep_rows_of(&mut sub_plan, last_bucket_ids);
+        }
+        rs_ir.insert(last.clone(), sub_plan);
+        return Ok(rs_ir);
+    }
+    let skip_global = sub_plan.subtree_shape(top_id)?.has_global_read_flag;
     let global_only = if skip_global {
         global_only_vtables(&sub_plan, top_id)
     } else {
@@ -52,23 +59,21 @@ pub fn prepare_rs_to_ir_map(
             }
         })
         .collect();
-    if !other.is_empty() {
-        let mut skipped = sub_plan.clone();
-        if skip_global {
-            skipped.skip_global_reads();
-            // The skipped global part does not read its virtual tables, so
-            // they go without rows. Their columns stay, and with them the
-            // `plan_id`.
-            for id in &global_only {
-                let vtable = skipped.get_vtables()[id].without_tuples();
-                skipped.get_mut_vtables().insert(*id, Rc::new(vtable));
-            }
+    let mut skipped = sub_plan.clone();
+    if skip_global {
+        skipped.skip_global_reads();
+        // The skipped global part does not read its virtual tables, so
+        // they go without rows. Their columns stay, and with them the
+        // `plan_id`.
+        for id in &global_only {
+            let vtable = skipped.get_vtables()[id].without_tuples();
+            skipped.get_mut_vtables().insert(*id, Rc::new(vtable));
         }
-        for (i, (rs, _)) in other.iter().enumerate() {
-            let mut rs_plan = skipped.clone();
-            set_vtable_parts(&mut rs_plan, &mut parts, i);
-            rs_ir.insert(rs.clone(), rs_plan);
-        }
+    }
+    for (i, (rs, _)) in other.iter().enumerate() {
+        let mut rs_plan = skipped.clone();
+        set_vtable_parts(&mut rs_plan, &mut parts, i);
+        rs_ir.insert(rs.clone(), rs_plan);
     }
     set_vtable_parts(&mut sub_plan, &mut parts, other.len());
     rs_ir.insert(last.clone(), sub_plan);
@@ -152,12 +157,17 @@ pub fn prepare_single_rs_ir_plan<'p>(
         return Cow::Borrowed(sub_plan);
     }
     let mut sub_plan = sub_plan.clone();
-    for vtable in sub_plan.get_mut_vtables().values_mut() {
+    keep_rows_of(&mut sub_plan, bucket_ids);
+    Cow::Owned(sub_plan)
+}
+
+/// Keeps in each virtual table with buckets only the rows of `bucket_ids`.
+fn keep_rows_of(plan: &mut ExecutionPlan, bucket_ids: &[u64]) {
+    for vtable in plan.get_mut_vtables().values_mut() {
         if !vtable.get_bucket_ids().is_empty() {
             *vtable = Rc::new(vtable.new_with_buckets(bucket_ids));
         }
     }
-    Cow::Owned(sub_plan)
 }
 
 /// Whether [`prepare_single_rs_ir_plan`] keeps all the virtual tables
