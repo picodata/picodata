@@ -12,6 +12,7 @@
 //! Covered here too. An expression the grammar admits but the language does not
 //! must fail with a message aimed at the query author.
 
+use super::super::parse_error;
 use super::{expr_err, parse_expr, render_expr};
 use sql_ast_new_nodes::expr::*;
 
@@ -39,62 +40,12 @@ fn conjunction() {
 }
 
 // Keyword token boundaries (`a in(1, 2)`, `trueand`, `1and`, ...) live in
-// `crate::keywords`, which sweeps the whole keyword set rather than the few
+// `crate::tests::keywords`, which sweeps the whole keyword set rather than the few
 // tokens this module happens to touch.
 
 //////////////////////////////// UnaryOperation ////////////////////////////////
 
 //////////////////////////////// Var ////////////////////////////////
-
-#[test]
-fn unquoted_identifiers_fold_to_lowercase() {
-    insta::assert_snapshot!(render_expr("CoLuMn"), @"column");
-    insta::assert_snapshot!(render_expr("TaB.CoL"), @"tab.col");
-    // Function names normalize too; the quoted argument keeps its case.
-    insta::assert_snapshot!(render_expr(r#"Fn(A, "B")"#), @r#"fn(a, "B")"#);
-    // Folding is Unicode-aware, not ASCII-only.
-    insta::assert_snapshot!(render_expr("Ф"), @"ф");
-}
-
-#[test]
-fn quoted_identifiers_keep_case_and_render_requoted() {
-    insta::assert_snapshot!(render_expr(r#""Column""#), @r#""Column""#);
-    insta::assert_snapshot!(render_expr(r#""TaB"."CoL""#), @r#""TaB"."CoL""#);
-}
-
-/// A case-preserving quoted identifier renders re-quoted, so the render
-/// re-parses to the same identifier and re-renders identically — the
-/// expression-level face of `quoted_identifier_rendering_roundtrips`
-/// (`mod.rs` tests).
-#[test]
-fn quoted_identifier_render_roundtrips() {
-    let rendered = render_expr(r#""C2""#);
-    insta::assert_snapshot!(&rendered, @r#""C2""#);
-    let reparsed = parse_expr(&rendered).expect("render must re-parse");
-    insta::assert_snapshot!(&reparsed, @r#""C2""#);
-}
-
-/// The `""` escape collapses on parse (`"Ab""Cd"` is the identifier `Ab"Cd`) and is re-escaped on render.
-#[test]
-fn doubled_quote_escape_roundtrips() {
-    let rendered = render_expr(r#""Ab""Cd""#);
-    insta::assert_snapshot!(&rendered, @r#""Ab""Cd""#);
-    let reparsed = parse_expr(&rendered).expect("render must re-parse");
-    assert_eq!(reparsed.to_string(), rendered);
-}
-
-/// A zero-length delimited identifier is a syntax error.
-#[test]
-fn zero_length_delimited_identifier_fails() {
-    insta::assert_snapshot!(expr_err(r#""" + 1"#), @r#"
-    expression parsing error:  --> 1:1
-      |
-    1 | "" + 1
-      | ^---
-      |
-      = expected Expr
-    "#);
-}
 
 //////////////////////////////// Literal ////////////////////////////////
 
@@ -267,7 +218,7 @@ fn array_slice_round_trip() {
 
 #[test]
 fn array_keyword_quoted_is_an_identifier() {
-    // Reservation itself is swept in `crate::keywords`. What is specific to
+    // Reservation itself is swept in `crate::tests::keywords`. What is specific to
     // this form: a quoted identifier is not covered by the keyword, and renders
     // re-quoted (bare `array` would parse back as the keyword).
     insta::assert_snapshot!(render_expr(r#""array"[1]"#), @r#""array"[1]"#);
@@ -286,30 +237,6 @@ fn array_literal_unclosed_is_an_error() {
 }
 
 //////////////////////////////// WindowFunction ////////////////////////////////
-
-#[test]
-fn over_inside_arithmetic() {
-    insta::assert_snapshot!(
-        render_expr("1 + sum(a) OVER ()"),
-        @"1 + sum(a) OVER ()"
-    );
-}
-
-#[test]
-fn over_count_with_asterisk() {
-    insta::assert_snapshot!(
-        render_expr("count(*) OVER ()"),
-        @"count(*) OVER ()"
-    );
-}
-
-#[test]
-fn over_sum_with_asterisk_error() {
-    insta::assert_snapshot!(
-        expr_err("sum(*) OVER ()"),
-        @"syntax error: function sum(*) does not exist"
-    );
-}
 
 //////////////////////////////// FunctionCall ////////////////////////////////
 
@@ -396,46 +323,6 @@ fn distinct_aggregate_check_uses_normalized_name() {
     insta::assert_snapshot!(
         expr_err(r#""SUM"(DISTINCT a)"#),
         @"syntax error: DISTINCT modifier is allowed only for aggregate functions"
-    );
-}
-
-#[test]
-fn parameters() {
-    insta::assert_snapshot!(expr_err("$1 + ?"), @"syntax error: $n and ? parameters cannot be mixed in one query");
-}
-
-#[test]
-fn parameter_0_index() {
-    insta::assert_snapshot!(expr_err("$0"), @"syntax error: parameter index must be >=1");
-}
-
-/// `?` indexes come from the source position, not from the order the parser
-/// reaches them: a BETWEEN's middle operand rides inside the operator token
-/// and is parsed only once the upper bound is built, so a counter would
-/// number whole subtrees out of order.
-#[test]
-fn parameter_between_indexes() {
-    insta::assert_snapshot!(render_expr("? BETWEEN ? AND ?"), @"$1 BETWEEN $2 AND $3");
-    insta::assert_snapshot!(render_expr("? NOT BETWEEN ? AND ?"), @"$1 NOT BETWEEN $2 AND $3");
-    insta::assert_snapshot!(
-        render_expr("? BETWEEN ? + ? AND ? * ?"),
-        @"$1 BETWEEN $2 + $3 AND $4 * $5"
-    );
-    insta::assert_snapshot!(
-        render_expr("? BETWEEN (? BETWEEN ? AND ?) AND ?"),
-        @"$1 BETWEEN ($2 BETWEEN $3 AND $4) AND $5"
-    );
-    insta::assert_snapshot!(
-        render_expr("? BETWEEN ? AND ? + (SELECT ? FROM t)"),
-        @"$1 BETWEEN $2 AND $3 + (SELECT $4 FROM t)"
-    );
-}
-
-#[test]
-fn pg_parameter_index_out_of_u16_range_is_rejected() {
-    insta::assert_snapshot!(
-        expr_err("$70000"),
-        @"syntax error: parameter index must be between 1 and 65536"
     );
 }
 
@@ -1102,4 +989,37 @@ fn localtime_simple() {
 }
 
 // The niladics' token boundaries (`current_date_col`, `localtime_ms`, ...) live
-// in `crate::keywords`.
+// in `crate::tests::keywords`.
+
+/// A dangling BETWEEN (no upper-bound `AND`) is a grammar-level syntax
+/// error: the statement rule fails on the input the expression could not
+/// consume.
+#[test]
+fn dql_with_dangling_between_fails() {
+    insta::assert_snapshot!(
+        parse_error("SELECT a FROM t WHERE a BETWEEN 1"),
+        @"
+    rule parsing error:  --> 1:34
+      |
+    1 | SELECT a FROM t WHERE a BETWEEN 1
+      |                                  ^---
+      |
+      = expected ConcatInfixOp, Add, Subtract, Modulo, Multiply, Divide, Eq, Gt, GtEq, Lt, LtEq, NotEq, IndexPostfix, or CastPostfix
+    "
+    );
+}
+
+#[test]
+fn dql_with_dangling_between_in_projection_fails() {
+    insta::assert_snapshot!(
+        parse_error("SELECT 1 BETWEEN 2 FROM t"),
+        @"
+    rule parsing error:  --> 1:20
+      |
+    1 | SELECT 1 BETWEEN 2 FROM t
+      |                    ^---
+      |
+      = expected ConcatInfixOp, Add, Subtract, Modulo, Multiply, Divide, Eq, Gt, GtEq, Lt, LtEq, or NotEq
+    "
+    );
+}

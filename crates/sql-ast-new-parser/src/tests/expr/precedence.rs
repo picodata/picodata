@@ -17,6 +17,7 @@
 //! Comparison and matching get the opposite treatment: chaining them must be
 //! rejected, not silently grouped.
 
+use super::super::render;
 use super::{expr_err, parse_expr, render_expr};
 
 /// Assert that two spellings parse into structurally identical trees.
@@ -492,4 +493,15 @@ fn and_binds_tighter_than_or() {
 #[test]
 fn or_left_associative() {
     assert_precedence!("(a OR b) OR c", @"a OR b OR c");
+}
+
+/// Operand parenthesization at statement level: bare, the query would
+/// render as `SELECT true AND false = false`, which parses back as
+/// `SELECT true AND (false = false)`.
+#[test]
+fn dql_parenthesized_boolean_under_comparison() {
+    insta::assert_snapshot!(
+        render("SELECT (true AND false) = false"),
+        @"SELECT (true AND false) = false"
+    );
 }

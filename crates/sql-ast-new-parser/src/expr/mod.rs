@@ -20,9 +20,6 @@
 //! 2. The non-associative tiers (comparison, `BETWEEN`, `LIKE`) are easier to
 //!    reject with a precise message here than to express in the grammar at all.
 
-#[cfg(test)]
-mod tests;
-
 use pest::iterators::Pair;
 use pest::pratt_parser::PrattParser;
 use smol_str::format_smolstr;

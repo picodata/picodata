@@ -21,13 +21,13 @@ mod precedence;
 use pest::Parser;
 use smol_str::format_smolstr;
 
-use crate::test_support::round_trip;
+use super::round_trip;
 use crate::ParseCtx;
 use sql_ast_new_grammar::{PairParser, Rule};
 use sql_ast_new_nodes::expr::*;
 use sql_ast_new_nodes::Raw;
 use sql_ir::errors::{Entity, SbroadError};
-fn parse_expr(query: &str) -> Result<Expr<'_, Raw>, SbroadError> {
+pub(super) fn parse_expr(query: &str) -> Result<Expr<'_, Raw>, SbroadError> {
     let pair = match PairParser::parse(Rule::Expr, query) {
         Ok(mut pairs) => pairs.next().expect("expected expression pair"),
         Err(error) => {
@@ -49,19 +49,19 @@ fn parse_expr(query: &str) -> Result<Expr<'_, Raw>, SbroadError> {
         ));
     }
     let ctx = ParseCtx::new(&pair).map_err(SbroadError::from)?;
-    super::parse_expr(pair, &ctx).map_err(SbroadError::from)
+    crate::expr::parse_expr(pair, &ctx).map_err(SbroadError::from)
 }
 
 /// Render `query`, and hold the rendering to the round trip in
-/// [`crate::test_support::round_trip`]: it must re-parse and re-render
+/// [`round_trip`]: it must re-parse and re-render
 /// identically, so a rendering that drops a needed parenthesis fails here
 /// rather than being pinned by a snapshot.
 #[track_caller]
-fn render_expr(query: &str) -> String {
+pub(super) fn render_expr(query: &str) -> String {
     round_trip(query, |q| parse_expr(q).map(|expr| expr.to_string()))
 }
 
-fn expr_err(query: &'static str) -> String {
+pub(super) fn expr_err(query: &'static str) -> String {
     parse_expr(query)
         .err()
         .expect("expected failed parsing")
