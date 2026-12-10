@@ -9,7 +9,7 @@ use crate::plugin::InheritOpts;
 use crate::plugin::PluginIdentifier;
 use crate::plugin::TopologyUpdateOpKind;
 use crate::rpc;
-use crate::schema::{self, ADMIN_ID};
+use crate::schema;
 use crate::sync;
 #[allow(unused_imports)]
 use crate::tlog;
@@ -1180,16 +1180,11 @@ pub(crate) fn setup() {
             |op: op::DmlInLua,
              predicate: Option<cas::PredicateInLua>|
              -> traft::Result<RaftIndex> {
-                // su is needed here because for cas execution we need to consult with system spaces like `_raft_state`
-                // and the user executing cas request may not (even shouldnt) have access to these spaces
-                let su = session::su(ADMIN_ID)?;
-
-                let op = op::Dml::from_lua_args(op, su.original_user_id)
-                    .map_err(traft::error::Error::other)?;
+                let user_id = session::euid()?;
+                let op = op::Dml::from_lua_args(op, user_id).map_err(traft::error::Error::other)?;
                 let predicate = cas::Predicate::from_lua_args(predicate.unwrap_or_default())?;
-                let req = crate::cas::Request::new(op, predicate, su.original_user_id)?;
                 let deadline = fiber::clock().saturating_add(Duration::from_secs(3));
-                let res = cas::compare_and_swap(&req, false, false, deadline)?;
+                let res = cas::compare_and_swap_as_user(op, predicate, user_id, false, deadline)?;
                 let (index, _, _) = res.no_retries()?;
                 Ok(index)
             },
@@ -1208,27 +1203,23 @@ pub(crate) fn setup() {
             |arg: op::BatchDmlInLua,
              predicate: Option<cas::PredicateInLua>|
              -> traft::Result<[u64; 3]> {
-                // su is needed here because for cas execution we need to consult with system spaces like `_raft_state`
-                // and the user executing cas request may not (even shouldnt) have access to these spaces
-                let su = session::su(ADMIN_ID)?;
-
+                let user_id = session::euid()?;
                 let mut dmls = Vec::with_capacity(arg.ops.len());
                 for op in arg.ops {
                     dmls.push(
-                        op::Dml::from_lua_args(op, su.original_user_id)
-                            .map_err(traft::error::Error::other)?,
+                        op::Dml::from_lua_args(op, user_id).map_err(traft::error::Error::other)?,
                     )
                 }
                 let predicate = cas::Predicate::from_lua_args(predicate.unwrap_or_default())?;
-                let req = crate::cas::Request::new(
+                let deadline = fiber::clock().saturating_add(Duration::from_secs(3));
+                let res = cas::compare_and_swap_as_user(
                     Op::BatchDml { ops: dmls },
                     predicate,
-                    su.original_user_id,
+                    user_id,
+                    false,
+                    deadline,
                 )?;
-                let deadline = fiber::clock().saturating_add(Duration::from_secs(3));
-                let res = cas::compare_and_swap(&req, false, false, deadline)?;
                 let (index, term, res_row_count) = res.no_retries()?;
-
                 Ok([index, term, res_row_count])
             },
         ),

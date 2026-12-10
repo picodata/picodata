@@ -53,6 +53,14 @@
   three-valued semantics.
 - Descending index parts in key definitions. `index::KeyDefOrder::Index`
   follows physical index order, while `KeyDefOrder::Natural` ignores it.
+### Changed (picodata)
+
+- `Space::create` and `SpaceBuilder::create` take the space owner from the
+  effective user of the creating fiber, the same as the Lua
+  `box.schema.space.create()` does. Before, they took it from the session
+  user, so a space created under `session::with_su()` belonged to the
+  caller instead of the switch target, and creation failed outright in a
+  fiber with no session.
 
 ### Fixed
 
