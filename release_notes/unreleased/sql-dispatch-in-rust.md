@@ -8,7 +8,12 @@
   ([!3971]).
 - A query with `read_preference = leader`, and any DML, goes to the master
   named in `_pico_replicaset.current_master_name`, not to the master the
-  vshard router knows ([!3971]).
+  vshard router knows. If that master is going Offline or is expelled, the
+  query fails at once with `master <name> of replicaset <name> is going
+  offline or is expelled`, as it did without a master in the vshard config.
+  If the replicaset gets another master while the query waits for the
+  connection, the query fails with `instance with raft id <id> is no longer the
+  master of replicaset <name>, the request is not sent` ([!3971]).
 - A query with `read_preference = any` goes to a replica only if the vshard
   router has connected to it and finds it healthy, and goes to the master at
   once otherwise. Before, the router waited for all the replicas of the

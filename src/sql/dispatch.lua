@@ -3,6 +3,7 @@
 -- once the new sharding subsystem replaces vshard routing.
 
 local fiber = require('fiber')
+local lerror = require('vshard.error')
 local vconsts = require('vshard.consts')
 
 local dispatch = {}
@@ -133,7 +134,21 @@ local function init(router_session_id)
     _G.pico.dispatch = dispatch
     -- The same module instance as vshard's own: a bucket move collects the
     -- expired refs of one instance only, the one in vshard.registry.
-    _G.pico.dispatch.lref = require('vshard.storage.ref')
+    local lref = require('vshard.storage.ref')
+    _G.pico.dispatch.lref = lref
+    -- vshard counts a ref in the scheduler and then reads the `status` index
+    -- of `_bucket`. Until the index is created, e.g. while a new replicaset of
+    -- a sync tier elects its master, that throws and leaves the count behind,
+    -- which holds bucket moves back until a restart. vshard creates the space
+    -- and its indexes one after another, each waiting for the quorum there.
+    local lref_add = lref.add
+    lref.add = function(rid, sid, timeout)
+        local bucket = box.space._bucket
+        if bucket == nil or bucket.index.status == nil then
+            return nil, lerror.vshard(lerror.code.STORAGE_CFG_IS_IN_PROGRESS)
+        end
+        return lref_add(rid, sid, timeout)
+    end
     -- Rust releases a storage ref taken without Lua through it when a bucket
     -- move waits. The scheduler is looked up on the call: loaded here, before
     -- vshard.storage, it would let an early lref.add count a ref and then fail

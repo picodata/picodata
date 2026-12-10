@@ -261,6 +261,8 @@ fn next_router_ref_rid() -> i64 {
 /// left till the deadline when they are written: a request may wait for its
 /// connection first, and the storage must not outlive the router's deadline.
 pub struct SqlExecuteArgs {
+    /// See [`check_still_master`]. `None` if any replica will do.
+    master_of: Option<SmolStr>,
     deadline: Instant,
     rid: i64,
     sid: &'static str,
@@ -285,6 +287,8 @@ impl ToTupleBuffer for SqlExecuteArgs {
 /// timeout counted when they are written, as in [`SqlExecuteArgs`]: the ref
 /// must expire by the router's deadline.
 pub struct RefAddArgs {
+    /// See [`check_still_master`].
+    master_of: SmolStr,
     rid: i64,
     sid: &'static str,
     deadline: Instant,
@@ -298,6 +302,47 @@ impl ToTupleBuffer for RefAddArgs {
         write_f64(w, time_left(self.deadline))?;
         Ok(())
     }
+}
+
+impl SqlExecuteArgs {
+    pub fn check_target(&self, target: RaftId) -> SqlResult<()> {
+        match &self.master_of {
+            Some(replicaset_uuid) => check_still_master(replicaset_uuid, target),
+            None => Ok(()),
+        }
+    }
+}
+
+impl RefAddArgs {
+    pub fn check_target(&self, target: RaftId) -> SqlResult<()> {
+        check_still_master(&self.master_of, target)
+    }
+}
+
+/// Fails if `target` is no longer the master of the replicaset.
+///
+/// The pool checks it right before sending a request to the master. The request
+/// may have waited for its connection, or for the refs of the other
+/// replicasets, and the replicaset may have got a new master meanwhile. The
+/// former one would answer a read with stale data once it is back.
+///
+/// Unlike [`replicaset_master`], it accepts a master that is marked offline:
+/// the one that has just restarted is not marked online yet.
+fn check_still_master(replicaset_uuid: &str, target: RaftId) -> SqlResult<()> {
+    let node = node::global().map_err(dispatch_error)?;
+    let catalog = node.catalog_cache.get();
+    let replicaset = catalog
+        .replicaset_by_uuid(replicaset_uuid)
+        .map_err(dispatch_error)?;
+    let master = catalog.instance_by_name(&replicaset.current_master_name);
+    if master.is_ok_and(|master| master.raft_id == target) {
+        return Ok(());
+    }
+    Err(SbroadError::DispatchError(format_smolstr!(
+        "instance with raft id {target} is no longer the master of replicaset {}, \
+         the request is not sent",
+        replicaset.name,
+    )))
 }
 
 /// Seconds left till `deadline`, zero once it has passed.
@@ -367,14 +412,58 @@ fn remaining_timeout(deadline: Instant) -> SqlResult<Duration> {
 /// The raft id of the replicaset's current master. The pool is called by raft
 /// id, not by name: a name may be given to a new instance once the old one is
 /// expelled, and the pool would keep sending to the old one by a cached id.
+///
+/// Fails at once if the master is going offline or is expelled, see
+/// [`Instance::may_respond`]: the vshard config leaves such an instance out,
+/// so the vshard router had no master to wait for either. A master that is
+/// down but not yet marked offline, e.g. while it restarts, is waited for
+/// until the deadline.
+///
+/// Fails too if the vshard config has no master for the replicaset yet, see
+/// [`Replicaset::may_have_vshard_master`]: its storage has no `_bucket` and
+/// can't take a ref.
+///
+/// [`Replicaset::may_have_vshard_master`]: crate::replicaset::Replicaset::may_have_vshard_master
+/// [`Instance::may_respond`]: crate::instance::Instance::may_respond
 fn replicaset_master(node: &node::Node, replicaset_uuid: &str) -> SqlResult<RaftId> {
     let catalog = node.catalog_cache.get();
     let replicaset = catalog
         .replicaset_by_uuid(replicaset_uuid)
         .map_err(dispatch_error)?;
+    let replication_mode = node
+        .alter_system_parameters
+        .borrow()
+        .replication_mode(&replicaset.tier);
+    if !replicaset.may_have_vshard_master(replication_mode) {
+        return Err(SbroadError::DispatchError(format_smolstr!(
+            "replicaset {} has no master until it gathers its replication factor",
+            replicaset.name,
+        )));
+    }
     let master = catalog
         .instance_by_name(&replicaset.current_master_name)
         .map_err(dispatch_error)?;
+    // A replicaset without a quorum keeps the name of its expelled master, and
+    // the name may be given to a new instance of another replicaset.
+    if master.replicaset_uuid != replicaset_uuid {
+        return Err(SbroadError::DispatchError(format_smolstr!(
+            "master {} of replicaset {} is expelled, \
+             its name belongs to an instance of replicaset {}",
+            master.name,
+            replicaset.name,
+            master.replicaset_name,
+        )));
+    }
+    if !master.may_respond() {
+        return Err(SbroadError::DispatchError(format_smolstr!(
+            "master {} of replicaset {} is going offline or is expelled \
+             (current state {}, target state {})",
+            master.name,
+            replicaset.name,
+            master.current_state,
+            master.target_state,
+        )));
+    }
     Ok(master.raft_id)
 }
 
@@ -413,7 +502,6 @@ fn replicaset_target(
         ReadPreference::Any => false,
     };
     loop {
-        let master = replicaset_master(node, replicaset_uuid)?;
         let thread = lua.get_or_insert_with(sql_lua_state);
         let names = replicaset_read_candidates(thread, replicaset_uuid, tier).map_err(|e| {
             SbroadError::DispatchError(format_smolstr!(
@@ -422,6 +510,9 @@ fn replicaset_target(
         })?;
         {
             let catalog = node.catalog_cache.get();
+            let replicaset = catalog
+                .replicaset_by_uuid(replicaset_uuid)
+                .map_err(dispatch_error)?;
             let candidates: SmallVec<[RaftId; 4]> = names
                 .iter()
                 .filter_map(|name| catalog.instance_by_name(name).ok())
@@ -429,7 +520,7 @@ fn replicaset_target(
                     instance.replicaset_uuid == replicaset_uuid
                         && instance.current_state.variant == StateVariant::Online
                         && instance.may_respond()
-                        && instance.raft_id != master
+                        && instance.name != replicaset.current_master_name
                 })
                 .map(|instance| instance.raft_id)
                 .collect();
@@ -440,7 +531,7 @@ fn replicaset_target(
         }
 
         if !wait_for_replica {
-            return Ok(master);
+            return replicaset_master(node, replicaset_uuid);
         }
         let remaining = deadline.duration_since(Instant::now_fiber());
         if remaining.is_zero() {
@@ -491,7 +582,12 @@ fn add_refs(
     check_cancelled()?;
     let timeout = remaining_timeout(deadline)?;
     let calls = replicasets.iter().zip(masters).map(|(rs, master)| {
-        let args = RefAddArgs { rid, sid, deadline };
+        let args = RefAddArgs {
+            master_of: rs.to_smolstr(),
+            rid,
+            sid,
+            deadline,
+        };
         let args = Ok(RequestArgs::RefAdd(args));
         let call = node
             .sql_pool
@@ -545,6 +641,7 @@ fn execute_remotely<'a>(
     node: &node::Node,
     requests: &[(&'a str, &Tuple)],
     targets: &[RaftId],
+    read_preference: ReadPreference,
     rid: i64,
     sid: &'static str,
     need_ref: bool,
@@ -553,8 +650,10 @@ fn execute_remotely<'a>(
     // A cancelled fiber must not send anything, a DML request included.
     check_cancelled()?;
     let timeout = remaining_timeout(deadline)?;
+    let leader = read_preference == ReadPreference::Leader;
     let calls = requests.iter().zip(targets).map(|(&(rs, data), target)| {
         let args = SqlExecuteArgs {
+            master_of: leader.then(|| rs.to_smolstr()),
             deadline,
             rid,
             sid,
@@ -630,7 +729,16 @@ fn remote_dispatch<'a>(
         // A replica may turn out writable, e.g. the new master of a synchronous
         // tier between its promotion and the master change in the catalog, and
         // without `need_ref` it would use a ref the router never took.
-        return execute_remotely(node, requests, &targets, rid, sid, true, deadline);
+        return execute_remotely(
+            node,
+            requests,
+            &targets,
+            read_preference,
+            rid,
+            sid,
+            true,
+            deadline,
+        );
     }
 
     let replicasets: SmallVec<[&str; 8]> = requests.iter().map(|(rs, _)| *rs).collect();
@@ -640,7 +748,16 @@ fn remote_dispatch<'a>(
     }
     // A failed pcall may leave a ref behind, e.g. when `lref.use` fails, and
     // it fails the dispatch, so the refs are deleted.
-    let result = execute_remotely(node, requests, &targets, rid, sid, false, deadline);
+    let result = execute_remotely(
+        node,
+        requests,
+        &targets,
+        read_preference,
+        rid,
+        sid,
+        false,
+        deadline,
+    );
     if result.is_err() {
         delete_refs(node, &targets, rid, sid, deadline);
     }
@@ -1776,9 +1893,14 @@ fn msgpack_decode(bytes: &[u8]) -> Result<String, String> {
 
 mod tests {
     use super::*;
+    use crate::config::ReplicationMode;
+    use crate::instance::{Instance, State};
+    use crate::replicaset::{Replicaset, ReplicasetState};
+    use crate::tier::TierConfig;
     use crate::traft::network::ConnectionPool;
     use ::tarantool::fiber::r#async::oneshot;
     use ::tarantool::fiber::r#async::timeout::IntoTimeout as _;
+    use sql::ir::options::ReadPreference::Leader;
 
     /// The pool queues the arguments of `.proc_sql_execute` with the plan
     /// tuple itself, not a copy, and encodes them in the usual form.
@@ -1788,6 +1910,7 @@ mod tests {
         let pool = ConnectionPool::for_tests(node.storage.clone(), Default::default());
         let plan = Tuple::new(&(1, "plan")).unwrap();
         let args = SqlExecuteArgs {
+            master_of: None,
             deadline: Instant::now_fiber().saturating_add(Duration::from_secs(2)),
             rid: 7,
             sid: "sid",
@@ -1843,7 +1966,9 @@ mod tests {
                     let requests = [("rs1", &plan), ("rs2", &plan)];
                     let targets: [RaftId; 2] = [1, 2];
                     let deadline = Instant::now_fiber().saturating_add(Duration::from_secs(60));
-                    let r = execute_remotely(node, &requests, &targets, 1, "sid", true, deadline);
+                    let r = execute_remotely(
+                        node, &requests, &targets, Leader, 1, "sid", true, deadline,
+                    );
                     *result.borrow_mut() = Some(r.map(|_| ()).map_err(|e| e.to_string()));
                 }
             });
@@ -1899,6 +2024,91 @@ mod tests {
         }
     }
 
+    /// The dispatch takes the master by the rules of the vshard config, and
+    /// rejects a request that has waited while the master changed.
+    #[::tarantool::test]
+    fn replicaset_master_follows_vshard_config() {
+        let node = node::Node::for_tests();
+        let instance = |raft_id, name: &str, replicaset: &str, state| Instance {
+            raft_id,
+            name: name.into(),
+            uuid: format_smolstr!("{name}-uuid"),
+            replicaset_name: replicaset.into(),
+            replicaset_uuid: format_smolstr!("{replicaset}-uuid"),
+            tier: "storage".into(),
+            current_state: State::new(state, 1),
+            target_state: State::new(state, 1),
+            ..Default::default()
+        };
+        let online = StateVariant::Online;
+        let put_instance = |new: Instance| {
+            let cache = &node.catalog_cache;
+            let old = cache
+                .get()
+                .all_instances()
+                .find(|old| old.name == new.name)
+                .cloned();
+            cache.update_instance(old, Some(new));
+        };
+        put_instance(instance(node.raft_id(), "router", "r1", online));
+        put_instance(instance(101, "i1", "r2", online));
+        put_instance(instance(102, "i2", "r2", online));
+        let put_replicaset = |master: &str, state| {
+            let cache = &node.catalog_cache;
+            let old = cache.get().replicaset_by_uuid("r2-uuid").ok().cloned();
+            let new = Replicaset {
+                state,
+                ..Replicaset::with_one_instance(&instance(101, master, "r2", online))
+            };
+            cache.update_replicaset(old, Some(new));
+        };
+        let set_mode = |replication_mode| {
+            let tier = TierConfig {
+                replication_mode,
+                ..Default::default()
+            };
+            node.alter_system_parameters
+                .borrow_mut()
+                .per_tier
+                .insert("storage".into(), tier);
+        };
+        let master = || replicaset_master(node, "r2-uuid").map_err(|e| e.to_string());
+
+        // A sync replicaset has no master in the vshard config until it's ready.
+        put_replicaset("i1", ReplicasetState::NotReady);
+        set_mode(ReplicationMode::Async);
+        assert_eq!(master().unwrap(), 101);
+        set_mode(ReplicationMode::Sync);
+        assert_eq!(
+            master().unwrap_err(),
+            "replicaset r2 has no master until it gathers its replication factor"
+        );
+        put_replicaset("i1", ReplicasetState::Ready);
+        assert_eq!(master().unwrap(), 101);
+
+        // A master that has just restarted may still be marked offline.
+        put_instance(instance(101, "i1", "r2", StateVariant::Offline));
+        assert!(master().unwrap_err().contains("is going offline"));
+        check_still_master("r2-uuid", 101).unwrap();
+        put_replicaset("i2", ReplicasetState::Ready);
+        assert_eq!(master().unwrap(), 102);
+        assert_eq!(
+            check_still_master("r2-uuid", 101).unwrap_err().to_string(),
+            "instance with raft id 101 is no longer the master of replicaset r2, \
+             the request is not sent"
+        );
+
+        // The name of the expelled master is given to an instance of another
+        // replicaset.
+        put_instance(instance(103, "i2", "r3", online));
+        assert_eq!(
+            master().unwrap_err(),
+            "master i2 of replicaset r2 is expelled, \
+             its name belongs to an instance of replicaset r3"
+        );
+        check_still_master("r2-uuid", 102).unwrap_err();
+    }
+
     /// A cancelled fiber stops waiting for the responses, as with the Lua
     /// dispatch, instead of waiting till the deadline.
     #[::tarantool::test]
@@ -1916,8 +2126,10 @@ mod tests {
                         add_refs(node, &["rs1", "rs2"], &targets, 1, "sid", deadline)
                     } else {
                         let requests = [("rs1", &plan), ("rs2", &plan)];
-                        execute_remotely(node, &requests, &targets, 1, "sid", true, deadline)
-                            .map(|_| ())
+                        execute_remotely(
+                            node, &requests, &targets, Leader, 1, "sid", true, deadline,
+                        )
+                        .map(|_| ())
                     };
                     result.map_err(|e| e.to_string())
                 }
@@ -1946,8 +2158,10 @@ mod tests {
                         add_refs(node, &["rs1", "rs2"], &targets, 1, "sid", deadline)
                     } else {
                         let requests = [("rs1", &plan), ("rs2", &plan)];
-                        execute_remotely(node, &requests, &targets, 1, "sid", true, deadline)
-                            .map(|_| ())
+                        execute_remotely(
+                            node, &requests, &targets, Leader, 1, "sid", true, deadline,
+                        )
+                        .map(|_| ())
                     };
                     result.map_err(|e| e.to_string())
                 }
@@ -1963,6 +2177,7 @@ mod tests {
     fn dispatch_args_count_timeout_when_written() {
         let deadline = Instant::now_fiber().saturating_add(Duration::from_secs(2));
         let execute = RequestArgs::SqlExecute(SqlExecuteArgs {
+            master_of: None,
             deadline,
             rid: 7,
             sid: "sid",
@@ -1970,6 +2185,7 @@ mod tests {
             data: Tuple::new(&(1,)).unwrap(),
         });
         let ref_add = RequestArgs::RefAdd(RefAddArgs {
+            master_of: "rs".into(),
             rid: 7,
             sid: "sid",
             deadline,

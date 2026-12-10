@@ -1,6 +1,6 @@
 use super::instance::InstanceName;
 use crate::catalog_cache::CatalogCacheRef;
-use crate::config::AlterSystemParameters;
+use crate::config::{AlterSystemParameters, ReplicationMode};
 use crate::instance::Instance;
 use crate::sync_replication::{count_replicaset_members, synchro_quorum_breaking_tie};
 use ::tarantool::tuple::Encode;
@@ -172,6 +172,24 @@ impl Replicaset {
         }
 
         Some(&self.current_master_name)
+    }
+
+    /// Whether the vshard storage of the replicaset may have a master.
+    ///
+    /// In a sync tier a replicaset which hasn't gathered its replication
+    /// factor may have no synchro quorum, see `synchro_quorum`. Its
+    /// master can't configure the vshard storage then: that runs vshard
+    /// DDL (creation of `_bucket`), which waits for the quorum forever,
+    /// because the system spaces are synchronous. So it has no master
+    /// in the config until it's Ready. A replicaset being expelled keeps
+    /// its master: its buckets are sent away from it.
+    ///
+    /// In an async tier the quorum is the majority of the members the
+    /// replicaset has, so it's never out of reach because of that.
+    pub fn may_have_vshard_master(&self, replication_mode: ReplicationMode) -> bool {
+        !replication_mode.is_sync()
+            || self.state == ReplicasetState::Ready
+            || self.state == ReplicasetState::ToBeExpelled
     }
 
     /// A dummy instance of the type for use in tests.

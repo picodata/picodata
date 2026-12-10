@@ -129,6 +129,18 @@ impl ToTupleBuffer for RequestArgs {
     }
 }
 
+impl RequestArgs {
+    /// Checked right before the request is sent to `target`.
+    fn check_target(&self, target: RaftId) -> Result<()> {
+        match self {
+            Self::Buffer(_) => {}
+            Self::SqlExecute(args) => args.check_target(target)?,
+            Self::RefAdd(args) => args.check_target(target)?,
+        }
+        Ok(())
+    }
+}
+
 impl Request {
     #[inline(always)]
     pub fn with_callback<H>(
@@ -337,6 +349,8 @@ impl PoolWorker {
                         // `Ok(None)` if the request was abandoned before being
                         // sent. It is not sent then: it may be a DML, and its
                         // caller has already reported the query failed.
+                        // `Ok(Some(Err(_)))` if it is not sent because the peer
+                        // is no longer the right one for it.
                         let result = async {
                             if let Some(interval) = connect_retry_interval {
                                 let reconnects = metrics.as_ref().map(|m| &m.reconnects_total);
@@ -356,7 +370,11 @@ impl PoolWorker {
                             if on_result.is_abandoned() {
                                 return Ok(None);
                             }
-                            client.call(proc, &args).await.map(Some)
+                            if let Err(e) = args.check_target(raft_id) {
+                                return Ok(Some(Err(e)));
+                            }
+                            let response = client.call(proc, &args).await?;
+                            Ok(Some(Ok(response)))
                         }
                         .deadline(deadline)
                         .await;
@@ -381,7 +399,13 @@ impl PoolWorker {
                         has_ready = true;
 
                         let result = match result {
-                            Ok(Some(response)) => Ok(response),
+                            Ok(Some(Ok(response))) => Ok(response),
+                            // Not sent either, and the connection showed
+                            // nothing.
+                            Ok(Some(Err(e))) => {
+                                on_result.handle(Err(e));
+                                continue;
+                            }
                             // Abandoned before being sent: nobody waits for
                             // the result, and the connection showed nothing.
                             Ok(None) => continue,

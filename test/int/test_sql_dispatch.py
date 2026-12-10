@@ -3,11 +3,16 @@ import time
 
 import pytest
 
-from conftest import Cluster, Instance, TarantoolError, log_crawler
+from conftest import Cluster, Instance, Retriable, TarantoolError, log_crawler
 
 
 def lref_count(instance: Instance) -> int:
     return instance.eval("return require('vshard.storage.ref').count")
+
+
+def sched_ref_count(instance: Instance) -> int:
+    # Holds bucket moves back, unlike `lref_count`.
+    return instance.eval("return tonumber(require('vshard.registry').storage_sched.state.ref_count)")
 
 
 def replace_lref_add(instance: Instance, body: str) -> None:
@@ -274,3 +279,129 @@ def test_dispatch_follows_reused_instance_name(cluster: Cluster):
     assert new_replica.port != replica.port
 
     assert router.sql(query, key, timeout=30) == [[new_replica.uuid()]]
+
+
+def test_waiting_request_does_not_reach_former_master(cluster: Cluster):
+    """
+    Requests for the master wait for their connection while the master is down.
+    Meanwhile its replicaset gets a new master. When the former master is back,
+    the requests are not sent to it: a read would return stale data.
+    """
+
+    router = cluster.add_instance(wait_online=True, replicaset_name="r1")
+    former = cluster.add_instance(wait_online=True, replicaset_name="r2")
+    master = cluster.add_instance(wait_online=True, replicaset_name="r2")
+    cluster.wait_until_buckets_balanced()
+    assert former.replicaset_master_name() == former.name
+
+    router.sql("ALTER SYSTEM SET governor_auto_offline_timeout = 3")
+    router.sql("CREATE TABLE test_dispatch (id INT PRIMARY KEY, value INT)")
+    router.sql("INSERT INTO test_dispatch VALUES " + ", ".join(f"({i}, 0)" for i in range(1, 101)))
+    key = former.eval("return box.space.test_dispatch:select(nil, {limit = 1})[1].id")
+    # Caches the route of the bucket on the router.
+    read = "SELECT value FROM test_dispatch WHERE id = ?"
+    assert router.sql(read, key) == [[0]]
+
+    former.kill()
+    queries = [
+        (read, [key]),
+        # A two-step query, its refs wait for the connection.
+        ("SELECT sum(value) FROM test_dispatch", []),
+        ("UPDATE test_dispatch SET value = 2 WHERE id = ?", [key]),
+    ]
+    results: dict = {}
+
+    def run(query, params):
+        results[query] = _sql_or_error(router, query, *params)
+
+    threads = [threading.Thread(target=run, args=query) for query in queries]
+    for thread in threads:
+        thread.start()
+
+    def master_is_switched():
+        rows = router.sql("SELECT current_master_name FROM _pico_replicaset WHERE name = 'r2'")
+        assert rows == [[master.name]]
+
+    Retriable().call(master_is_switched)
+    assert master.sql("UPDATE test_dispatch SET value = 1 WHERE id = ?", key) == {"row_count": 1}
+    assert results == {}
+
+    former.start()
+    for thread in threads:
+        thread.join()
+    for query, _ in queries:
+        assert "is no longer the master of replicaset" in str(results[query]), query
+
+    assert router.sql(read, key) == [[1]]
+    former.wait_online()
+
+
+def test_full_scan_during_sync_tier_expansion(cluster: Cluster):
+    """
+    In a sync tier a replicaset has no `_bucket` until it has gathered its
+    replication factor and its master has configured vshard. A full scan fails
+    in the meantime, but leaves no ref on the replicaset: vshard used to count
+    the ref, fail on the missing `_bucket` and never let buckets move there.
+    """
+
+    cluster.set_config_file(
+        yaml="""
+cluster:
+    name: test
+    tier:
+        arbiter:
+            replication_factor: 1
+            can_vote: true
+            bucket_count: 0
+        sync_tier:
+            replication_factor: 2
+            can_vote: false
+            replication_mode: sync
+            bucket_count: 30
+"""
+    )
+    arbiter = cluster.add_instance(tier="arbiter", wait_online=True)
+    router = cluster.add_instance(tier="sync_tier", replicaset_name="r1", wait_online=False)
+    cluster.add_instance(tier="sync_tier", replicaset_name="r1", wait_online=False)
+    cluster.wait_online()
+
+    router.sql('CREATE TABLE test_dispatch (id INT PRIMARY KEY) DISTRIBUTED BY (id) IN TIER "sync_tier"')
+    router.sql("INSERT INTO test_dispatch VALUES " + ", ".join(f"({i})" for i in range(1, 17)))
+    query = "SELECT count(*) FROM test_dispatch"
+    assert router.sql(query) == [[16]]
+
+    storage = cluster.add_instance(tier="sync_tier", replicaset_name="r2", wait_online=True)
+    cluster.wait_governor_status("idle")
+    with pytest.raises(TarantoolError, match="replicaset r2 has no master"):
+        router.sql(query)
+    assert sched_ref_count(storage) == 0
+
+    # The replicaset is marked ready before its master creates `_bucket`.
+    injection = "BLOCK_BEFORE_VSHARD_RECONFIGURATION"
+    storage.call("pico._inject_error", injection, True)
+    cluster.add_instance(tier="sync_tier", replicaset_name="r2", wait_online=False).start()
+
+    def replicaset_is_ready():
+        assert router.sql("SELECT state FROM _pico_replicaset WHERE name = 'r2'") == [["ready"]]
+
+    Retriable().call(replicaset_is_ready)
+    with pytest.raises(TarantoolError, match="Configuration of the storage is in progress"):
+        router.sql(query)
+    assert sched_ref_count(storage) == 0
+
+    # vshard creates `_bucket` and then its indexes, each waiting for the quorum.
+    storage.eval("box.schema.space.create('_bucket'):create_index('pk')")
+    with pytest.raises(TarantoolError, match="Configuration of the storage is in progress"):
+        router.sql(query)
+    assert sched_ref_count(storage) == 0
+    storage.eval("box.space._bucket:drop()")
+    storage.call("pico._inject_error", injection, False)
+
+    cluster.wait_online()
+    cluster.wait_until_buckets_balanced(exclude=[arbiter])
+    assert sched_ref_count(storage) == 0
+
+    def all_rows_are_read():
+        assert router.sql(query) == [[16]]
+
+    Retriable().call(all_rows_are_read)
