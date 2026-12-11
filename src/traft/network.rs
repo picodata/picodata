@@ -6,6 +6,7 @@ use crate::reachability::InstanceReachabilityManagerRef;
 use crate::rpc;
 use crate::storage::{Catalog, Instances, PeerAddresses};
 use crate::tlog;
+use crate::tlog_ratelimited;
 use crate::traft;
 use crate::traft::error::Error;
 use crate::traft::RaftId;
@@ -310,7 +311,7 @@ impl PoolWorker {
                                         );
                                     }
                                     Err(e) => {
-                                        tlog!(Warning, "error when sending message to peer: {e}"; "raft_id" => raft_id,);
+                                        tlog_ratelimited!(Warning, "error when sending message to peer: {e}, raft_id: {raft_id}");
                                     }
                                     Ok(_) => {}
                                 }
