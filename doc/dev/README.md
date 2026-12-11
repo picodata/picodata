@@ -21,6 +21,7 @@ This page is an entry point for documents in `doc/dev`.
 ## Build and Performance
 
 - [Sccache in Picodata](./sccache.md)
+- [Selection of libcurl](./deps/curl.md) and [principles about OpenSSL](./deps/openssl.md)
 
 ## SQL Internals and Design
 

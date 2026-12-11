@@ -8,6 +8,8 @@ use std::{
     process::Command,
 };
 
+mod libcurl;
+
 pub struct TarantoolBuildRootOptions {
     /// In static build mode we build not only Tarantool, but also many
     /// of its dependencies, e.g. readline, curl, unwind, etc.
@@ -212,6 +214,8 @@ impl TarantoolBuildRoot {
             }
 
             if use_static_build {
+                // See `doc/dev/deps/openssl.md`.
+                //
                 // In pgproto, we use openssl crate that links to openssl from the system, so we want
                 // tarantool to link to the same library. Otherwise there will be conflicts between
                 // different library versions.
@@ -222,6 +226,10 @@ impl TarantoolBuildRoot {
                 // Thus, in practice, openssl crate builds before tarantool and throws an error that it
                 // can't find the library because it wasn't built yet.
                 common_args.push("-DOPENSSL_USE_STATIC_LIBS=FALSE".to_string());
+
+                if libcurl::use_system() {
+                    common_args.push("-DENABLE_BUNDLED_LIBCURL=OFF".to_string());
+                }
 
                 // static build is a separate project that uses CMAKE_TARANTOOL_ARGS
                 // to forward parameters to tarantool cmake project
@@ -235,6 +243,10 @@ impl TarantoolBuildRoot {
                     .atleast_version("8.4.0")
                     .probe("libcurl")
                     .is_ok();
+
+                if !have_system_curl {
+                    libcurl::check_bundled();
+                }
 
                 // for dynamic build we do not use most of the bundled dependencies
                 configure_cmd
@@ -445,7 +457,7 @@ impl TarantoolBuildRoot {
         }
 
         // libcurl
-        if use_static_build || enable_bundled_libcurl {
+        if enable_bundled_libcurl {
             rustc::link_search(tarantool_build.join("build/curl/dest/lib"));
             rustc::link_lib_static_whole_archive("curl");
 
@@ -454,6 +466,8 @@ impl TarantoolBuildRoot {
             rustc::link_lib_static_whole_archive("nghttp2");
             rustc::link_search(tarantool_build.join("build/ares/dest/lib"));
             rustc::link_lib_dynamic("cares");
+        } else if use_static_build {
+            libcurl::link_system();
         } else {
             rustc::link_lib_dynamic("curl");
         }

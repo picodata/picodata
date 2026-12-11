@@ -39,6 +39,9 @@ sudo curl --compressed -o- -L https://yarnpkg.com/install.sh | bash
 > packages (curl, ICU, libyaml, zstd, OpenLDAP, readline, zlib, see the Fedora
 > [Dynamic build](#dynamic-build) section) are only needed when building with
 > `--features dynamic_build`.
+>
+> The static build can use the system libcurl too, see `doc/dev/deps/curl.md`.
+> Then the curl `-dev` package is necessary for the static build.
 
 ### Prerequisites for Alt Workstation p10
 Use the following commands to install the required build prerequisites. Note that you'll need recent Rust and Cargo versions installed using the recommended way from [rustup.rs](rustup.rs):

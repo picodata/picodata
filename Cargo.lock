@@ -4210,6 +4210,7 @@ name = "tarantool-build"
 version = "0.1.0"
 dependencies = [
  "build-rs-helpers",
+ "cc",
 ]
 
 [[package]]

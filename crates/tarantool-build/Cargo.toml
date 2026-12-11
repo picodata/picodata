@@ -6,6 +6,7 @@ license-file.workspace = true
 
 [dependencies]
 build-rs-helpers = { workspace = true }
+cc = "1.2"
 
 [lints]
 workspace = true
