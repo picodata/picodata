@@ -58,12 +58,14 @@
 //! becomes `true`; the node itself stays.
 
 use crate::errors::{Entity, SbroadError};
+use crate::ir::bucket::value_to_bucket_id;
 use crate::ir::columns::RelColumn;
 use crate::ir::helpers::RepeatableState;
 use crate::ir::node::expression::Expression;
 use crate::ir::node::relational::Relational;
 use crate::ir::node::{
-    BoolExpr, Join, NodeId, Projection, Reference, ReferenceTarget, ScanSubQuery, Selection,
+    BoolExpr, Constant, Join, NodeId, Projection, Reference, ReferenceTarget, ScanSubQuery,
+    Selection,
 };
 use crate::ir::operator::{Bool, JoinKind};
 #[cfg(debug_assertions)]
@@ -726,6 +728,62 @@ impl Plan {
         Ok(groups == sources.len() + 1)
     }
 
+    /// Whether `col` is a `bucket_id` whose filter at `col`'s placement
+    /// already states its pin as `col = c`, with `c` the very bucket `pin` is
+    /// (`bucket_id = 42.0` for `bucket_id = 42`): then the pin is not added
+    /// next to it.
+    ///
+    /// # Errors
+    /// - The placement's owner has no restriction.
+    /// - Reading an expression fails.
+    fn states_bucket(
+        &self,
+        state: &PlanningState,
+        col: &StarCol,
+        pin: &Pin,
+    ) -> Result<bool, SbroadError> {
+        let Pin::Const(Value::Integer(pin)) = pin else {
+            return Ok(false);
+        };
+        // Only `bucket_id` takes a number of another type into its class.
+        let Some(positions) = self.shard_column_positions(col.slot.rel_id)? else {
+            return Ok(false);
+        };
+        if !positions.contains(&Some(col.slot.pos)) {
+            return Ok(false);
+        }
+        let (Placement::ExistingSelection(owner) | Placement::InnerJoinOn(owner)) = col.placement
+        else {
+            return Ok(false);
+        };
+        for info in state.owner_restriction(owner)?.clauses() {
+            if info.slots() != [col.slot] {
+                continue;
+            }
+            let Expression::Bool(BoolExpr {
+                op: Bool::Eq,
+                left,
+                right,
+            }) = self.get_expression_node(info.clause())?
+            else {
+                continue;
+            };
+            let (left, right) = (
+                self.get_expression_node(*left)?,
+                self.get_expression_node(*right)?,
+            );
+            let ((Expression::Reference(_), Expression::Constant(Constant { value }))
+            | (Expression::Constant(Constant { value }), Expression::Reference(_))) = (left, right)
+            else {
+                continue;
+            };
+            if value_to_bucket_id(value).is_some_and(|id| u64::try_from(*pin) == Ok(id)) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Rank the planned clauses and choose the sources they replace, so that
     /// the local engine checks the conjuncts of the query still in their
     /// order: a conjunct may guard the ones after it (`b <> 2 AND 10 / (b - 2)
@@ -845,7 +903,7 @@ impl Plan {
                 if let Some(index) = index {
                     kept[index] = true;
                 }
-                repeats.push(index.is_some());
+                repeats.push(index.is_some() || self.states_bucket(state, col, &star.pin)?);
             }
         }
         star_of.sort_unstable_by_key(|&(class_id, _)| class_id);
