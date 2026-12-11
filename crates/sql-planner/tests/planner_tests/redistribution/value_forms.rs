@@ -253,8 +253,14 @@ fn bucket_id_number_of_no_bucket_keeps_left_join_rows() {
 /// storage, only for routing.
 #[test]
 fn enrichment_keeps_a_bucket_id_number_of_another_type() {
-    let explain = explain("SELECT id FROM test_space WHERE bucket_id = 42.5");
-    assert!(explain.contains("42.5::decimal"), "{explain}");
+    insta::assert_snapshot!(
+        explain("SELECT id FROM test_space WHERE bucket_id = 42.5"),
+        @r"
+    projection (test_space.id::int -> id)
+      selection (test_space.bucket_id::int = 42.5::decimal)
+        scan test_space
+    "
+    );
 }
 
 /// Enrichment derives `key = pin` from no decimal class: the condition walk

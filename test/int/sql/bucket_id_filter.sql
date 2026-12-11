@@ -248,7 +248,7 @@ EXPLAIN SELECT a FROM t WHERE bucket_id = 1934.0;
 ──────────────────────────────────────────────────────────────────────
 ''
 projection (t.a::int -> a)
-  selection ((t.bucket_id::int = 1934::int and t.bucket_id::int = 1934.0::decimal))
+  selection (t.bucket_id::int = 1934.0::decimal)
     scan t
 ''
 ──────────────────────────────────────────────────────────────────────
@@ -272,7 +272,7 @@ EXPLAIN SELECT a FROM t WHERE bucket_id = 1934e0;
 ──────────────────────────────────────────────────────────────────────
 ''
 projection (t.a::int -> a)
-  selection ((t.bucket_id::int = 1934::int and t.bucket_id::int = 1934::double))
+  selection (t.bucket_id::int = 1934::double)
     scan t
 ''
 ──────────────────────────────────────────────────────────────────────
@@ -290,7 +290,7 @@ EXPLAIN SELECT a FROM t WHERE bucket_id = 1934.5;
 ──────────────────────────────────────────────────────────────────────
 ''
 projection (t.a::int -> a)
-  selection ((t.bucket_id::int = 1934::int and t.bucket_id::int = 1934.5::decimal))
+  selection (t.bucket_id::int = 1934.5::decimal)
     scan t
 ''
 ──────────────────────────────────────────────────────────────────────
@@ -308,7 +308,7 @@ EXPLAIN SELECT a FROM t WHERE bucket_id = 1.9345e3;
 ──────────────────────────────────────────────────────────────────────
 ''
 projection (t.a::int -> a)
-  selection ((t.bucket_id::int = 1934::int and t.bucket_id::int = 1934.5::double))
+  selection (t.bucket_id::int = 1934.5::double)
     scan t
 ''
 ──────────────────────────────────────────────────────────────────────
