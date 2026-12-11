@@ -2478,7 +2478,7 @@ dependencies = [
 
 [[package]]
 name = "picodata"
-version = "26.1.6"
+version = "26.1.7"
 dependencies = [
  "abi_stable",
  "ahash 0.8.12",
@@ -2593,7 +2593,7 @@ dependencies = [
 
 [[package]]
 name = "picodata-plugin"
-version = "26.1.6"
+version = "26.1.7"
 dependencies = [
  "abi_stable",
  "log",
@@ -2613,7 +2613,7 @@ dependencies = [
 
 [[package]]
 name = "picodata-plugin-proc-macro"
-version = "26.1.6"
+version = "26.1.7"
 dependencies = [
  "quote",
  "syn 1.0.109",
@@ -3678,7 +3678,7 @@ dependencies = [
 
 [[package]]
 name = "sql-protocol"
-version = "26.1.6"
+version = "26.1.7"
 dependencies = [
  "rmp",
  "rmp-serde",
