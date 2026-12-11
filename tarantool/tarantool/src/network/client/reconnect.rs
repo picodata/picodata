@@ -207,7 +207,7 @@ mod tests {
 
     fn test_client() -> Client {
         Client::with_config(
-            "localhost".into(),
+            "127.0.0.1".into(),
             listen_port(),
             protocol::Config {
                 creds: Some(("test_user".into(), "password".into())),

@@ -39,7 +39,7 @@ mod tests {
             let mut config = Config::default();
             config.auth_method = AuthMethod::ChapSha1;
             config.creds = Some(("no such user".into(), "password".into()));
-            let client = ReconnClient::with_config("localhost".into(), listen_port(), config);
+            let client = ReconnClient::with_config("127.0.0.1".into(), listen_port(), config);
 
             let err = client.ping().await.unwrap_err();
             #[rustfmt::skip]
@@ -51,7 +51,7 @@ mod tests {
             let mut config = Config::default();
             config.auth_method = AuthMethod::ChapSha1;
             config.creds = Some(("test_user".into(), "wrong password".into()));
-            let client = ReconnClient::with_config("localhost".into(), listen_port(), config);
+            let client = ReconnClient::with_config("127.0.0.1".into(), listen_port(), config);
 
             let err = client.ping().await.unwrap_err();
             #[rustfmt::skip]

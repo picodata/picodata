@@ -803,23 +803,23 @@ mod tests {
 
     #[crate::test(tarantool = "crate")]
     fn connect() {
-        let _ = TcpStream::connect("localhost", listen_port()).unwrap();
+        let _ = TcpStream::connect("127.0.0.1", listen_port()).unwrap();
     }
 
     #[crate::test(tarantool = "crate")]
     fn connect_async() {
-        let _ = fiber::block_on(TcpStream::connect_async("localhost", listen_port())).unwrap();
+        let _ = fiber::block_on(TcpStream::connect_async("127.0.0.1", listen_port())).unwrap();
     }
 
     #[crate::test(tarantool = "crate")]
     fn connect_timeout() {
-        let _ = TcpStream::connect_timeout("localhost", listen_port(), _10_SEC).unwrap();
+        let _ = TcpStream::connect_timeout("127.0.0.1", listen_port(), _10_SEC).unwrap();
     }
 
     #[crate::test(tarantool = "crate")]
     fn connect_timeout_async() {
         let _ = fiber::block_on(TcpStream::connect_timeout_async(
-            "localhost",
+            "127.0.0.1",
             listen_port(),
             _10_SEC,
         ))
@@ -852,7 +852,7 @@ mod tests {
 
     #[crate::test(tarantool = "crate")]
     async fn read() {
-        let mut stream = TcpStream::connect_timeout("localhost", listen_port(), _10_SEC).unwrap();
+        let mut stream = TcpStream::connect_timeout("127.0.0.1", listen_port(), _10_SEC).unwrap();
         // Read greeting
         let mut buf = vec![0; 128];
         stream.read_exact(&mut buf).timeout(_10_SEC).await.unwrap();
@@ -860,7 +860,7 @@ mod tests {
 
     #[crate::test(tarantool = "crate")]
     async fn read_clone() {
-        let mut stream = TcpStream::connect_timeout("localhost", listen_port(), _10_SEC).unwrap();
+        let mut stream = TcpStream::connect_timeout("127.0.0.1", listen_port(), _10_SEC).unwrap();
         let cloned = stream.clone();
         drop(cloned);
         // Read greeting
@@ -870,7 +870,7 @@ mod tests {
 
     #[crate::test(tarantool = "crate")]
     async fn read_timeout() {
-        let mut stream = TcpStream::connect_timeout("localhost", listen_port(), _10_SEC).unwrap();
+        let mut stream = TcpStream::connect_timeout("127.0.0.1", listen_port(), _10_SEC).unwrap();
         // Read greeting
         let mut buf = vec![0; 4096];
         assert_eq!(
@@ -900,7 +900,7 @@ mod tests {
         // Send data
         {
             fiber::block_on(async {
-                let mut stream = TcpStream::connect_timeout("localhost", 3302, _10_SEC).unwrap();
+                let mut stream = TcpStream::connect_timeout("127.0.0.1", 3302, _10_SEC).unwrap();
                 timeout::timeout(_10_SEC, stream.write_all(&[1, 2, 3]))
                     .await
                     .unwrap();
@@ -931,7 +931,7 @@ mod tests {
         {
             fiber::block_on(async {
                 let mut stream =
-                    TcpStream::connect_timeout("localhost", addr.port(), _10_SEC).unwrap();
+                    TcpStream::connect_timeout("127.0.0.1", addr.port(), _10_SEC).unwrap();
                 let cloned = stream.clone();
                 drop(cloned);
                 timeout::timeout(_10_SEC, stream.write_all(&[1, 2, 3]))
@@ -963,7 +963,7 @@ mod tests {
         });
         // Send and read data
         {
-            let stream = TcpStream::connect_timeout("localhost", 3303, _10_SEC).unwrap();
+            let stream = TcpStream::connect_timeout("127.0.0.1", 3303, _10_SEC).unwrap();
             let (mut reader, mut writer) = stream.split();
             let reader_handle = fiber::start_async(async move {
                 let mut buf = vec![0; 5];
@@ -992,7 +992,7 @@ mod tests {
         {
             fiber::block_on(async {
                 let mut stream =
-                    TcpStream::connect_timeout("localhost", listen_port(), _10_SEC).unwrap();
+                    TcpStream::connect_timeout("127.0.0.1", listen_port(), _10_SEC).unwrap();
                 // Read greeting
                 let mut buf = vec![0; 128];
                 let (is_err, is_ok) = futures::join!(
@@ -1007,7 +1007,7 @@ mod tests {
         {
             fiber::block_on(async {
                 let mut stream =
-                    TcpStream::connect_timeout("localhost", listen_port(), _10_SEC).unwrap();
+                    TcpStream::connect_timeout("127.0.0.1", listen_port(), _10_SEC).unwrap();
                 // Read greeting
                 let mut buf = vec![0; 128];
                 let (is_ok, is_err) = futures::join!(
@@ -1025,7 +1025,7 @@ mod tests {
         {
             fiber::block_on(async {
                 let mut stream =
-                    TcpStream::connect_timeout("localhost", listen_port(), _10_SEC).unwrap();
+                    TcpStream::connect_timeout("127.0.0.1", listen_port(), _10_SEC).unwrap();
                 // Read greeting
                 let mut buf = vec![0; 128];
                 let f1 = timeout::timeout(_0_SEC, always_pending()).fuse();
@@ -1043,7 +1043,7 @@ mod tests {
         {
             fiber::block_on(async {
                 let mut stream =
-                    TcpStream::connect_timeout("localhost", listen_port(), _10_SEC).unwrap();
+                    TcpStream::connect_timeout("127.0.0.1", listen_port(), _10_SEC).unwrap();
                 // Read greeting
                 let mut buf = vec![0; 128];
                 let f1 = timeout::timeout(Duration::from_secs(15), always_pending()).fuse();
@@ -1065,7 +1065,7 @@ mod tests {
             fiber::block_on(async {
                 let f1 = timeout::timeout(_0_SEC, always_pending()).fuse();
                 let f2 =
-                    TcpStream::connect_timeout_async("localhost", listen_port(), _10_SEC).fuse();
+                    TcpStream::connect_timeout_async("127.0.0.1", listen_port(), _10_SEC).fuse();
                 futures::pin_mut!(f1);
                 futures::pin_mut!(f2);
                 let is_err = futures::select!(
@@ -1080,7 +1080,7 @@ mod tests {
             fiber::block_on(async {
                 let f1 = timeout::timeout(Duration::from_secs(15), always_pending()).fuse();
                 let f2 =
-                    TcpStream::connect_timeout_async("localhost", listen_port(), _10_SEC).fuse();
+                    TcpStream::connect_timeout_async("127.0.0.1", listen_port(), _10_SEC).fuse();
                 futures::pin_mut!(f1);
                 futures::pin_mut!(f2);
                 let is_ok = futures::select!(
@@ -1094,7 +1094,7 @@ mod tests {
 
     // #[crate::test(tarantool = "crate")]
     // async fn no_socket_double_close() {
-    //     let mut stream = TcpStream::connect_timeout("localhost", listen_port(), _10_SEC).unwrap();
+    //     let mut stream = TcpStream::connect_timeout("127.0.0.1", listen_port(), _10_SEC).unwrap();
 
     //     let fd = stream.fd.get().unwrap();
 

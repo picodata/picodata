@@ -260,7 +260,7 @@ async fn md5_net_box() {
     // Successful connection
     {
         let conn = Conn::new(
-            ("localhost", listen_port()),
+            ("127.0.0.1", listen_port()),
             ConnOptions {
                 user: username.into(),
                 password: password.into(),
@@ -282,7 +282,7 @@ async fn md5_net_box() {
     // Wrong password
     {
         let conn = Conn::new(
-            ("localhost", listen_port()),
+            ("127.0.0.1", listen_port()),
             ConnOptions {
                 user: username.into(),
                 password: "wrong password".into(),
@@ -306,7 +306,7 @@ async fn md5_net_box() {
     // Wrong auth method
     {
         let conn = Conn::new(
-            ("localhost", listen_port()),
+            ("127.0.0.1", listen_port()),
             ConnOptions {
                 user: username.into(),
                 password: "wrong password".into(),
@@ -356,7 +356,7 @@ async fn ldap_net_box() {
     // Successfull connection
     {
         let conn = Conn::new(
-            ("localhost", listen_port()),
+            ("127.0.0.1", listen_port()),
             ConnOptions {
                 user: username.into(),
                 password: password.into(),
@@ -378,7 +378,7 @@ async fn ldap_net_box() {
     // Wrong password
     {
         let conn = Conn::new(
-            ("localhost", listen_port()),
+            ("127.0.0.1", listen_port()),
             ConnOptions {
                 user: username.into(),
                 password: "wrong password".into(),
@@ -402,7 +402,7 @@ async fn ldap_net_box() {
     // Wrong auth method
     {
         let conn = Conn::new(
-            ("localhost", listen_port()),
+            ("127.0.0.1", listen_port()),
             ConnOptions {
                 user: username.into(),
                 password: "wrong password".into(),
@@ -443,7 +443,7 @@ async fn md5_auth_method() {
 
     // Successful connection
     {
-        let client = Client::connect_with_config("localhost", listen_port(), {
+        let client = Client::connect_with_config("127.0.0.1", listen_port(), {
             // cannot use struct update syntax here due to https://rust-lang.github.io/rfcs/2008-non-exhaustive.html#functional-record-updates
             let mut config = protocol::Config::default();
             config.creds = Some((username.into(), password.into()));
@@ -464,7 +464,7 @@ async fn md5_auth_method() {
 
     // Wrong password
     {
-        let client = Client::connect_with_config("localhost", listen_port(), {
+        let client = Client::connect_with_config("127.0.0.1", listen_port(), {
             // cannot use struct update syntax here due to https://rust-lang.github.io/rfcs/2008-non-exhaustive.html#functional-record-updates
             let mut config = protocol::Config::default();
             config.creds = Some((username.into(), "wrong password".into()));
@@ -484,7 +484,7 @@ async fn md5_auth_method() {
 
     // Wrong auth method
     {
-        let client = Client::connect_with_config("localhost", listen_port(), {
+        let client = Client::connect_with_config("127.0.0.1", listen_port(), {
             // cannot use struct update syntax here due to https://rust-lang.github.io/rfcs/2008-non-exhaustive.html#functional-record-updates
             let mut config = protocol::Config::default();
             config.creds = Some((username.into(), password.into()));
@@ -632,7 +632,7 @@ async fn ldap_auth_method() {
 
     // Successfull connection
     {
-        let client = Client::connect_with_config("localhost", listen_port(), {
+        let client = Client::connect_with_config("127.0.0.1", listen_port(), {
             // cannot use struct update syntax here due to https://rust-lang.github.io/rfcs/2008-non-exhaustive.html#functional-record-updates
             let mut config = protocol::Config::default();
             config.creds = Some((username.into(), password.into()));
@@ -653,7 +653,7 @@ async fn ldap_auth_method() {
 
     // Wrong password
     {
-        let client = Client::connect_with_config("localhost", listen_port(), {
+        let client = Client::connect_with_config("127.0.0.1", listen_port(), {
             // cannot use struct update syntax here due to https://rust-lang.github.io/rfcs/2008-non-exhaustive.html#functional-record-updates
             let mut config = protocol::Config::default();
             config.creds = Some((username.into(), "wrong password".into()));
@@ -673,7 +673,7 @@ async fn ldap_auth_method() {
 
     // Wrong auth method
     {
-        let client = Client::connect_with_config("localhost", listen_port(), {
+        let client = Client::connect_with_config("127.0.0.1", listen_port(), {
             // cannot use struct update syntax here due to https://rust-lang.github.io/rfcs/2008-non-exhaustive.html#functional-record-updates
             let mut config = protocol::Config::default();
             config.creds = Some((username.into(), password.into()));

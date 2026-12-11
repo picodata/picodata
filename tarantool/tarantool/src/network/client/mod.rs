@@ -558,7 +558,7 @@ mod tests {
 
     async fn test_client() -> Client {
         Client::connect_with_config(
-            "localhost",
+            "127.0.0.1",
             listen_port(),
             protocol::Config {
                 creds: Some(("test_user".into(), "password".into())),
@@ -630,7 +630,7 @@ mod tests {
 
     #[crate::test(tarantool = "crate")]
     async fn connect() {
-        let _client = Client::connect("localhost", listen_port()).await.unwrap();
+        let _client = Client::connect("127.0.0.1", listen_port()).await.unwrap();
     }
 
     #[cfg(feature = "picodata")]
@@ -649,7 +649,7 @@ mod tests {
     #[crate::test(tarantool = "crate")]
     async fn connect_failure() {
         // Can be any other unused port
-        let err = Client::connect("localhost", 0).await.unwrap_err();
+        let err = Client::connect("127.0.0.1", 0).await.unwrap_err();
         assert!(matches!(dbg!(err), ClientError::ConnectionClosed(_)))
     }
 
@@ -688,7 +688,7 @@ mod tests {
     async fn connect_with_cluster_uuid_and_ping() {
         // Ensure that sending cluster_uuid via IPROTO_ID does not break vanilla Tarantool.
         let client = Client::connect_with_config(
-            "localhost",
+            "127.0.0.1",
             listen_port(),
             protocol::Config {
                 creds: Some(("test_user".into(), "password".into())),
