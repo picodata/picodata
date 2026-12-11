@@ -11,7 +11,7 @@ use std::mem::forget;
 use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::os::unix::io::{AsFd, AsRawFd, BorrowedFd, IntoRawFd, RawFd};
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use core::ptr::null_mut;
 
@@ -131,25 +131,45 @@ pub struct CoIOListener {
 }
 
 impl CoIOListener {
-    /// Accept a new incoming connection from this listener.
+    /// Accept a new incoming connection from this listener. Yields.
     pub fn accept(&self) -> Result<CoIOStream, io::Error> {
+        self.accept_impl(None)
+    }
+
+    /// Accept a new incoming connection from this listener, waiting for at
+    /// most `timeout` for the connection to arrive.
+    ///
+    /// Returns an error of kind [`io::ErrorKind::TimedOut`] if `timeout`
+    /// elapses without an incoming connection. Yields.
+    pub fn accept_timeout(&self, timeout: Duration) -> Result<CoIOStream, io::Error> {
+        self.accept_impl(Instant::now().checked_add(timeout))
+    }
+
+    fn accept_impl(&self, deadline: Option<Instant>) -> Result<CoIOStream, io::Error> {
         loop {
             let res = self.inner.accept();
-            return match res {
-                Ok((stream, _)) => CoIOStream::new(stream),
-
-                Err(e) => {
-                    if e.kind() == io::ErrorKind::WouldBlock {
-                        coio_wait(
-                            self.inner.as_raw_fd(),
-                            ffi::CoIOFlags::READ,
-                            TIMEOUT_INFINITY,
-                        )?;
-                        continue;
-                    }
-                    Err(e)
+            match res {
+                Ok((stream, _)) => return CoIOStream::new(stream),
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    // Wait only for the time remaining until the deadline, so
+                    // the total wait respects it even if this wakeup turns out
+                    // to be spurious (accept returns WouldBlock again).
+                    let timeout = match deadline {
+                        None => TIMEOUT_INFINITY,
+                        Some(d) => {
+                            let now = Instant::now();
+                            if now >= d {
+                                return Err(io::ErrorKind::TimedOut.into());
+                            }
+                            (d - now).as_secs_f64()
+                        }
+                    };
+                    // Returns an error of kind TimedOut if the wait times out
+                    // instead of waking us with a read event.
+                    coio_wait(self.inner.as_raw_fd(), ffi::CoIOFlags::READ, timeout)?;
                 }
-            };
+                Err(e) => return Err(e),
+            }
         }
     }
 

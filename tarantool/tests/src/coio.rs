@@ -12,13 +12,25 @@ pub fn coio_accept() {
     let tcp_listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = tcp_listener.local_addr().unwrap();
 
-    let coio_listener: CoIOListener = tcp_listener.try_into().unwrap();
+    let mut coio_listener: CoIOListener = tcp_listener.try_into().unwrap();
     let client_fiber = fiber::start(|| {
         fiber::sleep(Duration::from_millis(10));
         TcpStream::connect(addr).unwrap();
     });
-    let accept_result = coio_listener.accept();
-    assert!(accept_result.is_ok());
+    // The wakeup for the listening socket can be missed (this hang was
+    // observed on the macOS CI runner), in which case accept blocks
+    // forever. The root cause is not known. Bound the wait, so the test
+    // fails quickly instead of hanging the whole CI job, and on failure
+    // do a raw non-blocking accept on the listener: it shows whether a
+    // connection was queued (the readiness wakeup was lost) or the
+    // client never connected at all.
+    let accept_result = coio_listener.accept_timeout(Duration::from_secs(30));
+    assert!(
+        accept_result.is_ok(),
+        "accept failed: {:?}; raw accept on the listener: {:?}",
+        accept_result.as_ref().map(|_| ()),
+        coio_listener.inner_listener().accept()
+    );
     client_fiber.join();
 }
 

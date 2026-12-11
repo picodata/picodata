@@ -42,6 +42,10 @@
 
 ### Added
 
+- `coio::CoIOListener::accept_timeout`, which accepts a connection and waits
+  for at most the given timeout for it to arrive, returning an error of kind
+  `io::ErrorKind::TimedOut` when it elapses, unlike `accept`, which waits
+  indefinitely.
 - `tlua::Ignore` helper struct for handling multiple return values when some of them are not important
 - `tlua::AsLua::get_global` helper methods for accessing global lua variables
   when there's no convenient access to the `tlua::Lua` context object
