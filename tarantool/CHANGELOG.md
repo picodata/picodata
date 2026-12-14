@@ -42,6 +42,10 @@
 
 ### Added
 
+- `coio::CoIOListener::accept_timeout`, which accepts a connection and waits
+  for at most the given timeout for it to arrive, returning an error of kind
+  `io::ErrorKind::TimedOut` when it elapses, unlike `accept`, which waits
+  indefinitely.
 - `tlua::Ignore` helper struct for handling multiple return values when some of them are not important
 - `tlua::AsLua::get_global` helper methods for accessing global lua variables
   when there's no convenient access to the `tlua::Lua` context object
@@ -53,12 +57,51 @@
   message is ready without consuming the result.
 - `index::IndexIteratorV2` struct along with `index::Index::{select_v2, select_after_v2}`
   and `space::Space::select_v2` methods
+- `network::protocol::Protocol::swap_outgoing_data` moves the outgoing bytes
+  into a buffer of the caller and keeps the caller's allocation for the next
+  requests, unlike `take_outgoing_data`, which leaves no allocation behind.
+- `network::protocol::Protocol::process_incoming_slice`, which returns the body
+  of a response as a part of the received bytes instead of keeping a copy, and
+  `network::protocol::api::Request::{prepare_response_body,
+  decode_prepared_response}` with the `ResponseBody` they pass, which take the
+  body out of the receive buffer and decode it. Both methods have default
+  implementations.
+- `network::protocol::ProtocolError::TrailingData`, the error of a CALL or EVAL
+  response with bytes past DATA in a body that holds DATA alone.
 
 ### Changed
 
+- `msgpack::skip_value` checks once, after the whole value, that it ends
+  within the buffer. Before, it checked after every nested value, with three
+  seeks each time, which took about a third of the time on small values.
 - `network::client::Client` reads as many bytes as its buffer holds and splits
   them into responses. Before, it read the size and the body of each response
   separately, with at least two syscalls per response over plain TCP.
+- `network::client::Client` frees its receive buffer once it has grown over
+  1 MiB and the next response fits in less. Before, the buffer kept the size
+  of the largest response until the connection was closed.
+- `network::client::Client` keeps 4 KiB of room past the message being read,
+  so the read that brings a message from the front of the buffer also brings
+  the start of the next one instead of costing an extra read and a move of
+  the whole body.
+- `network::client::Client` makes the tuple of a CALL or EVAL response straight
+  from its receive buffer. Before, it copied the body into a new `Vec` first.
+  The DATA of such a response must be one MessagePack array, and nothing may
+  follow it in a body that holds DATA alone, otherwise the request fails with
+  `ClientError::ResponseDecode`. Before, the tuple was made of whatever value
+  DATA held.
+- `network::protocol::codec::decode_tuple`, which takes the tuples of the
+  responses to CALL, EVAL, EXECUTE, SELECT, INSERT, REPLACE, UPDATE, UPSERT and
+  DELETE, fails on a value that is not a MessagePack array and when tarantool
+  is out of memory for the tuple. Before, it made a tuple of any value.
+- `network::client::Client` reuses its send buffers. Once the connection is
+  established, a request is encoded straight into the send buffer, and the
+  sender swaps it with a buffer it has already written. Before, every request
+  was encoded into a new allocation and copied into another new one. The
+  sender drops a buffer that has grown over 1 MiB.
+- The minimum supported Rust version of all the crates is raised to 1.98.1.
+- tarantool-proc replaces the unmaintained `proc-macro-error2` dependency
+  with `proc-macro-error3`.
 
 ### Added (picodata)
 
@@ -72,18 +115,59 @@
   without creating a tuple.
 - `session::effective_user_name` returns the name of the effective user,
   which differs from `session::user_name` inside `box.session.su(user, func)`.
+- `tarantool::json` module for the native JSON field type: `json::parse`,
+  `json::to_string`, `json::compare`, `json::is_normalized`, plus the
+  `MP_JSON` MsgPack type via FFI and a safe wrapper around `json_normalize`.
+- Typed array field types: `FieldType::Array(space::TypedArray)` spells the
+  element type of an SQL array column, e.g. `integer[]`.
+- Vinyl index options gained `compression_dict`, which enables ZSTD
+  dictionary-based compression for the index. A memtx table or index
+  rejects it.
+- `schema::check_identifier` validates a table or field name without
+  creating a space: it checks the length against `BOX_NAME_MAX` and calls
+  Tarantool's `identifier_check` through FFI.
+- `transaction::transaction_force_async` and `transaction::set_force_async`
+  run the current transaction without waiting for ACKs (the
+  `TXN_FORCE_ASYNC` flag set via `box_txn_set_flags`).
+- `access_control::box_user_check_limit` checks that one more user can be
+  created and that the given number of tokens stays free after it.
+- `AuthMethod::Cert` disables password login in favor of certificate-only
+  authentication: the client certificate's Common Name must match the user
+  from the startup packet.
+- `tlua::LuaVarbinary` encodes and decodes the varbinary data type via
+  MessagePack (tlua's new `picodata` feature).
 
 ### Changed (picodata)
 
+- `session::with_su` changes the effective user of the current fiber for
+  the duration of the callback and restores it on return, built on the new
+  `box_session_su_fiber` C API. Before, it switched the credentials of the
+  whole session, so the elevation leaked into the concurrent fibers of the
+  same session, and the restore reset switches other fibers might have
+  done. The callback may not unwind: a panic or a Lua error inside it
+  terminates the process. The fallback that silently performed a
+  session-wide switch on vanilla tarantool is removed.
 - `Space::create` and `SpaceBuilder::create` take the space owner from the
   effective user of the creating fiber, the same as the Lua
   `box.schema.space.create()` does. Before, they took it from the session
   user, so a space created under `session::with_su()` belonged to the
   caller instead of the switch target, and creation failed outright in a
   fiber with no session.
+- Arrays of json are rejected in SQL wherever they can be spelled or
+  inferred: as a column type, as a cast target, as an array literal of
+  json values and as a pgproto parameter type, because a subscript chain
+  cannot tell the 1-based array indexing from the 0-based json one. The
+  json element type is dropped from `TypedArray`, so nothing can build one.
 
 ### Fixed
 
+- `network::protocol::Protocol::send_request` no longer leaves a partly
+  encoded request in the outgoing buffer when encoding fails.
+- `network::client::Client` no longer keeps the response to a cancelled
+  request, for example one that timed out, until the connection is closed.
+- `Tuple::try_from_slice` returns an error when tarantool is out of memory for
+  the tuple, and `Tuple::from_slice` and `Tuple::from_raw_data` panic. Before,
+  all three dereferenced a null pointer.
 - `space::UpdateOps` now implements `Debug` & `Clone` builtin traits
 - `space::UpdateOps` `into_assign`, `into_add`, etc. methods for user convenience
 - `Index::meta` return value now states `'static` instead of `'_`
@@ -133,6 +217,16 @@
   descriptor of the dropped future: the fiber missed wakeups until the
   descriptor became ready, and a debug build of tarantool aborted if the
   descriptor was closed.
+- `TupleBuilder::into_tuple` no longer dereferences a dangling pointer: the
+  buffer could be reallocated by `shrink_to_fit` after the raw pointer was
+  captured. The pointer is now captured after the buffer is converted to
+  `Box<[u8]>`.
+- `auth_data_prepare` checks the return code of `box_auth_data_prepare` and
+  fails with a clean error message when a fundamental auth method is
+  missing. Before, the missing method turned into undefined behavior that
+  was difficult to debug.
+- The crate builds with Rust 1.100 toolchains without raising the MSRV:
+  the new Cargo output layout is handled conditionally.
 
 ### Fixed (picodata)
 
@@ -148,6 +242,22 @@
   is dropped while `send` waits for free space in the buffer.
 - `cbus::sync::std::Sender::send` no longer causes a segfault when the
   receiver is dropped while `send` waits for free space in the buffer.
+- A cancelled fiber no longer keeps executing SQL after a preemption yield:
+  cancellation is checked after every yield point in the VDBE and scheduler
+  preemption handlers and returns a `FiberCancelled` error through the
+  transaction error chain.
+- The `on_access_denied` trigger gets the user name via
+  `box_session_user_name` instead of reading a memtx space. Before, a
+  multi-statement transaction accessing a vinyl space without sufficient
+  privileges panicked, because the trigger created an implicit cross-engine
+  transaction.
+- `session::su` propagates the error when the current user no longer exists
+  instead of panicking, keeping it consistent with its fallible API.
+- The pre-commit `max_tuple_size` check is done by the engine through the
+  new `box_tuple_check_size` FFI (`tuple::check_size`), so it matches what
+  an insert enforces exactly. Before, a hand-rolled Rust estimate ignored
+  the engine's per-tuple header and the format's field map and disagreed
+  with the engine.
 
 ### Breaking
 
