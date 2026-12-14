@@ -138,6 +138,15 @@ pub(crate) struct TierInfo {
     capacity_usage: f64,
 }
 
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ReplicasetStateCounts {
+    ready: usize,
+    not_ready: usize,
+    expelled: usize,
+    to_be_expelled: usize,
+}
+
 // From the Lua version:
 //
 // -- the expected response:
@@ -164,6 +173,7 @@ pub(crate) struct ClusterInfo {
     #[serde(rename = "currentInstaceVersion")] // for compatibility with lua version
     current_instance_version: SmolStr,
     replicasets_count: usize,
+    replicasets_state: ReplicasetStateCounts,
     instances_current_state_offline: usize,
     memory: MemoryInfo,
     instances_current_state_online: usize,
@@ -418,11 +428,17 @@ fn http_api_cluster() -> traft::Result<ClusterInfo> {
 
     let mut instances_online = 0;
     let mut instances_offline = 0;
-    let mut replicasets_count = 0;
+    let replicasets_count = replicasets.len();
+    let mut replicasets_state = ReplicasetStateCounts::default();
     let mut mem_info = MemoryInfo { usable: 0, used: 0 };
 
     for replicaset in replicasets {
-        replicasets_count += 1;
+        match replicaset.replicaset_state {
+            ReplicasetState::Ready => replicasets_state.ready += 1,
+            ReplicasetState::NotReady => replicasets_state.not_ready += 1,
+            ReplicasetState::Expelled => replicasets_state.expelled += 1,
+            ReplicasetState::ToBeExpelled => replicasets_state.to_be_expelled += 1,
+        }
         mem_info.usable += replicaset.memory.usable;
         mem_info.used += replicaset.memory.used;
         replicaset
@@ -443,6 +459,7 @@ fn http_api_cluster() -> traft::Result<ClusterInfo> {
         cluster_version,
         current_instance_version: version,
         replicasets_count,
+        replicasets_state,
         instances_current_state_offline: instances_offline,
         memory: mem_info,
         instances_current_state_online: instances_online,

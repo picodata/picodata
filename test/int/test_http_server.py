@@ -12,6 +12,7 @@ from urllib.request import Request, urlopen
 import pytest
 from conftest import (
     Cluster,
+    CommandFailed,
     Instance,
     Retriable,
     TarantoolError,
@@ -213,6 +214,7 @@ def test_webui_basic(instance: Instance, auth_token: Optional[str]):
             "clusterName": instance.cluster_name,
             "clusterVersion": instance_version,
             "replicasetsCount": 1,
+            "replicasetsState": {"ready": 1, "notReady": 0, "expelled": 0, "toBeExpelled": 0},
             "instancesCurrentStateOffline": 0,
             "currentInstaceVersion": instance_version,
             "memory": {
@@ -477,6 +479,7 @@ def test_webui_with_plugin(cluster: Cluster):
             "capacityUsage": 0.0,
             "clusterName": cluster.name,
             "replicasetsCount": 3,
+            "replicasetsState": {"ready": 3, "notReady": 0, "expelled": 0, "toBeExpelled": 0},
             "instancesCurrentStateOnline": 3,
             "instancesCurrentStateOffline": 0,
             "currentInstaceVersion": instance_version,
@@ -657,6 +660,7 @@ def test_webui_replicaset_state(cluster: Cluster):
             "capacityUsage": 0.0,
             "clusterName": cluster.name,
             "replicasetsCount": 2,
+            "replicasetsState": {"ready": 2, "notReady": 0, "expelled": 0, "toBeExpelled": 0},
             "instancesCurrentStateOnline": 3,
             "instancesCurrentStateOffline": 1,
             "currentInstaceVersion": instance_version,
@@ -666,29 +670,74 @@ def test_webui_replicaset_state(cluster: Cluster):
         }, "/api/v1/cluster"
 
 
-@pytest.mark.webui
-def test_webui_cluster_offline_count_excludes_expelled(cluster: Cluster):
+def assert_replicaset_state_counts(
+    body: dict[str, Any], *, ready: int, not_ready: int = 0, expelled: int = 0, to_be_expelled: int = 0
+):
+    state_counts = body["replicasetsState"]
+    assert state_counts == {
+        "ready": ready,
+        "notReady": not_ready,
+        "expelled": expelled,
+        "toBeExpelled": to_be_expelled,
+    }
+    assert sum(state_counts.values()) == body["replicasetsCount"]
+
+
+@pytest.mark.parametrize(
+    "instance_count, ready, not_ready",
+    [
+        pytest.param(2, 1, 0, id="all-ready"),
+        pytest.param(1, 0, 1, id="none-ready"),
+        pytest.param(5, 2, 1, id="mixed"),
+    ],
+)
+def test_cluster_replicaset_readiness_counts(cluster: Cluster, instance_count: int, ready: int, not_ready: int):
+    for _ in range(instance_count):
+        cluster.add_instance(init_replication_factor=2)
+    instance = cluster.wait_governor_status("idle").leader
+    auth_token = get_auth_token(instance)
+
+    with get_url(f"http://{instance.http_listen}/api/v1/cluster", auth_token) as response:
+        assert_replicaset_state_counts(json.load(response), ready=ready, not_ready=not_ready)
+
+
+def test_cluster_counts_after_expel(cluster: Cluster):
     # instancesCurrentStateOffline must count only instances that are
     # genuinely Offline. Previously it was computed as instances -
     # instances_online, which also counted Expelled instances (they remain
     # visible in _pico_instance) as if they were offline.
     i1, _, i3 = cluster.deploy(instance_count=3, init_replication_factor=1)
+    auth_token = get_auth_token(i1)
+    cluster_url = f"http://{i1.http_listen}/api/v1/cluster"
+
+    def get_cluster_info():
+        with get_url(cluster_url, auth_token) as response:
+            assert response.headers.get("content-type") == "application/json"
+            return json.load(response)
+
+    assert_replicaset_state_counts(get_cluster_info(), ready=3)
+
+    # Keep the replicaset in to-be-expelled until the HTTP response is checked.
+    i3.call("pico._inject_error", "TIMEOUT_IN_PROC_WAIT_BUCKET_COUNT", True)
+    with pytest.raises(CommandFailed) as err:
+        cluster.expel(i3, force=True, timeout=1)
+    assert "Timeout: expel confirmation didn't arrive in time" in err.value.stderr
+
+    def check_expel_started():
+        assert i1.sql("SELECT state FROM _pico_replicaset WHERE name = ?", i3.replicaset_name) == [["to-be-expelled"]]
+
+    Retriable().call(check_expel_started)
+    assert_replicaset_state_counts(get_cluster_info(), ready=2, to_be_expelled=1)
 
     # i3 stays visible in _pico_instance with current_state == "Expelled",
     # while i1 and i2 remain online.
-    cluster.expel(i3, force=True)
-    cluster.wait_has_states(i3, "Expelled", "Expelled")
+    i3.call("pico._inject_error", "TIMEOUT_IN_PROC_WAIT_BUCKET_COUNT", False)
+    i1.wait_has_states("Expelled", "Expelled", target=i3)
 
-    create_user(i1)
-    auth_token = get_auth_token(i1)
-
-    http_listen = i1.http_listen
-    with get_url(f"http://{http_listen}/api/v1/cluster", auth_token) as response:
-        assert response.headers.get("content-type") == "application/json"
-        body = json.load(response)
-        # i3 is expelled, not offline: it must not be counted as offline.
-        assert body["instancesCurrentStateOnline"] == 2
-        assert body["instancesCurrentStateOffline"] == 0
+    body = get_cluster_info()
+    assert_replicaset_state_counts(body, ready=2, expelled=1)
+    assert body["instancesCurrentStateOnline"] == 2
+    assert body["instancesCurrentStateOffline"] == 0
 
 
 @pytest.mark.webui
