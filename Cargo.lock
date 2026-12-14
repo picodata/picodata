@@ -3834,7 +3834,7 @@ dependencies = [
 
 [[package]]
 name = "tarantool"
-version = "11.0.0"
+version = "11.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3881,7 +3881,7 @@ dependencies = [
 
 [[package]]
 name = "tarantool-proc"
-version = "4.1.0"
+version = "4.1.1"
 dependencies = [
  "darling 0.14.4",
  "proc-macro-error3",
