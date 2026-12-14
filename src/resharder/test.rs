@@ -357,6 +357,48 @@ fn simulation_sent_bucket_range_activation_random() {
     do_simulation_sent_bucket_range_activation(ReshardingTestParameters::with_fresh_seed());
 }
 
+#[::tarantool::test]
+fn simulation_sender_rotates_between_cleanup_targets() {
+    let cluster = setup_by_spec(
+        1770229753053180,
+        &[(
+            "storage",
+            12,
+            &[
+                ("a", (2, "a_1"), &[], 1..=12),
+                ("b", (3, "b_1"), &[], no_buckets()),
+                ("c", (4, "c_1"), &[], no_buckets()),
+            ],
+        )],
+    );
+    for name in cluster.instance_names() {
+        request_resharding_status(&cluster, &name, ReshardingStatus::Initialize);
+    }
+    run_until_converged(&cluster);
+    for name in cluster.instance_names() {
+        request_resharding_status(&cluster, &name, ReshardingStatus::Idle);
+    }
+
+    commit_sent_bucket_range(&cluster, "storage", "a", "b", 1..=2);
+    catch_up_on_raft_log(&cluster);
+    commit_sent_bucket_range(&cluster, "storage", "a", "c", 3..=4);
+    catch_up_on_raft_log(&cluster);
+    request_resharding_status(&cluster, "a_1", ReshardingStatus::Resharding);
+
+    // Both targets are runnable. After marking one range sent locally, the
+    // sender should mark the other one sent before starting the read-ref
+    // confirmation for either range, which begins with a global version bump.
+    run_until_last_action(
+        &cluster,
+        "a_1",
+        ReshardingActionKind::BumpGlobalBucketStateVersion,
+    );
+    assert!(
+        local_buckets_are_in_state(&cluster, "a_1", 1..=4, VshardBucketState::Sent),
+        "sender started read-ref confirmation before marking both ranges sent"
+    );
+}
+
 /// [`do_simulation_sent_bucket_range_activation`] with the receiver crashing
 /// while it's activating the range: whatever it was in the middle of is lost
 /// (the WAL entry which never persisted, the storage move lock) and it has to

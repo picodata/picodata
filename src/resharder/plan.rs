@@ -207,6 +207,11 @@ pub fn plan_resharding_action(
 
     // The action kind is asserted in `plan_resharding_sender_action`.
     let action = plan_resharding_sender_action(platform, state, pending, &context)?;
+
+    // Save which replicaset we planned an action for so that next round we pick
+    // another one.
+    state.borrow_mut().last_handled_replicaset = Some(target_replicaset);
+
     Ok(action)
 }
 
