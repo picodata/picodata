@@ -40,8 +40,41 @@
 
 # [?.?.?] Unreleased
 
+### Added
+
+- `transaction::transaction_force_async` and `transaction::set_force_async`
+  run the current transaction without waiting for ACKs (the
+  `TXN_FORCE_ASYNC` flag set via `box_txn_set_flags`).
+
+### Changed
+
+- tarantool-proc replaces the unmaintained `proc-macro-error2` dependency
+  with `proc-macro-error3`.
+
+### Added (picodata)
+
+- `transaction::set_sync_wal` marks the current transaction so its WAL
+  records are synchronized before acknowledgment (`TXN_SYNC_WAL` flag set
+  via `box_txn_set_flags`), and `transaction::is_sync_wal` tells whether it
+  is set, meant for assertions at call sites that require durability. The
+  raft vote and term writes rely on it, so a crash cannot lose a vote the
+  node has cast. Redundant under `wal_mode = 'fsync'` and ignored under
+  `wal_mode = 'none'`.
+- `AuthMethod::Cert` disables password login in favor of certificate-only
+  authentication: the client certificate's Common Name must match the user
+  from the startup packet.
+
 ### Changed (picodata)
 
+- `session::with_su` changes the effective user of the current fiber for
+  the duration of the callback and restores it on return, built on the new
+  `box_session_su_fiber` C API. Before, it switched the credentials of the
+  whole session, so the elevation leaked into the concurrent fibers of the
+  same session, and the restore reset switches other fibers might have
+  done. The callback may not unwind: a panic or a Lua error inside it
+  terminates the process. `with_su` now requires the `picodata` feature:
+  the fallback that silently performed a session-wide switch on vanilla
+  tarantool is removed.
 - `Space::create` and `SpaceBuilder::create` take the space owner from the
   effective user of the creating fiber, the same as the Lua
   `box.schema.space.create()` does. Before, they took it from the session
@@ -49,8 +82,19 @@
   caller instead of the switch target, and creation failed outright in a
   fiber with no session.
 
+### Fixed
+
+- `TupleBuilder::into_tuple` no longer dereferences a dangling pointer: the
+  buffer could be reallocated by `shrink_to_fit` after the raw pointer was
+  captured. The pointer is now captured after the buffer is converted to
+  `Box<[u8]>`.
+
 ### Fixed (picodata)
 
+- A cancelled fiber no longer keeps executing SQL after a preemption yield:
+  cancellation is checked after every yield point in the VDBE and scheduler
+  preemption handlers and returns a `FiberCancelled` error through the
+  transaction error chain.
 - Dropping a `cbus::sync::tokio::Sender` no longer deadlocks the tokio runtime
   when another task of the same runtime is suspended in `Sender::send`. With
   tokio 1.54.0 and later this happened regularly with several producers.
