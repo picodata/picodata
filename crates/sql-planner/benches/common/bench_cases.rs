@@ -411,7 +411,7 @@ fn cte_chain(cte_count: usize) -> String {
 }
 
 /// Generated, pathologically large ASTs that stress AST-fill throughput.
-pub fn synthetic() -> Vec<BenchmarkCase> {
+pub fn synthetic(new_front: bool) -> Vec<BenchmarkCase> {
     let mut cases = vec![
         BenchmarkCase::new(
             "long_arithmetic_expr_chain_100_operands",
@@ -427,11 +427,6 @@ pub fn synthetic() -> Vec<BenchmarkCase> {
             balanced_predicate(34000),
         ),
         BenchmarkCase::new("join_chain_8_wide_subqueries", join_chain(8, 7000)),
-        BenchmarkCase::new("union_all_1000_branches_64_cols", union_all(1000, 64)),
-        BenchmarkCase::new(
-            "nested_subquery_120_levels_280_terms",
-            nested_subquery(120, 280),
-        ),
         BenchmarkCase::new("case_expr_20000_branches", case_expr(20000)),
         BenchmarkCase::new("in_list_10000_values", in_list(10000)),
         BenchmarkCase::new("in_list_10000_params", in_list_params(10000)),
@@ -439,15 +434,19 @@ pub fn synthetic() -> Vec<BenchmarkCase> {
             "nested_cast_200_levels_1mb_literal",
             nested_cast(200, 1 << 20),
         ),
-        BenchmarkCase::new("aggregate_having_13500_terms", aggregate_having(9000, 4500)),
         BenchmarkCase::new("cte_chain_8000_steps", cte_chain(8000)),
     ];
-    // The new parser accepts DQL only.
-    if !cfg!(feature = "__bench_ast_new") {
-        cases.push(BenchmarkCase::new(
-            "insert_values_10000_params",
-            insert_values_params(10000),
-        ));
+    // The new parser limits tree depth and accepts only DQL.
+    if !new_front {
+        cases.extend([
+            BenchmarkCase::new("union_all_1000_branches_64_cols", union_all(1000, 64)),
+            BenchmarkCase::new(
+                "nested_subquery_120_levels_280_terms",
+                nested_subquery(120, 280),
+            ),
+            BenchmarkCase::new("aggregate_having_13500_terms", aggregate_having(9000, 4500)),
+            BenchmarkCase::new("insert_values_10000_params", insert_values_params(10000)),
+        ]);
     }
     cases
 }

@@ -1,7 +1,4 @@
-//! The Logos + LALRPOP DQL parser, behind the Cargo feature `lalr`. It builds
-//! the same [`RawAst`] as [`crate::parse`], so everything after parsing is shared.
-//!
-//! The crate's tests run against it with `--features lalr`.
+//! The Logos + LALRPOP DQL parser.
 
 mod expr;
 mod lexer;
@@ -127,7 +124,7 @@ lalrpop_mod!(
     "/lalr/grammar.rs"
 );
 
-/// Parse `query` into a raw AST, as [`crate::parse`].
+/// Parse `query` into a raw AST.
 pub fn parse(query: &str) -> AstResult<RawAst<'_>> {
     parse_budgeted(query, ParseBudget::new(query.len()))
 }
@@ -148,7 +145,7 @@ fn parse_budgeted(query: &str, budget: ParseBudget) -> AstResult<RawAst<'_>> {
 
 #[cfg(test)]
 pub(super) fn parse_expr(query: &str) -> AstResult<RawExpr<'_>> {
-    grammar::ExprParser::new()
+    grammar::TestExprParser::new()
         .parse(query, tokens(query, &Cell::new(Some(usize::MAX))))
         .map(|expr| expr.value)
         .map_err(|err| parse_error(query, err))
@@ -577,11 +574,9 @@ mod tests {
     fn number_junk() {
         for q in ["select 1and", "select 1e", "select 1e5x", "select 1.5a"] {
             assert!(super::parse(q).is_err(), "{q}");
-            assert!(crate::parse(q).is_err(), "pest: {q}");
         }
         for q in ["select 1e5", "select 1.", "select 1.5e-3, 2"] {
             assert!(super::parse(q).is_ok(), "{q}");
-            assert!(crate::parse(q).is_ok(), "pest: {q}");
         }
     }
 
@@ -693,49 +688,75 @@ mod tests {
         assert!(!err.contains("type") && !err.contains("`FOR`"), "{err}");
     }
 
-    /// A sign is glued to a number only where an operand starts, `?` are
-    /// numbered in source order, and both parsers agree on the result.
+    /// A sign is glued to a number only where an operand starts, and `?` are
+    /// numbered in source order. `None` is a rejected query.
     #[test]
-    fn same_as_pest() {
-        for q in [
-            "select 1-1, 1 -1, 1 - -1, -1, - 1, +1.5, -1e3, a -1 from t",
-            "select nulls -1, (1) -1, ? -1, $1 -1 from t",
-            "select a--b from t",
-            "select (a) -- b from t",
-            "select a---b from t",
-            "select a - - b, a++b, a+-b, a-+b from t",
-            "select a+++b from t",
-            "select -9223372036854775808",
-            "select ? between ? and ? from t where ? = ?",
-            "select a from t order by a nulls first, b desc nulls last limit null",
-            "select a from t limit -1",
-            "select a from t limit +1",
-            "select a = b = c from t",
-            "select $1a",
-            "select ?, $1",
-            "select a from t option(forward = maybe)",
-            "select cast(1 as varchar2)",
-            "select array[1, 2][1]-1, array[]-1, a::int array[1]-1",
-            "select a[1:2][ : ][b :][:-1][1::int:$1][- 1 : c[1]]-1 from t",
-            "select a[::2] from t",
-            "select a[1::2] from t",
-            "select a[1:2:3] from t",
-            "select a[1, 2:3] from t",
-            "select a:b from t",
-            "select array[1:2]",
-            "select trim(both - a from b), trim(\"both\" - a), trim(both (a) from b)",
-            "select like as escape, a ilike, b from t where t.like ilike 'x'",
-            "select a in (1), a in (select b from t union select c from u)",
-            "select substring(a for +2), substring(a for -2::int), substring(a for abs(+1)) from t",
-            "select substring(a for - 2), substring(a from 1 for 1 + -1::int) from t",
+    fn signs_parameters_and_soft_keywords() {
+        for (q, rendered) in [
+            (
+                "select 1-1, 1 -1, 1 - -1, -1, - 1, +1.5, -1e3, a -1 from t",
+                Some("SELECT 1 - 1, 1 - 1, 1 - -1, -1, - 1, +1.5, -1e3, a - 1 FROM t"),
+            ),
+            (
+                "select nulls -1, (1) -1, ? -1 from t",
+                Some("SELECT nulls - 1, 1 - 1, $1 - 1 FROM t"),
+            ),
+            ("select a--b from t", None),
+            ("select (a) -- b from t", None),
+            ("select a---b from t", None),
+            (
+                "select a - - b, a++b, a+-b, a-+b from t",
+                Some("SELECT a - - b, a + + b, a + - b, a - + b FROM t"),
+            ),
+            ("select a+++b from t", None),
+            ("select $1 -1 from t", Some("SELECT $1 - 1 FROM t")),
+            (
+                "select -9223372036854775808",
+                Some("SELECT -9223372036854775808"),
+            ),
+            (
+                "select ? between ? and ? from t where ? = ?",
+                Some("SELECT $1 BETWEEN $2 AND $3 FROM t WHERE $4 = $5"),
+            ),
+            (
+                "select a from t order by a nulls first, b desc nulls last limit null",
+                Some("SELECT a FROM t ORDER BY a ASC NULLS FIRST, b DESC NULLS LAST LIMIT ALL"),
+            ),
+            ("select a from t limit -1", None),
+            ("select a from t limit +1", None),
+            ("select a = b = c from t", None),
+            ("select $1a", None),
+            ("select a from t option(forward = maybe)", None),
+            ("select cast(1 as varchar2)", None),
+            (
+                "select array[1, 2][1]-1, array[]-1, a::int array[1]-1",
+                Some("SELECT ARRAY[1, 2][1] - 1, ARRAY[] - 1, a::int[] - 1"),
+            ),
+            (
+                "select a[1:2][ : ][b :][:-1][1::int:$1][- 1 : c[1]]-1 from t",
+                Some("SELECT a[1:2][:][b:][:-1][1::int:$1][- 1:c[1]] - 1 FROM t"),
+            ),
+            ("select a[::2] from t", None),
+            ("select a[1::2] from t", None),
+            ("select a[1:2:3] from t", None),
+            ("select a[1, 2:3] from t", None),
+            ("select a:b from t", None),
+            ("select array[1:2]", None),
+            (
+                "select trim(both - a from b), trim(\"both\" - a), trim(both (a) from b)",
+                Some("SELECT TRIM(BOTH - a FROM b), TRIM(\"both\" - a), TRIM(BOTH a FROM b)"),
+            ),
+            (
+                "select like as escape, a ilike, b from t where t.like ilike 'x'",
+                Some("SELECT like AS escape, a AS ilike, b FROM t WHERE t.like ILIKE 'x'"),
+            ),
+            (
+                "select a in (1), a in (select b from t union select c from u)",
+                Some("SELECT a IN (1), a IN ((SELECT b FROM t) UNION (SELECT c FROM u))"),
+            ),
         ] {
-            let lalr = super::parse(q).map(|ast| ast.to_string());
-            let pest = crate::parse(q).map(|ast| ast.to_string());
-            match (lalr, pest) {
-                (Ok(lalr), Ok(pest)) => assert_eq!(lalr, pest, "{q}"),
-                (Err(_), Err(_)) => {}
-                (lalr, pest) => panic!("{q}: lalr {lalr:?}, pest {pest:?}"),
-            }
+            let got = super::parse(q).ok().map(|ast| ast.to_string());
+            assert_eq!(got.as_deref(), rendered, "{q}");
         }
     }
 }

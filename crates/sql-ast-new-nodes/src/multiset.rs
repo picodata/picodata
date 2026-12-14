@@ -58,9 +58,7 @@
 //!
 //!
 //! # Parsing
-//! `UNION`/`EXCEPT` and `INTERSECT` sit on two precedence tiers. The body is
-//! therefore built by a small Pratt parser rather than by grammar nesting — the
-//! same technique [`expr`](super::expr) uses for operators.
+//! `INTERSECT` binds more tightly than `UNION` and `EXCEPT`.
 
 use std::fmt::{Display, Error, Formatter};
 
@@ -423,10 +421,7 @@ impl<'q> OrderBy<'q, Raw> {
         self.elems.push(elem);
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.elems.is_empty()
-    }
-
+    #[allow(clippy::len_without_is_empty)]
     pub fn len(&self) -> usize {
         self.elems.len()
     }
@@ -737,10 +732,6 @@ impl<'q, State: AstState<'q>> Render<'q, State> for ValuesStmt<'q, State> {
 }
 
 impl<'q> ValuesStmt<'q, Raw> {
-    pub fn is_empty(&self) -> bool {
-        self.rows.is_empty()
-    }
-
     pub fn add_row(&mut self, row: ValuesRow<'q, Raw>) {
         self.rows.push(row)
     }

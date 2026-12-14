@@ -2746,11 +2746,9 @@ pub struct AlterSystemParameters {
     #[introspection(config_default = 5000)]
     pub sql_motion_row_max: u64,
 
-    /// Maximum number of parser steps for the text of an SQL query, whatever
-    /// its length. A step is an attempt of a rule of the grammar. The parser
-    /// cannot yield, so the limit bounds the time a query keeps the tx thread.
-    /// Value of `0` disables this limit, but not the limit of 350 steps per
-    /// byte of the query.
+    /// Maximum number of parser steps for an SQL query.
+    /// Parsing holds the transaction thread. A value of `0` removes the global
+    /// cap. The per-query limit of 350 steps per byte plus 900,000 still applies.
     #[introspection(sbroad_type = SbroadType::Unsigned)]
     #[introspection(config_default = DEFAULT_SQL_PARSE_STEP_MAX)]
     pub sql_parse_step_max: u64,

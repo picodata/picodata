@@ -8,6 +8,8 @@ edition.workspace = true
 
 [dependencies]
 pest = "2.0"
+
+[dev-dependencies]
 pest_derive = "2.0"
 
 [lints]

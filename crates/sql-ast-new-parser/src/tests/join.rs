@@ -1,8 +1,5 @@
 //! JOIN: kinds, ON and USING conditions and the combinations rejected.
 
-use pest::Parser;
-use sql_ast_new_grammar::{PairParser, Rule};
-
 use super::{parse, parse_table_expr, render_table_expr};
 
 #[test]
@@ -73,16 +70,12 @@ fn join_without_condition_fails() {
 fn join_with_parens_is_rejected() {
     let query =
         r#"SELECT * FROM t1 LEFT JOIN (t2 INNER JOIN t1 AS t3 ON t2.c = t3.a) ON t1.b = t2.d"#;
-    assert!(parse(query).is_err());
-    let err_str = PairParser::parse(Rule::Command, query)
-        .expect_err("expected a parenthesized join group to be rejected")
-        .to_string();
-    insta::assert_snapshot!(err_str, @"
-     --> 1:29
-      |
-    1 | SELECT * FROM t1 LEFT JOIN (t2 INNER JOIN t1 AS t3 ON t2.c = t3.a) ON t1.b = t2.d
-      |                             ^---
-      |
-      = expected MultisetInner
-    ");
+    let err = parse(query)
+        .err()
+        .expect("a parenthesized join group is rejected");
+    let err = err.to_string();
+    assert!(
+        err.contains("--> 1:29") && err.contains("unexpected `t2`"),
+        "{err}"
+    );
 }

@@ -39,10 +39,7 @@ fn pg_parameter_index_boundary() {
     );
 }
 
-/// `?` indexes come from the source position, not from the order the parser
-/// reaches them: a BETWEEN's middle operand rides inside the operator token
-/// and is parsed only once the upper bound is built, so a counter would
-/// number whole subtrees out of order.
+/// Number `?` parameters in source order, including inside nested `BETWEEN` expressions.
 #[test]
 fn parameter_between_indexes() {
     insta::assert_snapshot!(render_expr("? BETWEEN ? AND ?"), @"$1 BETWEEN $2 AND $3");

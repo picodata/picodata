@@ -16,7 +16,6 @@ sql-ast-new-parser = { path = "../sql-ast-new-parser" }
 sql-ast-new-corpus = { path = "../sql-ast-new-corpus", features = ["mock"] }
 
 [features]
-lalr = ["sql-ast-new-parser/lalr"]
 mock = ["sql-executor/mock", "sql-ir/mock"]
 
 [lints]

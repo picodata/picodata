@@ -13,11 +13,6 @@ use smol_str::{format_smolstr, SmolStr};
 
 use sql_ast_new_to_ir::AstTranslator;
 
-#[cfg(not(feature = "lalr"))]
-use sql_ast_new_parser as dql_parser;
-#[cfg(feature = "lalr")]
-use sql_ast_new_parser::lalr as dql_parser;
-
 pub mod ast_new;
 mod error;
 mod insert_conflict;

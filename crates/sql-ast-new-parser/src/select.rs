@@ -1,57 +1,13 @@
-//! Parsing of `SELECT`: pest pairs -> `SelectStmt<Raw>`.
+//! The checks of a parsed `SELECT`.
 
-use pest::iterators::Pair;
 use smol_str::format_smolstr;
 
-use crate::expr::parse_expr;
-use crate::pairs_traversal::Tree;
-use crate::table_expression::parse_table_expression;
-use crate::{parser_err, syntax_err};
-use crate::{unexpected_rule_error, ExpectedRules, ParseCtx};
-use sql_ast_new_grammar::Rule;
+use crate::syntax_err;
 use sql_ast_new_nodes::error::AstResult;
-use sql_ast_new_nodes::select::{
-    ProjectionExpr, SelectList, SelectListElem, SelectListExprs, SelectStmt,
-};
-use sql_ast_new_nodes::table_expression::TableExpression;
-use sql_ast_new_nodes::{Ident, Raw};
+use sql_ast_new_nodes::select::SelectStmt;
+use sql_ast_new_nodes::Raw;
 
-pub(super) fn parse_select_stmt<'q>(
-    pair: Pair<'q, Rule>,
-    ctx: &ParseCtx,
-) -> AstResult<SelectStmt<'q, Raw>> {
-    debug_assert_eq!(pair.as_rule(), Rule::SelectStmt);
-    let mut select_list: Option<SelectList<'q, Raw>> = None;
-    let mut table_expression: Option<TableExpression<'q, Raw>> = None;
-
-    for pair in pair.into_inner() {
-        match pair.as_rule() {
-            Rule::SelectStmt => {}
-            Rule::SelectList => {
-                select_list = Some(parse_select_list(pair, ctx)?);
-            }
-            Rule::TableExpression => {
-                table_expression = Some(parse_table_expression(pair, ctx)?);
-            }
-            _ => {
-                return Err(unexpected_rule_error(
-                    ExpectedRules(&[Rule::SelectList, Rule::TableExpression]),
-                    &pair,
-                ))
-            }
-        }
-    }
-
-    let select_list =
-        select_list.ok_or_else(|| parser_err(format_smolstr!("expected non empty select list")))?;
-
-    finish_select(SelectStmt::from_parts(
-        select_list,
-        table_expression.map(Box::new),
-    ))
-}
-
-/// The check every parsed SELECT passes, whichever parser built it.
+/// The check every parsed SELECT passes.
 pub(crate) fn finish_select(select: SelectStmt<'_, Raw>) -> AstResult<SelectStmt<'_, Raw>> {
     if select.has_asterisk() && !select.has_table_expression() {
         return Err(syntax_err(format_smolstr!(
@@ -60,64 +16,4 @@ pub(crate) fn finish_select(select: SelectStmt<'_, Raw>) -> AstResult<SelectStmt
     }
 
     Ok(select)
-}
-
-/// The flat scan leans on grammar order: an [`Identifier`](Rule::Identifier) can only be the
-/// alias trailing the expression it names, so it is attached to the element
-/// parsed just before it. Expressions, asterisks and nested statements are
-/// excluded from descent — they are consumed whole by their own parsers.
-fn parse_select_list<'q>(pair: Pair<'q, Rule>, ctx: &ParseCtx) -> AstResult<SelectList<'q, Raw>> {
-    debug_assert_eq!(pair.as_rule(), Rule::SelectList);
-
-    let parse_tree = Tree::from_pair_with_gothru_filter(pair, |pair| {
-        !matches!(
-            pair.as_rule(),
-            Rule::MultisetStmt | Rule::Expr | Rule::Asterisk
-        )
-    });
-
-    let mut is_distinct = false;
-    let mut elements = SelectListExprs::<'q, Raw>(vec![]);
-
-    for pair in parse_tree {
-        match pair.as_rule() {
-            Rule::SelectList | Rule::Column => {}
-            Rule::Distinct => is_distinct = true,
-            Rule::Asterisk => {
-                if let Some(ident_pair) = pair.into_inner().next() {
-                    elements
-                        .0
-                        .push(SelectListElem::Asterisk(Some(Ident::from_sql(
-                            ident_pair.as_str(),
-                        ))));
-                } else {
-                    elements.0.push(SelectListElem::Asterisk(None));
-                }
-            }
-            Rule::Expr => {
-                let expr = parse_expr(pair, ctx)?;
-                elements
-                    .0
-                    .push(SelectListElem::Expr(ProjectionExpr::new(expr, None)));
-            }
-            Rule::Identifier => {
-                let Some(SelectListElem::Expr(last_expr)) = elements.0.last_mut() else {
-                    return Err(syntax_err(format_smolstr!(
-                        "expected `SelectListElem::Expr` for setting alias"
-                    )));
-                };
-                last_expr.alias = Some(Ident::from_sql(pair.as_str()));
-            }
-            _ => {
-                return Err(syntax_err(
-                    format_smolstr!(
-                        "expected `Rule`s: `SelectList`/`Distinct`/`Asterisk`/`Expr`/`Identifier`, got: {:?}",
-                        pair.as_rule()
-                    )
-                ));
-            }
-        }
-    }
-
-    Ok(SelectList::from_parts(elements, is_distinct))
 }

@@ -1,7 +1,6 @@
 // The DQL grammar for LALRPOP, shaped after PostgreSQL's gram.y
 // (simple_select, target_list, table_ref, a_expr): a construct that is added
-// later ports by reading gram.y. The accepted language is the pest grammar's
-// (`query.pest`) for what both cover.
+// later ports by reading gram.y.
 //
 // LALRPOP fails the build on any conflict: a build that passes proves the
 // grammar unambiguous.
@@ -280,7 +279,7 @@ SimpleStmt: Nested<Box<MultisetStmt<'q, Raw>>> = {
     <values:ValuesStmt> => values.map(|values| Box::new(MultisetStmt::new_values(values))),
 };
 
-// gram.y `simple_select`. No WHERE/GROUP BY/HAVING without FROM, as in pest.
+// gram.y `simple_select`. No WHERE/GROUP BY/HAVING without FROM.
 SelectStmt: Nested<SelectStmt<'q, Raw>> = {
     "select" <distinct:"distinct"?> <targets:Comma<TargetEl>> <te:TableExpr?> =>? {
         let mut depth = Depth::default();
@@ -341,7 +340,7 @@ NonTrimColId: Ident = {
     "following" => Ident::normalized("following"),
 };
 
-// pest has no comma list in FROM, only joins.
+// No comma list in FROM, only joins.
 FromClause: Nested<FromNode<'q, Raw>> = {
     "from" <first:TableRef> <joins:JoinClause*> => {
         let mut depth = Depth::default();
@@ -499,9 +498,12 @@ ValuesRow: Nested<ValuesRow<'q, Raw>> = {
     },
 };
 
+#[cfg(feature = "test-expr-parser")]
+pub TestExpr: Nested<RawExpr<'q>> = Expr;
+
 // Keep the operator stream flat: prefix NOT can occur on either side of an
 // infix operator, and IS finishes its operand before a tighter operator.
-pub Expr: Nested<RawExpr<'q>> = {
+Expr: Nested<RawExpr<'q>> = {
     <ExprChain> =>? <>.finish().map_err(user),
 };
 

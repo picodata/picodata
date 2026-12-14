@@ -2,7 +2,7 @@
 //!
 //! Measures the cost of building the AST (SQL string → raw tree) over two case sets
 //! from `bench_cases` — generated pathologically large queries, and the real-world
-//! DQL corpus — for whichever frontend the `__bench_ast_new` feature selects.
+//! DQL corpus — for whichever frontend the `new_front` feature selects.
 //!
 //! AST fill is the one stage the old and the new frontend share a boundary at,
 //! which is what makes a like-for-like comparison possible: run once per feature
@@ -24,10 +24,10 @@
 
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion};
 
-#[cfg(not(feature = "__bench_ast_new"))]
+#[cfg(not(feature = "new_front"))]
 use sql_frontend::frontend::sql::ast::AbstractSyntaxTree;
 
-#[cfg(feature = "__bench_ast_new")]
+#[cfg(feature = "new_front")]
 use sql_frontend::frontend::sql::ast_new::RawAst as AbstractSyntaxTree;
 
 use sql_frontend::frontend::sql::Ast;
@@ -55,7 +55,7 @@ fn bench_fill_synthetic(c: &mut Criterion) {
     if !synthetic_enabled() {
         return;
     }
-    let cases = synthetic();
+    let cases = synthetic(cfg!(feature = "new_front"));
     fill_cases(c, cases, "bench_fill_synthetic");
 }
 

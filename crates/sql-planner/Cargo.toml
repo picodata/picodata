@@ -39,9 +39,9 @@ sql-executor = { path = "../sql-executor", features = ["mock"] }
 name = "sql"
 
 [features]
-lalr = ["sql-frontend/lalr"]
 mock = ["sql-ir/mock", "sql-executor/mock", "sql-frontend/mock"]
-__bench_ast_new = ["sql-frontend/__bench_ast_new"]
+# Select the new frontend for the ast_fill benchmark and ast_fill_alloc example.
+new_front = []
 
 [[bench]]
 name = "ast_fill"

@@ -1,174 +1,15 @@
 //! Parsing of everything a `SELECT` says after its select list.
 
-use pest::iterators::Pair;
 use smol_str::format_smolstr;
 
-use crate::expr::{parse_expr, parse_function_invocation};
-use crate::multiset::parse_multiset;
-use crate::window::parse_named_window;
 use crate::{parser_err, syntax_err, AstResult};
-use crate::{unexpected_rule_error, ExpectedRules, ParseCtx};
-use sql_ast_new_grammar::Rule;
-use sql_ast_new_nodes::expr::{Expr, ExprInner, Literal, LiteralKind, RawVar, UnaryOp};
+use sql_ast_new_nodes::expr::{Expr, ExprInner, Literal, LiteralKind, UnaryOp};
 use sql_ast_new_nodes::table_expression::{
-    From, FromEntry, GroupBy, IndexedBy, JoinKind, JoinUsingColumn, JoinedTable, OrdrByGrpByElem,
-    TableExpression, TableFactor, TableFactorInner, TableFunction,
+    IndexedBy, JoinKind, OrdrByGrpByElem, TableFactor, TableFactorInner,
 };
-use sql_ast_new_nodes::window::NamedWindows;
 use sql_ast_new_nodes::{Ident, Raw};
 
-pub(super) fn parse_table_expression<'q>(
-    pair: Pair<'q, Rule>,
-    ctx: &ParseCtx,
-) -> AstResult<TableExpression<'q, Raw>> {
-    debug_assert_eq!(pair.as_rule(), Rule::TableExpression);
-
-    let mut from = None;
-    let mut selection = None;
-    let mut group_by = GroupBy::empty();
-    let mut having = None;
-    let mut windows = NamedWindows::<'q, Raw>::empty();
-
-    for pair in pair.into_inner() {
-        match pair.as_rule() {
-            Rule::From => from = Some(parse_from(pair, ctx)?),
-            Rule::Selection => selection = Some(parse_selection(pair, ctx)?),
-            Rule::GroupBy => group_by = parse_group_by(pair, ctx)?,
-            Rule::Having => having = Some(parse_having(pair, ctx)?),
-            Rule::NamedWindows => {
-                windows = NamedWindows(
-                    pair.into_inner()
-                        .map(|pair| parse_named_window(pair, ctx))
-                        .collect::<Result<Vec<_>, _>>()?,
-                )
-            }
-            _ => {
-                return Err(unexpected_rule_error(
-                    ExpectedRules(&[
-                        Rule::From,
-                        Rule::Selection,
-                        Rule::GroupBy,
-                        Rule::Having,
-                        Rule::NamedWindows,
-                    ]),
-                    &pair,
-                ));
-            }
-        }
-    }
-
-    Ok(TableExpression::<'q, Raw>::from_parts(
-        from.ok_or_else(|| {
-            parser_err(format_smolstr!(
-                "grammar guarantees a FROM clause in a table expression"
-            ))
-        })?,
-        selection,
-        group_by,
-        having,
-        windows,
-    ))
-}
-
-fn parse_from<'q>(pair: Pair<'q, Rule>, ctx: &ParseCtx) -> AstResult<From<'q, Raw>> {
-    debug_assert_eq!(pair.as_rule(), Rule::From);
-
-    let mut tbl_factors = Vec::new();
-
-    for pair in pair.into_inner() {
-        match pair.as_rule() {
-            Rule::TableFactor => {
-                tbl_factors.push(FromEntry::TableFactor(parse_table_factor(pair, ctx)?))
-            }
-            Rule::JoinedTable => {
-                tbl_factors.push(FromEntry::JoinedTable(parse_joined_table(pair, ctx)?))
-            }
-            _ => {
-                return Err(unexpected_rule_error(
-                    ExpectedRules(&[Rule::TableFactor, Rule::JoinedTable]),
-                    &pair,
-                ))
-            }
-        }
-    }
-
-    Ok(From::from_entries(tbl_factors))
-}
-
-fn parse_table_factor<'q>(pair: Pair<'q, Rule>, ctx: &ParseCtx) -> AstResult<TableFactor<'q, Raw>> {
-    debug_assert_eq!(pair.as_rule(), Rule::TableFactor);
-
-    let mut inner = Option::<TableFactorInner<'q, Raw>>::default();
-    let mut alias = Option::<Ident>::default();
-    let mut indexed_by = Option::<IndexedBy<'q, Raw>>::default();
-
-    for pair in pair.into_inner() {
-        match pair.as_rule() {
-            Rule::IndexedByExpr => {
-                if indexed_by.is_some() {
-                    return Err(syntax_err(format_smolstr!(
-                        "cannot have multiple indexed by exprs"
-                    )));
-                }
-                let inner_pairs = pair.into_inner();
-                let idx_name_pair = inner_pairs
-                    .peek()
-                    .ok_or_else(|| parser_err(format_smolstr!("expected to find index name")))?;
-                debug_assert_eq!(idx_name_pair.as_rule(), Rule::Identifier);
-
-                indexed_by = Some(IndexedBy {
-                    name: Ident::from_sql(idx_name_pair.as_str()),
-                    index_id: (),
-                });
-
-                debug_assert!(inner_pairs.count() == 1)
-            }
-            Rule::CteOrTable => {
-                inner = Some(TableFactorInner::CteOrTable(Ident::from_sql(pair.as_str())));
-            }
-            Rule::MultisetStmt => {
-                inner = Some(TableFactorInner::SubQuery(Box::new(parse_multiset(
-                    pair, ctx,
-                )?)));
-            }
-            Rule::TableFunction => {
-                inner = Some(TableFactorInner::Function(Box::new(parse_table_function(
-                    pair, ctx,
-                )?)));
-            }
-            Rule::Identifier => {
-                if indexed_by.is_some() {
-                    return Err(syntax_err(format_smolstr!(
-                        "cannot have indexed by clause before alias"
-                    )));
-                }
-                alias = Some(Ident::from_sql(pair.as_str()));
-            }
-            _ => {
-                return Err(unexpected_rule_error(
-                    ExpectedRules(&[
-                        Rule::IndexedByExpr,
-                        Rule::CteOrTable,
-                        Rule::MultisetStmt,
-                        Rule::TableFunction,
-                        Rule::Identifier,
-                    ]),
-                    &pair,
-                ));
-            }
-        }
-    }
-
-    finish_table_factor(
-        inner.ok_or_else(|| {
-            parser_err(format_smolstr!("grammar guarantees a table factor source"))
-        })?,
-        alias,
-        indexed_by,
-    )
-}
-
-/// The check every parsed table factor passes, whichever parser built it.
+/// The check every parsed table factor passes.
 pub(crate) fn finish_table_factor<'q>(
     inner: TableFactorInner<'q, Raw>,
     alias: Option<Ident>,
@@ -187,74 +28,6 @@ pub(crate) fn finish_table_factor<'q>(
     })
 }
 
-fn parse_table_function<'q>(
-    pair: Pair<'q, Rule>,
-    ctx: &ParseCtx,
-) -> AstResult<TableFunction<'q, Raw>> {
-    debug_assert_eq!(pair.as_rule(), Rule::TableFunction);
-
-    let mut pairs = pair.into_inner();
-    let (Some(name), Some(args)) = (pairs.next(), pairs.next()) else {
-        return Err(parser_err(format_smolstr!(
-            "grammar guarantees a name and arguments of a table function"
-        )));
-    };
-    Ok(TableFunction {
-        call: parse_function_invocation(name.as_str(), args, ctx)?,
-        with_ordinality: pairs.next().is_some(),
-        columns: Vec::new(),
-    })
-}
-
-fn parse_joined_table<'q>(pair: Pair<'q, Rule>, ctx: &ParseCtx) -> AstResult<JoinedTable<'q, Raw>> {
-    debug_assert_eq!(pair.as_rule(), Rule::JoinedTable);
-
-    let mut kind = JoinKind::Inner;
-    let mut table = None;
-    let mut condition = None;
-    let mut using_cols = Vec::<JoinUsingColumn>::new();
-
-    for pair in pair.into_inner() {
-        match pair.as_rule() {
-            Rule::InnerJoin => kind = JoinKind::Inner,
-            Rule::LeftJoin => kind = JoinKind::Left,
-            Rule::CrossJoin => kind = JoinKind::Cross,
-            Rule::TableFactor => table = Some(parse_table_factor(pair, ctx)?),
-            Rule::Expr => condition = Some(pair),
-            Rule::Identifier => {
-                let var = RawVar::new(None, Ident::from_sql(pair.as_str()));
-                using_cols.push(JoinUsingColumn(var));
-            }
-            _ => {
-                return Err(unexpected_rule_error(
-                    ExpectedRules(&[
-                        Rule::InnerJoin,
-                        Rule::LeftJoin,
-                        Rule::CrossJoin,
-                        Rule::TableFactor,
-                        Rule::Expr,
-                        Rule::Identifier,
-                    ]),
-                    &pair,
-                ));
-            }
-        }
-    }
-
-    let table = table
-        .ok_or_else(|| parser_err(format_smolstr!("grammar guarantees a joined table factor")))?;
-
-    validate_join_condition(&kind, condition.is_some(), !using_cols.is_empty())?;
-    let condition = condition.map(|pair| parse_expr(pair, ctx)).transpose()?;
-
-    Ok(JoinedTable {
-        kind,
-        table,
-        condition,
-        using_cols,
-    })
-}
-
 /// Both grammars accept an optional qualifier so invalid combinations get targeted errors.
 pub(crate) fn validate_join_condition(
     kind: &JoinKind,
@@ -270,19 +43,6 @@ pub(crate) fn validate_join_condition(
         _ => return Ok(()),
     };
     Err(syntax_err(message.into()))
-}
-
-fn parse_selection<'q>(pair: Pair<'q, Rule>, ctx: &ParseCtx) -> AstResult<Expr<'q, Raw>> {
-    debug_assert_eq!(pair.as_rule(), Rule::Selection);
-
-    let pair = pair
-        .into_inner()
-        .next()
-        .ok_or_else(|| parser_err(format_smolstr!("single `Expr` expected inside `Selection`")))?;
-    match pair.as_rule() {
-        Rule::Expr => parse_expr(pair, ctx),
-        _ => Err(unexpected_rule_error(ExpectedRules(&[Rule::Expr]), &pair)),
-    }
 }
 
 /// Which clause an element with select-list ordinals is parsed for. It names
@@ -395,31 +155,4 @@ pub(crate) fn parse_ordrby_grpby_elem<'q>(
     };
 
     Ok(elem)
-}
-
-fn parse_group_by<'q>(pair: Pair<'q, Rule>, ctx: &ParseCtx) -> AstResult<GroupBy<'q, Raw>> {
-    debug_assert_eq!(pair.as_rule(), Rule::GroupBy);
-
-    let mut elems = Vec::<OrdrByGrpByElem<'q, Raw>>::new();
-    for pair in pair.into_inner() {
-        match pair.as_rule() {
-            Rule::Expr => parse_group_by_elem(parse_expr(pair, ctx)?, &mut elems)?,
-            _ => return Err(unexpected_rule_error(ExpectedRules(&[Rule::Expr]), &pair)),
-        }
-    }
-
-    Ok(GroupBy(elems))
-}
-
-fn parse_having<'q>(pair: Pair<'q, Rule>, ctx: &ParseCtx) -> AstResult<Expr<'q, Raw>> {
-    debug_assert_eq!(pair.as_rule(), Rule::Having);
-
-    let pair = pair
-        .into_inner()
-        .next()
-        .ok_or_else(|| parser_err(format_smolstr!("single `Expr` expected inside `Having`")))?;
-    match pair.as_rule() {
-        Rule::Expr => parse_expr(pair, ctx),
-        _ => Err(unexpected_rule_error(ExpectedRules(&[Rule::Expr]), &pair)),
-    }
 }

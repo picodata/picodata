@@ -85,7 +85,7 @@ fn quoted_identifier_rendering_roundtrips() {
     assert_eq!(normalize_whitespace(&reparsed.to_string()), rendered);
 }
 
-/// Every identifier position not reachable from `Rule::Expr`: CTE name and
+/// Every identifier position outside expressions: CTE name and
 /// column list, table names, table alias, asterisk qualifier, projection
 /// alias, subquery columns. Unquoted spellings fold to lowercase; quoted
 /// ones keep case and lose the delimiters.
@@ -140,7 +140,6 @@ fn dql_using_and_indexed_by_identifiers_normalized() {
 #[test]
 fn zero_length_delimited_identifier_fails() {
     let error = expr_err(r#""" + 1"#);
-    #[cfg(feature = "lalr")]
     insta::assert_snapshot!(error, @r#"
     rule parsing error:  --> 1:1
       |
@@ -148,15 +147,6 @@ fn zero_length_delimited_identifier_fails() {
       | ^---
       |
       = zero-length delimited identifier
-    "#);
-    #[cfg(not(feature = "lalr"))]
-    insta::assert_snapshot!(error, @r#"
-    expression parsing error:  --> 1:1
-      |
-    1 | "" + 1
-      | ^---
-      |
-      = expected Expr
     "#);
 }
 

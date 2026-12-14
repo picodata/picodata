@@ -66,6 +66,7 @@ fn profile_optimize(
 
 fn main() {
     let profile = Profile {
+        new_front: false,
         example: "optimize_alloc",
         about: "deterministic heap-allocation profile of Plan::optimize",
         unit: "Plan::optimize",

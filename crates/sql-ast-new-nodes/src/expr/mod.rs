@@ -16,10 +16,9 @@
 //!
 //! # Rendering
 //! Operator binding strength is described once, as a precedence ladder.
-//! The Pratt parser in `sql-ast-new-parser/src/expr/mod.rs` consumes it to build
-//! trees, and the [`Render`](crate::rendering::Render) impls consume it to decide
-//! where parentheses have to be re-inserted. A rendered expression therefore re-parses into the tree it came
-//! from.
+//! [`Render`](crate::rendering::Render) impls consume it to decide
+//! where parentheses have to be re-inserted.
+//! A rendered expression therefore re-parses into the tree it came from.
 //!
 //!
 //! # Operator precedence table
@@ -351,11 +350,7 @@ impl QuotesType {
 }
 
 /// The concrete kind of a literal, captured at parse time. The grammar distinguishes the kinds
-/// ([`Integer`](sql_ast_new_grammar::Rule::Integer),
-/// [`Decimal`](sql_ast_new_grammar::Rule::Decimal),
-/// [`True`](sql_ast_new_grammar::Rule::True),
-/// [`Null`](sql_ast_new_grammar::Rule::Null), ...),
-/// but [`Literal::value`] keeps only the raw text,
+/// (integer, decimal, `TRUE`, `NULL`, ...), but [`Literal::value`] keeps only the raw text,
 /// so we remember the kind here to let the analyzer assign a type.
 /// [`Null`](LiteralKind::Null) carries no type.
 #[derive(Clone, Copy, PartialEq)]
@@ -399,17 +394,6 @@ pub enum FunctionCallArgs<'q, State: AstState<'q>> {
 /// Parameter index range is $1..$65535
 #[derive(PartialEq)]
 pub struct Parameter(pub u16);
-
-/// Tnt style parameters are never materialized in AST.
-/// All parameters are converted to Pg style in-flight.
-/// Notheless, parameter styles must not be mixed within one query.
-#[derive(Copy, Clone)]
-pub enum ParameterStyle {
-    /// Tarantool-style positional parameter: `?`
-    Tnt,
-    /// PostgreSQL-style numbered parameter: `$1`
-    Pg,
-}
 
 /// `CAST(child AS type)`, `child::type` and `type 'child'` build the same node;
 /// the syntax is kept to render the expression back faithfully.
@@ -579,10 +563,6 @@ pub enum TimeFunction {
 }
 
 impl<'q> ValuesRow<'q, Raw> {
-    pub fn is_empty(&self) -> bool {
-        self.values.is_empty()
-    }
-
     pub fn add_value(&mut self, value: RawExpr<'q>) {
         self.values.push(value)
     }
@@ -679,9 +659,7 @@ impl<'q> RawExpr<'q> {
         }))
     }
 
-    /// Validates on construction that the right side is a value list or a
-    /// subquery: the Pratt parser lets any expression follow `IN`, and
-    /// establishing the invariant here spares every consumer the check.
+    /// Validates on construction that the right side is a value list or a subquery.
     pub fn in_expr(is_not: bool, left: Self, rhs: Self) -> AstResult<Self> {
         if !matches!(rhs.inner_ref(), ExprInner::Row(_) | ExprInner::SubQuery(_)) {
             return Err(ast_err(format_smolstr!(

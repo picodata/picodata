@@ -1,5 +1,5 @@
 use crate::frontend::sql::ast::{ParseTree, Rule};
-use sql_ast_new_grammar::{parse_limited, PairParser, Rule as NewRule};
+use sql_ast_new_grammar::parse_limited;
 use sql_executor::test_helpers::sql_to_optimized_ir;
 use sql_explain::explain::explain_logical;
 
@@ -65,13 +65,15 @@ fn frame_bound_error() {
 fn frame_missing_and_error() {
     for first in ["current row", "unbounded following", "1 preceding"] {
         let query = format!("select sum(a) over (rows between {first} 1 following) from t");
-        let at = format!("1:{}", query.find(" 1 following").unwrap() + 2);
-        for err in [
-            parse_limited::<ParseTree, Rule>(Rule::Command, &query).map(drop),
-            parse_limited::<PairParser, NewRule>(NewRule::Command, &query).map(drop),
-        ] {
-            let err = err.unwrap_err();
-            assert!(err.contains(&at) && err.contains("expected And"), "{err}");
-        }
+        let byte = query.find(" 1 following").unwrap() + 1;
+        let err = parse_limited::<ParseTree, Rule>(Rule::Command, &query).unwrap_err();
+        let at = format!("1:{}", byte + 1);
+        assert!(err.contains(&at) && err.contains("expected And"), "{err}");
+        let err = sql_ast_new_parser::parse(&query)
+            .map(drop)
+            .unwrap_err()
+            .to_string();
+        let at = format!("--> 1:{}", byte + 1);
+        assert!(err.contains(&at) && err.contains("unexpected `1`"), "{err}");
     }
 }

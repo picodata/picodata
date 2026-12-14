@@ -2,8 +2,8 @@
 //!
 //! # Every case runs 2 times
 //! The first run of a case is discarded, the second reported.
-//! The first call into the frontend of a process pays its one-time initialization -
-//! the Pratt parser tables, the type system, the builtin-function registry.
+//! The first frontend call pays one-time initialization costs, including
+//! the type system and the builtin-function registry.
 
 use crate::common::bench_cases::{corpus, synthetic, BenchmarkCase};
 use crate::common::bench_env::synthetic_enabled;
@@ -21,6 +21,7 @@ pub struct Profile {
     pub unit: &'static str,
     /// What the `retained` column holds afterwards, e.g. `the filled raw AST`.
     pub retained: &'static str,
+    pub new_front: bool,
 }
 
 /// Which case set a case being profiled came from.
@@ -88,7 +89,7 @@ fn print_usage(profile: &Profile) {
 {example} — {about}
 
 USAGE:
-  cargo run --release --example {example} -- [OPTIONS]
+  cargo run --release -p sql-planner --example {example} -- [OPTIONS]
 
 SUITE (default: corpus only; SQL_BENCH_SYNTHETIC=1 adds the generated cases):
 
@@ -123,7 +124,7 @@ pub fn run(
     );
 
     if opts.run_synthetic {
-        let synthetic = synthetic();
+        let synthetic = synthetic(profile.new_front);
         run_suite(Suite::Synthetic, &synthetic, true, &measure_fn);
     }
 
@@ -203,7 +204,7 @@ fn dump_call_sites(
     case_name: &str,
     measure_fn: impl Fn(Suite, &BenchmarkCase, Recorder) -> Option<Stats>,
 ) {
-    let synthetic = synthetic();
+    let synthetic = synthetic(profile.new_front);
     let corpus = corpus();
     let found = synthetic
         .iter()

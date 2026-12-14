@@ -78,7 +78,7 @@ fn optimize_synthetic(c: &mut Criterion) {
     if !synthetic_enabled() {
         return;
     }
-    let cases = synthetic();
+    let cases = synthetic(false);
     run(
         c,
         cases,

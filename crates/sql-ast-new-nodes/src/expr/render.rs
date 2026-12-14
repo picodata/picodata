@@ -5,9 +5,6 @@
 //! the parentheses a query was written with, so the only way a rendered tree can
 //! re-parse into the same tree is for this module to put them back — which is
 //! what makes a rendering snapshot a test of tree *shape*.
-//!
-//! The tiers below mirror `EXPR_PRATT_PARSER` in `sql-ast-new-parser/src/expr/mod.rs`.
-//! The two must stay in sync, and the precedence tests are what enforces it.
 
 use std::fmt::{Display, Error, Formatter};
 
@@ -142,7 +139,6 @@ impl<'q, State: AstState<'q>> Render<'q, State> for ExprInner<'q, State> {
 /// Sections follow the operator-precedence table above.
 ///
 /// The derived [`Ord`] follows declaration order.
-/// The tiers mirror `EXPR_PRATT_PARSER` in `sql-ast-new-parser/src/expr/mod.rs`.
 #[allow(private_interfaces)]
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Precedence {
@@ -384,8 +380,8 @@ impl Display for Parameter {
     }
 }
 
-/// SQL spelling of a cast target as accepted by the grammar's
-/// [`CastTarget`](sql_ast_new_grammar::Rule::CastTarget) rule, where it differs
+/// SQL spelling of a cast target as accepted by the grammar's `CastTarget`
+/// rule, where it differs
 /// from [`CastType`]'s own [`Display`].
 struct CastTypeSql(CastType);
 
@@ -517,7 +513,7 @@ impl<'q, State: AstState<'q>> Render<'q, State> for Similar<'q, State> {
 /// rejected as a middle operand. So the walk descends through every operand the
 /// rendering leaves unparenthesized.
 ///
-/// Mirrors `BExpr` in `query.pest`: a symbol operator added there has to be
+/// Mirrors `BExpr` in the parser's `grammar.lalrpop`: a symbol operator added there has to be
 /// admitted here too.
 fn renders_as_bexpr<'q, State: AstState<'q>>(expr: &Expr<'q, State>) -> bool {
     // Anything binding at the postfix tier or tighter renders as a `CExpr` — a

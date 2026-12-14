@@ -582,12 +582,10 @@ test-rs-linux:
       - junit_pytest.xml
       - core*
       - target/nextest/ci/junit_sql.xml
-      - target/nextest/sql-lalr/junit_sql_lalr.xml
     reports:
       junit:
         - junit_pytest.xml
         - target/nextest/ci/junit_sql.xml
-        - target/nextest/sql-lalr/junit_sql_lalr.xml
 
 .test-py-linux_base:
   extends:

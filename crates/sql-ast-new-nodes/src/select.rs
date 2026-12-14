@@ -418,9 +418,8 @@ impl<'q> Render<'q, Raw> for SelectListElem<'q> {
 
 pub struct ProjectionExpr<'q, State: AstState<'q>> {
     expr: Expr<'q, State>,
-    /// Set by the parser after the element is built: the trailing alias is a
-    /// separate grammar rule, attached to the projection parsed just before it.
-    pub alias: Option<Ident>,
+    /// Explicit alias supplied when the projection is constructed.
+    alias: Option<Ident>,
     /// The name the expression suggests on its own, derived by the analyzer;
     /// see [`AstState::ProjNameT`].
     inferred_name: State::ProjNameT,

@@ -250,14 +250,7 @@ fn array_literal_unclosed_is_an_error() {
     assert_syntax_error!(
         expr_err("ARRAY[1"),
         "1:8: unexpected end of query, expected one of `]`",
-        @"
-    expression parsing error:  --> 1:8
-      |
-    1 | ARRAY[1
-      |        ^---
-      |
-      = expected Escape, And, Or, ConcatInfixOp, Add, Subtract, Modulo, Multiply, Divide, Eq, Gt, GtEq, Lt, LtEq, NotEq, IndexPostfix, CastPostfix, IsPostfix, or NotFlag
-    ");
+    );
 }
 
 //////////////////////////////// WindowFunction ////////////////////////////////
@@ -289,11 +282,7 @@ fn distinct_outside_aggregate_fails() {
 
 #[test]
 fn distinct_without_arguments_fails() {
-    assert_syntax_error!(
-        expr_err("count(DISTINCT )"),
-        "1:16: unexpected `)`",
-        @"expression parsing error: expression parsing stopped before: `(DISTINCT )`"
-    );
+    assert_syntax_error!(expr_err("count(DISTINCT )"), "1:16: unexpected `)`",);
 }
 
 #[test]
@@ -413,14 +402,8 @@ fn cast_postfix_array_bound_belongs_to_keyword_suffix() {
 fn cast_postfix_array_rejects_multidim() {
     // Multidimensional bracket typing is a DDL-only feature; `unsigned`
     // is a DDL-only domain type, not a cast target.
-    assert_syntax_error!(
-        expr_err("a::int[][]"),
-        "1:9: unexpected `[]`",
-        @"expression parsing error: expression parsing stopped before: `[]`");
-    assert_syntax_error!(
-        expr_err("a::unsigned[]"),
-        "1:4: unexpected `unsigned`",
-        @"expression parsing error: expression parsing stopped before: `::unsigned[]`");
+    assert_syntax_error!(expr_err("a::int[][]"), "1:9: unexpected `[]`",);
+    assert_syntax_error!(expr_err("a::unsigned[]"), "1:4: unexpected `unsigned`",);
 }
 
 #[test]
@@ -477,30 +460,12 @@ fn typed_literal_keeps_type_names_as_identifiers() {
 
 #[test]
 fn typed_literal_rejects() {
-    assert_syntax_error!(
-        expr_err("int 1"),
-        "1:5: unexpected `1`",
-        @"expression parsing error: expression parsing stopped before: `1`");
-    assert_syntax_error!(
-        expr_err("int $1"),
-        "1:5: unexpected `$1`",
-        @"expression parsing error: expression parsing stopped before: `$1`");
-    assert_syntax_error!(
-        expr_err("int[] '{1}'"),
-        "1:4: unexpected `[]`",
-        @"expression parsing error: expression parsing stopped before: `[] '{1}'`");
-    assert_syntax_error!(
-        expr_err("int array '{1}'"),
-        "1:5: unexpected `array`",
-        @"expression parsing error: expression parsing stopped before: `array '{1}'`");
-    assert_syntax_error!(
-        expr_err("int 'a' 'b'"),
-        "1:9: unexpected `'b'`",
-        @"expression parsing error: expression parsing stopped before: `'b'`");
-    assert_syntax_error!(
-        expr_err("intx 'a'"),
-        "1:6: unexpected `'a'`",
-        @"expression parsing error: expression parsing stopped before: `'a'`");
+    assert_syntax_error!(expr_err("int 1"), "1:5: unexpected `1`",);
+    assert_syntax_error!(expr_err("int $1"), "1:5: unexpected `$1`",);
+    assert_syntax_error!(expr_err("int[] '{1}'"), "1:4: unexpected `[]`",);
+    assert_syntax_error!(expr_err("int array '{1}'"), "1:5: unexpected `array`",);
+    assert_syntax_error!(expr_err("int 'a' 'b'"), "1:9: unexpected `'b'`",);
+    assert_syntax_error!(expr_err("intx 'a'"), "1:6: unexpected `'a'`",);
 }
 
 #[test]
@@ -696,7 +661,6 @@ fn between_without_and_fails() {
     assert_syntax_error!(
         expr_err("a BETWEEN 1"),
         "1:12: unexpected end of query, expected one of `AND`",
-        @"expression parsing error: expression parsing stopped before: `BETWEEN 1`"
     );
 }
 
@@ -705,7 +669,6 @@ fn between_without_and_under_or_fails() {
     assert_syntax_error!(
         expr_err("a BETWEEN 1 OR b"),
         "1:13: unexpected `OR`, expected one of `AND`",
-        @"expression parsing error: expression parsing stopped before: `BETWEEN 1 OR b`"
     );
 }
 
@@ -715,7 +678,6 @@ fn between_middle_like_fails() {
     assert_syntax_error!(
         expr_err("a BETWEEN b LIKE c AND d"),
         "1:13: unexpected `LIKE`, expected one of `AND`",
-        @"expression parsing error: expression parsing stopped before: `BETWEEN b LIKE c AND d`"
     );
 }
 
@@ -724,14 +686,6 @@ fn between_without_and_in_paren_fails() {
     assert_syntax_error!(
         expr_err("(1 BETWEEN 2) AND true"),
         "1:13: unexpected `)`, expected one of `AND`",
-        @"
-    expression parsing error:  --> 1:13
-      |
-    1 | (1 BETWEEN 2) AND true
-      |             ^---
-      |
-      = expected EOI, ConcatInfixOp, Add, Subtract, Modulo, Multiply, Divide, Eq, Gt, GtEq, Lt, LtEq, NotEq, IndexPostfix, or CastPostfix
-    "
     );
 }
 
@@ -740,7 +694,6 @@ fn between_without_and_in_func_call_fails() {
     assert_syntax_error!(
         expr_err("abs(1 BETWEEN 2)"),
         "1:16: unexpected `)`, expected one of `AND`",
-        @"expression parsing error: expression parsing stopped before: `(1 BETWEEN 2)`"
     );
 }
 
@@ -749,14 +702,6 @@ fn between_without_and_in_cast_arg_fails() {
     assert_syntax_error!(
         expr_err("CAST(1 BETWEEN 2 AS int)"),
         "1:18: unexpected `AS`, expected one of `AND`",
-        @"
-    expression parsing error:  --> 1:18
-      |
-    1 | CAST(1 BETWEEN 2 AS int)
-      |                  ^---
-      |
-      = expected ConcatInfixOp, Add, Subtract, Modulo, Multiply, Divide, Eq, Gt, GtEq, Lt, LtEq, or NotEq
-    "
     );
 }
 
@@ -765,7 +710,6 @@ fn between_without_and_in_index_fails() {
     assert_syntax_error!(
         expr_err("a[1 BETWEEN 2]"),
         "1:14: unexpected `]`, expected one of `AND`",
-        @"expression parsing error: expression parsing stopped before: `[1 BETWEEN 2]`"
     );
 }
 
@@ -774,14 +718,6 @@ fn between_without_and_in_case_condition_fails() {
     assert_syntax_error!(
         expr_err("CASE WHEN 1 BETWEEN 2 THEN 3 END"),
         "1:23: unexpected `THEN`, expected one of `AND`",
-        @"
-    expression parsing error:  --> 1:23
-      |
-    1 | CASE WHEN 1 BETWEEN 2 THEN 3 END
-      |                       ^---
-      |
-      = expected ConcatInfixOp, Add, Subtract, Modulo, Multiply, Divide, Eq, Gt, GtEq, Lt, LtEq, or NotEq
-    "
     );
 }
 
@@ -790,14 +726,6 @@ fn between_without_and_in_case_search_fails() {
     assert_syntax_error!(
         expr_err("CASE 1 BETWEEN 2 WHEN true THEN 3 END"),
         "1:18: unexpected `WHEN`, expected one of `AND`",
-        @"
-    expression parsing error:  --> 1:18
-      |
-    1 | CASE 1 BETWEEN 2 WHEN true THEN 3 END
-      |                  ^---
-      |
-      = expected ConcatInfixOp, Add, Subtract, Modulo, Multiply, Divide, Eq, Gt, GtEq, Lt, LtEq, or NotEq
-    "
     );
 }
 
@@ -806,7 +734,6 @@ fn between_without_and_in_trim_fails() {
     assert_syntax_error!(
         expr_err("TRIM('x' BETWEEN 'y' FROM name)"),
         "1:22: unexpected `FROM`, expected one of `AND`",
-        @"expression parsing error: expression parsing stopped before: `('x' BETWEEN 'y' FROM name)`"
     );
 }
 
@@ -815,14 +742,6 @@ fn between_without_and_in_substring_fails() {
     assert_syntax_error!(
         expr_err("SUBSTRING(s FROM 1 BETWEEN 2)"),
         "1:29: unexpected `)`, expected one of `AND`",
-        @"
-    expression parsing error:  --> 1:29
-      |
-    1 | SUBSTRING(s FROM 1 BETWEEN 2)
-      |                             ^---
-      |
-      = expected EOI, ConcatInfixOp, Add, Subtract, Modulo, Multiply, Divide, Eq, Gt, GtEq, Lt, LtEq, NotEq, IndexPostfix, or CastPostfix
-    "
     );
 }
 
@@ -1059,14 +978,6 @@ fn dql_with_dangling_between_fails() {
     assert_syntax_error!(
         parse_error("SELECT a FROM t WHERE a BETWEEN 1"),
         "1:34: unexpected end of query, expected one of `AND`",
-        @"
-    rule parsing error:  --> 1:34
-      |
-    1 | SELECT a FROM t WHERE a BETWEEN 1
-      |                                  ^---
-      |
-      = expected ConcatInfixOp, Add, Subtract, Modulo, Multiply, Divide, Eq, Gt, GtEq, Lt, LtEq, NotEq, IndexPostfix, or CastPostfix
-    "
     );
 }
 
@@ -1075,13 +986,5 @@ fn dql_with_dangling_between_in_projection_fails() {
     assert_syntax_error!(
         parse_error("SELECT 1 BETWEEN 2 FROM t"),
         "1:20: unexpected `FROM`, expected one of `AND`",
-        @"
-    rule parsing error:  --> 1:20
-      |
-    1 | SELECT 1 BETWEEN 2 FROM t
-      |                    ^---
-      |
-      = expected ConcatInfixOp, Add, Subtract, Modulo, Multiply, Divide, Eq, Gt, GtEq, Lt, LtEq, or NotEq
-    "
     );
 }

@@ -44,7 +44,7 @@ use sql_ir::ir::aggregates::AggregateKind;
 use crate::expr::Expr;
 use crate::multiset::OrderBy;
 use crate::rendering::{raw_display, Render};
-use crate::{write_quoted_sql_ident, Analyzed, AstState, Ident, Raw};
+use crate::{write_quoted_sql_ident, Analyzed, AstState, Ident};
 
 /// Window function invocation: `name(args) [FILTER (WHERE expr)] OVER window`.
 pub struct WindowFunction<'q, State: AstState<'q>> {
@@ -348,12 +348,6 @@ impl<'q, State: AstState<'q>> Render<'q, State> for FrameBound<'q, State> {
 
 #[derive(Default)]
 pub struct NamedWindows<'q, State: AstState<'q>>(pub Vec<NamedWindow<'q, State>>);
-
-impl NamedWindows<'_, Raw> {
-    pub fn empty() -> Self {
-        Self(vec![])
-    }
-}
 
 impl<'q, State: AstState<'q>> Render<'q, State> for NamedWindows<'q, State> {
     fn render<'a>(

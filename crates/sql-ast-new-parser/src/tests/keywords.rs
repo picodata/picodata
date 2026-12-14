@@ -1,43 +1,34 @@
-//! Keyword coverage for the whole grammar.
+//! Keyword coverage for the whole lexer.
 //!
 //! # Why this module exists
-//! `query.pest` is scannerless: there is no lexer to split the input into
-//! tokens, so every keyword literal has to establish its own right-hand
-//! boundary with `KwEnd` — the grammar's zero-width
-//! `&IdentifierInapplicableSymbol` lookahead. A literal that forgets the guard
-//! matches the *prefix* of a longer word, and because PEG never backtracks into
-//! an alternative that already succeeded, the damage surfaces far from the
-//! keyword: `SELECT distinct_x FROM t` used to fail with "expected EOI or
-//! MultisetInner" because `DISTINCT` ate the first eight characters of a column
-//! name.
-//!
-//! That failure mode is invisible to per-form tests — each one spells its
-//! keyword correctly. It only shows up when the *whole keyword set* is swept, so
-//! the sweep lives here rather than being scattered across the parser modules.
+//! A keyword token that also matched the prefix of a longer word, or a
+//! reserved word that the rendering writes bare, breaks queries far from the
+//! keyword. That failure mode is invisible to per-form tests — each one spells
+//! its keyword correctly. It only shows up when the *whole keyword set* is
+//! swept, so the sweep lives here rather than being scattered across the
+//! parser modules.
 //!
 //!
 //! # What is checked
-//! Two halves, mirroring the grammar's two mechanisms.
+//! Two halves, mirroring the two kinds of keywords.
 //!
-//! * The `Keyword` list is the *reservation* mechanism: it is what
-//!   `RegularIdentifier` consults to refuse a bare keyword as a column name.
+//! * [`RESERVED_WORDS`] is the *reservation* list: the lexer reads each as a
+//!   keyword no identifier can be, and the rendering quotes it.
 //!   [`reserved_words_are_refused_bare_and_kept_when_suffixed`] drives every
-//!   entry of that list through both directions, and needs no table — the cases
-//!   are generated from the grammar text.
-//! * The keyword literals inside the syntax rules are the *token* mechanism.
-//!   Those need a hand-written position each, so [`SYNTAX_KEYWORDS`] pairs every
-//!   one with a query that spells it and a query that glues word characters onto
-//!   it.
+//!   entry through both directions, and
+//!   [`reserved_words_are_the_lexer_keywords`] holds the list to the lexer.
+//! * The words the grammar spells need a hand-written position each, so
+//!   [`SYNTAX_KEYWORDS`] pairs every one with a query that spells it and a
+//!   query that glues word characters onto it.
 //!
-//! Both halves are gated on the grammar source by
-//! [`syntax_keyword_table_covers_the_grammar`], so a keyword added to
-//! `query.pest` fails this module until it is given a case.
+//! [`syntax_keyword_table_covers_the_grammar`] gates the table on the lexer
+//! and the grammar sources, so a keyword added there fails this module until it
+//! is given a case.
 
 use std::collections::BTreeSet;
 
-use pest::Parser;
-use sql_ast_new_grammar::{PairParser, Rule, GRAMMAR_SOURCE};
 use sql_ast_new_nodes::rendering::normalize_whitespace;
+use sql_ast_new_nodes::RESERVED_WORDS;
 
 use super::parse;
 
@@ -52,53 +43,96 @@ fn render(query: &str) -> Result<String, String> {
 
 //////////////////////////////// Grammar scan ////////////////////////////////
 
-/// Every `^"..."` literal of `query.pest`, split by the mechanism it serves:
-/// `(reserved, syntax)` — the entries of the `Keyword` list, and the literals
-/// spelled by the syntax rules.
-///
-/// Comment lines are skipped (the `Keyword` list documents its ordering rule
-/// with `^"in"`/`^"insert"` examples), and so are the punctuation literals
-/// `^"("`, `^")"` and `^","`, which are not keywords.
-fn grammar_keywords() -> (BTreeSet<String>, BTreeSet<String>) {
-    let (mut reserved, mut syntax) = (BTreeSet::new(), BTreeSet::new());
-    let mut in_keyword_list = false;
+const LEXER_SOURCE: &str = include_str!("../lalr/lexer.rs");
+const GRAMMAR_SOURCE: &str = include_str!("../lalr/grammar.lalrpop");
+const ACTIONS_SOURCE: &str = include_str!("../lalr/mod.rs");
 
-    for line in GRAMMAR_SOURCE.lines() {
-        let trimmed = line.trim_start();
-        if trimmed.starts_with("//") {
-            continue;
-        }
-        if trimmed.starts_with("Keyword =") {
-            in_keyword_list = true;
-        }
+fn is_word(word: &str) -> bool {
+    !word.is_empty()
+        && word
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+}
 
-        let mut rest = line;
-        while let Some(start) = rest.find("^\"") {
-            let after = &rest[start + 2..];
-            let Some(end) = after.find('"') else { break };
-            let literal = &after[..end];
-            rest = &after[end + 1..];
+/// The words between `open` and the next `"` of every occurrence of `open`.
+fn quoted_after<'a>(source: &'a str, open: &'static str) -> impl Iterator<Item = &'a str> {
+    source
+        .split(open)
+        .skip(1)
+        .filter_map(|rest| rest.split('"').next())
+        .filter(|word| is_word(word))
+}
 
-            let is_word = !literal.is_empty()
-                && literal
-                    .chars()
-                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
-            if !is_word {
-                continue;
-            }
-            if in_keyword_list {
-                reserved.insert(literal.to_string());
-            } else {
-                syntax.insert(literal.to_string());
-            }
-        }
+/// Lexer keyword tokens split into reserved words and words with grammar uses.
+fn lexer_keywords(source: &str) -> (BTreeSet<String>, BTreeSet<String>) {
+    let token_word = |args: &str| {
+        let (word, _) = args.trim_start().strip_prefix("b\"")?.split_once('"')?;
+        is_word(word).then(|| word.to_owned())
+    };
+    let (reserved_section, _) = source
+        .split_once("// Words with a meaning in some places")
+        .expect("the lexer marks the end of its reserved words");
+    let reserved = reserved_section
+        .split("#[token(")
+        .skip(1)
+        .filter_map(token_word)
+        .collect();
 
-        if in_keyword_list && trimmed == "}" {
-            in_keyword_list = false;
+    let mut syntax = BTreeSet::new();
+    let mut pending = Vec::new();
+    for attribute in source.split("#[token(").skip(1) {
+        let (args, rest) = attribute
+            .split_once(")]")
+            .expect("lexer token attributes end with `)]`");
+        pending.extend(token_word(args));
+        // Several token attributes can belong to the same variant.
+        let variant = rest
+            .lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty() && !line.starts_with("//") && !line.starts_with("#["));
+        match variant {
+            Some("Reserved,") => pending.clear(),
+            Some(_) => syntax.extend(pending.drain(..)),
+            None => {}
         }
     }
+    (reserved, syntax)
+}
+
+fn grammar_keywords() -> (BTreeSet<String>, BTreeSet<String>) {
+    let (reserved, mut syntax) = lexer_keywords(LEXER_SOURCE);
+    let type_names = LEXER_SOURCE
+        .split("#[regex(b\"")
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .expect("the lexer spells the type names in one regex");
+    syntax.extend(type_names.split('|').map(str::to_owned));
+    for source in [LEXER_SOURCE, GRAMMAR_SOURCE, ACTIONS_SOURCE] {
+        syntax.extend(quoted_after(source, "eq_ignore_ascii_case(\"").map(str::to_owned));
+    }
+    // OPTION names and values, read off the actions but their tests.
+    let actions = ACTIONS_SOURCE
+        .split("#[cfg(test)]\nmod tests")
+        .next()
+        .unwrap_or_default();
+    syntax.extend(quoted_after(actions, "(\"").map(str::to_owned));
+    syntax.extend(
+        actions
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix('"'))
+            .filter_map(|line| line.split_once("\" => "))
+            .map(|(word, _)| word)
+            .filter(|word| is_word(word))
+            .map(str::to_owned),
+    );
 
     (reserved, syntax)
+}
+
+#[test]
+fn lexer_keyword_scan_handles_multiline_tokens() {
+    let wrapped = LEXER_SOURCE.replace("#[token(b\"", "#[token(\n        b\"");
+    assert_eq!(lexer_keywords(&wrapped), lexer_keywords(LEXER_SOURCE));
 }
 
 #[test]
@@ -106,28 +140,46 @@ fn grammar_scan_finds_both_keyword_sets() {
     let (reserved, syntax) = grammar_keywords();
 
     // Guards against a silently empty sweep: if the scan ever stops matching
-    // the grammar's shape, every other test here would vacuously pass.
+    // the sources' shape, every other test here would vacuously pass.
     assert!(
         reserved.len() > 50,
-        "the `Keyword` list scan collapsed, found only {reserved:?}"
+        "the reserved-word scan collapsed, found only {reserved:?}"
     );
     assert!(
         syntax.len() > 80,
-        "the syntax-rule scan collapsed, found only {syntax:?}"
+        "the syntax-word scan collapsed, found only {syntax:?}"
     );
     // The two halves are distinguished, not merged: `select` is reserved *and*
-    // spelled by a rule, while `preceding` is only ever spelled by a rule.
+    // spelled by a rule, `preceding` is only spelled by a rule, and `table` is
+    // only reserved.
     assert!(reserved.contains("select") && syntax.contains("select"));
     assert!(!reserved.contains("preceding") && syntax.contains("preceding"));
-    // Comment text and punctuation stay out.
-    assert!(!reserved.contains("insert") && !syntax.contains("insert"));
-    assert!(!syntax.contains("("));
+    assert!(reserved.contains("table") && !syntax.contains("table"));
+    for word in [
+        "int8",
+        "unbounded",
+        "leader",
+        "ro_to_rw",
+        "sql_vdbe_opcode_max",
+    ] {
+        assert!(syntax.contains(word), "{word} is missing from {syntax:?}");
+    }
+}
+
+/// The reserved section of the lexer and [`RESERVED_WORDS`] name the same
+/// words: a word only the lexer reserves would be rendered bare and not parse
+/// back, a word only the list holds would be quoted for nothing.
+#[test]
+fn reserved_words_are_the_lexer_keywords() {
+    let (reserved, _) = grammar_keywords();
+    let listed: BTreeSet<String> = RESERVED_WORDS.iter().map(|w| (*w).to_owned()).collect();
+    assert_eq!(reserved, listed);
 }
 
 //////////////////////////////// Reserved words ////////////////////////////////
 
-/// Reserved words that are *also* complete expressions: they sit in the
-/// `Keyword` list, so they cannot name a column, yet a rule spells each of them
+/// Reserved words that are *also* complete expressions: they sit in
+/// [`RESERVED_WORDS`], so they cannot name a column, yet a rule spells each of them
 /// as a value, so `SELECT <word> FROM t` is a legal query. Every other reserved
 /// word must be refused in that position.
 const RESERVED_WORDS_THAT_ARE_EXPRESSIONS: &[&str] = &[
@@ -142,14 +194,14 @@ const RESERVED_WORDS_THAT_ARE_EXPRESSIONS: &[&str] = &[
     "localtimestamp",
 ];
 
-/// The reservation mechanism, in both directions, for every entry of the
-/// grammar's `Keyword` list.
+/// The reservation mechanism, in both directions, for every entry of
+/// [`RESERVED_WORDS`].
 ///
 /// *Bare*: the word alone is not a column name (except for the handful that are
 /// expressions in their own right).
 ///
 /// *Suffixed*: gluing word characters onto the keyword yields an ordinary
-/// identifier. This is the direction that catches a missing `KwEnd`, and it
+/// identifier. This is the direction that catches a token matching a prefix, and it
 /// catches it for the entire keyword set at once.
 #[test]
 fn reserved_words_are_refused_bare_and_kept_when_suffixed() {
@@ -205,7 +257,7 @@ enum Parses {
 
 /// One keyword as a syntax rule spells it.
 struct SyntaxKeyword {
-    /// The `query.pest` literals this row accounts for. A literal spelled by
+    /// The words of the lexer and the grammar this row accounts for. A word spelled by
     /// several rules (`as`, `by`, `from`, ...) is exercised once, in the
     /// position where gluing is most likely to be absorbed silently.
     covers: &'static [&'static str],
@@ -251,9 +303,7 @@ const SYNTAX_KEYWORDS: &[SyntaxKeyword] = &[
         glued_reads_as: Parses::As("SELECT distinct_x FROM t"),
     },
     SyntaxKeyword {
-        // `FunctionArgs` spells the same keyword as `(Distinct ~ W)?`, with the
-        // whitespace *inside* the optional group — the shape `SelectList` does
-        // not have, and the reason the two positions are exercised separately.
+        // Cover DISTINCT in function arguments as well as in the select list.
         covers: &["distinct"],
         used: "SELECT count(DISTINCT a) FROM t",
         renders: Parses::As("SELECT count(DISTINCT a) FROM t"),
@@ -687,7 +737,8 @@ const SYNTAX_KEYWORDS: &[SyntaxKeyword] = &[
         glued_reads_as: Parses::As("SELECT nullx FROM t"),
     },
     SyntaxKeyword {
-        covers: &["e"],
+        // The exponent of a number, not a keyword.
+        covers: &[],
         used: "SELECT 1e3 FROM t",
         renders: Parses::As("SELECT 1e3 FROM t"),
         glued: "SELECT 1ex FROM t",
@@ -904,6 +955,27 @@ const SYNTAX_KEYWORDS: &[SyntaxKeyword] = &[
         glued_reads_as: Parses::Not,
     },
     SyntaxKeyword {
+        covers: &["int2"],
+        used: "SELECT a::int2 FROM t",
+        renders: Parses::As("SELECT a::int FROM t"),
+        glued: "SELECT a::int2x FROM t",
+        glued_reads_as: Parses::Not,
+    },
+    SyntaxKeyword {
+        covers: &["int4"],
+        used: "SELECT a::int4 FROM t",
+        renders: Parses::As("SELECT a::int FROM t"),
+        glued: "SELECT a::int4x FROM t",
+        glued_reads_as: Parses::Not,
+    },
+    SyntaxKeyword {
+        covers: &["int8"],
+        used: "SELECT a::int8 FROM t",
+        renders: Parses::As("SELECT a::int FROM t"),
+        glued: "SELECT a::int8x FROM t",
+        glued_reads_as: Parses::Not,
+    },
+    SyntaxKeyword {
         covers: &["integer"],
         used: "SELECT a::integer FROM t",
         renders: Parses::As("SELECT a::int FROM t"),
@@ -1005,9 +1077,9 @@ fn syntax_keywords_parse_used_and_are_never_matched_when_glued() {
     );
 }
 
-/// The completeness gate. A keyword literal added to `query.pest` without a
-/// [`SYNTAX_KEYWORDS`] row fails here, and a row naming a literal the grammar no
-/// longer spells fails here too.
+/// The completeness gate. A word added to the lexer or the grammar without a
+/// [`SYNTAX_KEYWORDS`] row fails here, and a row naming a word they no longer
+/// spell fails here too.
 #[test]
 fn syntax_keyword_table_covers_the_grammar() {
     let (_, syntax) = grammar_keywords();
@@ -1039,67 +1111,99 @@ fn syntax_keyword_table_covers_the_grammar() {
 //////////////////////////////// Boundary diagnostics ////////////////////////////////
 
 fn parse_error(query: &str) -> String {
-    PairParser::parse(Rule::Command, query)
-        .expect_err("expected a parsing failure")
+    parse(query)
+        .err()
+        .expect("expected a parsing failure")
         .to_string()
 }
 
-/// The shape of a boundary diagnosis: pest reports the guard rule itself, at
-/// the character that failed to end the token.
+/// A number or a parameter glued to a word is one junk token, not the number
+/// and an alias.
 #[test]
 fn boundary_failures_point_at_the_glued_character() {
-    insta::assert_snapshot!(parse_error("SELECT $1and FROM t"), @"
-     --> 1:10
-      |
-    1 | SELECT $1and FROM t
-      |          ^---
-      |
-      = expected IdentifierInapplicableSymbol
-    ");
-    insta::assert_snapshot!(parse_error("SELECT 1and FROM t"), @"
-     --> 1:9
-      |
-    1 | SELECT 1and FROM t
-      |         ^---
-      |
-      = expected IdentifierInapplicableSymbol
-    ");
+    for (query, col, message) in [
+        ("SELECT $1and FROM t", 10, "trailing junk after parameter"),
+        (
+            "SELECT 1and FROM t",
+            9,
+            "trailing junk after numeric literal",
+        ),
+    ] {
+        let err = parse_error(query);
+        assert!(
+            err.contains(&format!("--> 1:{col}")) && err.contains(message),
+            "{err}"
+        );
+    }
 }
 
-/// Where a glued keyword has no identifier reading to fall back to, the
-/// rejection must still come *from the boundary* rather than from whatever rule
-/// happens to fail downstream. Dropping a token's `KwEnd` leaves the query
-/// rejected either way, so only this check tells the two apart — one entry per
-/// guarded rule family.
+/// Where a glued keyword has no identifier reading to fall back to, the lexer
+/// still reads the glued word as one identifier, and the rejection names it
+/// rather than whatever fails downstream of a keyword read off its prefix.
 #[test]
 fn rejections_without_an_identifier_reading_come_from_the_boundary() {
-    let queries = [
-        "SELECT a FROM t UNION ALLx SELECT b FROM u",
-        "SELECT a FROM t ORDER BY a ASCx",
-        "SELECT a FROM t ORDER BY a DESCx",
-        "SELECT a FROM t ORDER BY a NULLS FIRSTx",
-        "SELECT a FROM t ORDER BY a NULLS LASTx",
-        "SELECT a FROM t LIMIT ALLx",
-        "SELECT a FROM t OPTION (read_preference = leaderx)",
-        "SELECT a FROM t OPTION (read_preference = replicax)",
-        "SELECT a FROM t OPTION (read_preference = anyx)",
-        "SELECT a FROM t OPTION (forward = onx)",
-        "SELECT a FROM t OPTION (forward = offx)",
-        "SELECT a FROM t OPTION (forward = ro_to_rwx)",
-        "SELECT sum(a) OVER (ROWS UNBOUNDED PRECEDINGx) FROM t",
-        "SELECT sum(a) OVER (ROWS 1 PRECEDINGx) FROM t",
-        "SELECT sum(a) OVER (ROWS CURRENT ROWx) FROM t",
-        "SELECT sum(a) OVER (ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWINGx) FROM t",
-        "SELECT sum(a) OVER (ROWS BETWEEN CURRENT ROW AND 1 FOLLOWINGx) FROM t",
-        "SELECT CASE WHEN a THEN 1 ENDx FROM t",
-        "SELECT a::intx FROM t",
+    let cases = [
+        (
+            "SELECT a FROM t UNION ALLx SELECT b FROM u",
+            "unexpected `ALLx`",
+        ),
+        ("SELECT a FROM t ORDER BY a ASCx", "unexpected `ASCx`"),
+        ("SELECT a FROM t ORDER BY a DESCx", "unexpected `DESCx`"),
+        (
+            "SELECT a FROM t ORDER BY a NULLS FIRSTx",
+            "unexpected `FIRSTx`",
+        ),
+        (
+            "SELECT a FROM t ORDER BY a NULLS LASTx",
+            "unexpected `LASTx`",
+        ),
+        ("SELECT a FROM t LIMIT ALLx", "unexpected `ALLx`"),
+        (
+            "SELECT sum(a) OVER (ROWS UNBOUNDED PRECEDINGx) FROM t",
+            "unexpected `PRECEDINGx`",
+        ),
+        (
+            "SELECT sum(a) OVER (ROWS 1 PRECEDINGx) FROM t",
+            "unexpected `PRECEDINGx`",
+        ),
+        (
+            "SELECT sum(a) OVER (ROWS CURRENT ROWx) FROM t",
+            "unexpected `ROWx`",
+        ),
+        (
+            "SELECT sum(a) OVER (ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWINGx) FROM t",
+            "unexpected `FOLLOWINGx`",
+        ),
+        (
+            "SELECT sum(a) OVER (ROWS BETWEEN CURRENT ROW AND 1 FOLLOWINGx) FROM t",
+            "unexpected `FOLLOWINGx`",
+        ),
+        ("SELECT CASE WHEN a THEN 1 ENDx FROM t", "unexpected `ENDx`"),
+        ("SELECT a::intx FROM t", "unexpected `intx`"),
     ];
+    let options = [
+        "read_preference = leaderx",
+        "read_preference = replicax",
+        "read_preference = anyx",
+        "forward = onx",
+        "forward = offx",
+        "forward = ro_to_rwx",
+    ];
+    let options = options.map(|option| {
+        let name = option.split(' ').next().unwrap_or_default();
+        (
+            format!("SELECT a FROM t OPTION ({option})"),
+            format!("invalid value of OPTION parameter `{name}`"),
+        )
+    });
 
-    let failures: Vec<String> = queries
+    let failures: Vec<String> = cases
         .iter()
-        .map(|query| (query, parse_error(query)))
-        .filter(|(_, err)| !err.contains("expected IdentifierInapplicableSymbol"))
-        .map(|(query, err)| format!("`{query}` was not rejected by the boundary:\n{err}"))
+        .map(|(query, expected)| ((*query).to_owned(), (*expected).to_owned()))
+        .chain(options)
+        .map(|(query, expected)| (parse_error(&query), query, expected))
+        .filter(|(err, _, expected)| !err.contains(expected.as_str()))
+        .map(|(err, query, expected)| format!("`{query}`: expected `{expected}`, got:\n{err}"))
         .collect();
 
     assert!(
@@ -1111,8 +1215,8 @@ fn rejections_without_an_identifier_reading_come_from_the_boundary() {
 }
 
 /// A keyword glued to an *operand* rather than to a word still reads as the
-/// keyword: `KwEnd` is a boundary, not a whitespace requirement, which is what
-/// lets `(true)and(false)` parse the way PostgreSQL's lexer makes it parse.
+/// keyword: the lexer splits the tokens, which is what lets `(true)and(false)`
+/// parse the way PostgreSQL's lexer makes it parse.
 #[test]
 fn boundaries_do_not_require_whitespace() {
     let cases = [

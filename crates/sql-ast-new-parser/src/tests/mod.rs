@@ -1,4 +1,3 @@
-//! Feature tests use Pest by default and LALRPOP with the `lalr` feature.
 //! Render helpers check that reparsing and rendering again produces the same SQL.
 //! Precedence tests compare AST structure for bare and parenthesized expressions.
 
@@ -29,9 +28,6 @@ use sql_ast_new_nodes::{Node, Raw};
 
 use crate::AstResult;
 
-#[cfg(feature = "lalr")]
-use crate::lalr::parse;
-#[cfg(not(feature = "lalr"))]
 use crate::parse;
 
 /// Render `query`, re-parse that rendering and render it again; the two

@@ -356,3 +356,15 @@ fn having_parameter() {
         @r#"semantic error: column "t1.a" must appear in the GROUP BY clause or be used in an aggregate function"#
     );
 }
+
+/// A bare carriage return ends a name, as in PostgreSQL: `foo<CR>bar` reads
+/// column `foo` under the alias `bar`. Only the quoted spelling reads the
+/// column whose name holds the carriage return.
+#[test]
+fn bare_carriage_return_ends_a_name() {
+    let cte = "WITH t(foo, \"foo\rbar\") AS (VALUES (1, 'x'))";
+    insta::assert_snapshot!(analyzed(&format!("{cte} SELECT foo\rbar FROM t"), &[]),
+        @"WITH t (foo, \"foo\rbar\") AS (VALUES (1::int, 'x'::text)) SELECT t.foo::int AS bar FROM t");
+    insta::assert_snapshot!(analyzed(&format!("{cte} SELECT \"foo\rbar\" FROM t"), &[]),
+        @"WITH t (foo, \"foo\rbar\") AS (VALUES (1::int, 'x'::text)) SELECT t.\"foo\rbar\"::text FROM t");
+}

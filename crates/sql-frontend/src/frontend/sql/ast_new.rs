@@ -4,13 +4,13 @@
 //! seam that plugs them into the frontend:
 //!
 //! ```text
-//!   sql-ast-new-grammar        query.pest, PairParser, Rule
-//!        ^             ^
-//!        |             |
-//!   sql-ast-new-nodes  |       the tree, its rendering, the shared AstErr
-//!        ^        ^    |
-//!        |        |    |
+//!   sql-ast-new-nodes          the tree, its rendering, the shared AstErr
+//!        ^        ^
+//!        |        |
 //!        |     sql-ast-new-parser        &str -> AbstractSyntaxTree<Raw>
+//!        |        |                      (Logos + LALRPOP)
+//!        |        v
+//!        |     sql-ast-new-grammar       the step budget of a parse
 //!        |
 //!   sql-ast-new-analyzer                 AbstractSyntaxTree<Raw> -> <Analyzed>
 //!
@@ -38,8 +38,6 @@ use crate::frontend::sql::Ast;
 use crate::ir::metadata::Metadata;
 use crate::ir::types::DerivedType;
 
-use super::dql_parser;
-
 pub(in crate::frontend::sql) use sql_ast_new_nodes::AnalyzedAst;
 pub use sql_ast_new_nodes::{AbstractSyntaxTree, Analyzed, Raw, RawAst};
 
@@ -48,7 +46,7 @@ impl<'q> Ast<'q> for AbstractSyntaxTree<'q, Raw> {
 
     /// Parse `query` into a raw AST.
     fn new(query: &'q str) -> Result<Self, SbroadError> {
-        dql_parser::parse(query).map_err(SbroadError::from)
+        sql_ast_new_parser::parse(query).map_err(SbroadError::from)
     }
 
     /// Consume the raw tree and produce the analyzed one: names resolved

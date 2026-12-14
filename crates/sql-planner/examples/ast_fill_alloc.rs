@@ -1,27 +1,21 @@
-//! Deterministic heap-allocation profile of AST fill, over the exact synthetic +
-//! corpus cases from `benches/`.
+//! Heap-allocation profile of AST fill for the benchmark corpus and synthetic cases.
 //!
-//! Profile [`AbstractSyntaxTree::new`] (use `__bench_ast_new` for new AST):
-//!   cargo run --release --example ast_fill_alloc                       # corpus only
-//!   cargo run --release --example ast_fill_alloc -- -d                 # + one line per corpus query
-//!   SQL_BENCH_SYNTHETIC=1 cargo run --release --example ast_fill_alloc # corpus + synthetic
+//! Run with the new frontend.
 //!
-//! Synthetic (11 generated cases) always prints per case.
-//! The corpus (91 real statements) prints only its aggregate total
-//! unless `--detailed` (`-d`) is given.
+//! ```sh
+//! cargo run --release -p sql-planner --features new_front --example ast_fill_alloc
+//! ```
 //!
-//! Call-site mode — writes `dhat-ast_fill_alloc-<case>.json` (in the current
-//! directory) for the DHAT viewer
-//! Use (<https://nnethercote.github.io/dh_view/dh_view.html>) to see *where*
-//! frontend allocates for one case:
-//!   cargo run --release --example ast_fill_alloc -- --dump <case_name>
+//! Omit `--features new_front` to profile the old frontend. Set `SQL_BENCH_SYNTHETIC=1`
+//! to include the synthetic cases. Pass `-- -d` to print one row per corpus query.
 //!
-//! Use `__bench_ast_new` feature for measuring new frontend.
+//! Pass `-- --dump <case_name>` to write `dhat-ast_fill_alloc-<case>.json` for the
+//! [DHAT viewer](https://nnethercote.github.io/dh_view/dh_view.html).
 
-#[cfg(not(feature = "__bench_ast_new"))]
+#[cfg(not(feature = "new_front"))]
 use sql_frontend::frontend::sql::ast::AbstractSyntaxTree;
 
-#[cfg(feature = "__bench_ast_new")]
+#[cfg(feature = "new_front")]
 use sql_frontend::frontend::sql::ast_new::RawAst as AbstractSyntaxTree;
 
 use sql_frontend::frontend::sql::Ast;
@@ -38,6 +32,7 @@ static ALLOC: CountingAlloc<dhat::Alloc> = CountingAlloc(dhat::Alloc);
 
 fn main() {
     let profile = Profile {
+        new_front: cfg!(feature = "new_front"),
         example: "ast_fill_alloc",
         about: "deterministic heap-allocation profile of AST fill",
         unit: "AbstractSyntaxTree::new",

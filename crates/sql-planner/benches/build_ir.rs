@@ -89,7 +89,7 @@ fn bench_build_ir_synthetic(c: &mut Criterion) {
     if !synthetic_enabled() {
         return;
     }
-    let cases = synthetic();
+    let cases = synthetic(false);
     build_ir_cases(
         c,
         cases,

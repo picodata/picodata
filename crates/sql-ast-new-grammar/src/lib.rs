@@ -1,13 +1,6 @@
-//! The pest grammar, and the only place `query.pest` is compiled.
-//!
-//! [`PairParser`] and the generated [`Rule`] enum are a leaf below every stage
-//! of the new SQL AST: `sql-ast-new-parser` drives the whole grammar, and
-//! `sql-ast-new-nodes` reaches for exactly one rule — `Rule::RegularIdentifier`,
-//! which `Ident`'s rendering probes to decide whether an identifier can be
-//! written bare. Probing the grammar rather than restating its character
-//! classes is what keeps the two from drifting.
-//!
-//! The Pest and LALRPOP parsers share the configuration for [`ParseBudget`].
+//! The step budget of a query parse: [`ParseBudget`] for the LALRPOP parser of
+//! `sql-ast-new-parser`, [`parse_limited`] for the pest grammar of the old
+//! frontend. Both read the cap of [`set_step_max`].
 
 #![deny(rustdoc::broken_intra_doc_links)]
 
@@ -18,11 +11,6 @@ use std::sync::{Mutex, PoisonError};
 use pest::error::{Error, ErrorVariant, LineColLocation};
 use pest::iterators::Pairs;
 use pest::{Parser, Position, RuleType};
-use pest_derive::Parser;
-
-#[derive(Parser)]
-#[grammar = "query.pest"]
-pub struct PairParser;
 
 /// Parser steps allowed per byte of the query.
 ///
@@ -234,24 +222,29 @@ fn syntax_error<R: RuleType>(e: &Error<R>) -> String {
 /// the line of the query around them, and `message`.
 pub fn error_at(input: &str, pos: usize, message: String) -> String {
     let pos = Position::new(input, pos).unwrap_or_else(|| Position::from_start(input));
-    syntax_error(&Error::<Rule>::new_from_pos(
+    syntax_error(&Error::<()>::new_from_pos(
         ErrorVariant::CustomError { message },
         pos,
     ))
 }
 
-/// The grammar source itself.
-///
-/// The generated [`Rule`] enum names the rules but not the literals they spell,
-/// so a test that wants to assert something about *every keyword* has no way to
-/// enumerate them. Exposing the text lets such a test read the keyword set off
-/// the grammar instead of keeping a second copy of it that silently goes stale
-/// — see `sql-ast-new-parser`'s keyword coverage tests.
-pub const GRAMMAR_SOURCE: &str = include_str!("query.pest");
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A select list of names, and a nested form whose first alternative
+    /// fails late: the parse re-reads the nested part on every level, so its
+    /// steps grow exponentially with the depth.
+    #[derive(pest_derive::Parser)]
+    #[grammar_inline = r#"
+        WHITESPACE = _{ " " }
+        Command = { SOI ~ "select" ~ Item ~ ("," ~ Item)* ~ EOI }
+        Item = { Sum | Paren | "x" | "1" }
+        // Separate rules, or pest factors out the common prefix.
+        Sum = { "(" ~ Item ~ ")" ~ "+" }
+        Paren = { "(" ~ Item ~ ")" }
+    "#]
+    struct PairParser;
 
     #[test]
     fn budget_runs_out() {
@@ -271,15 +264,15 @@ mod tests {
             let budget = ParseBudget::with_max(query.len(), max);
             parse_budgeted::<PairParser, Rule>(Rule::Command, query, budget).map(drop)
         };
-        // About 170 steps per byte, 3.4 million.
-        let long = format!("select {}x", "x,".repeat(10_000));
+        // Over MIN_STEP_MAX steps, under DEFAULT_STEP_MAX.
+        let long = format!("select {}x", "x,".repeat(200_000));
         let err = parse(&long, MIN_STEP_MAX).unwrap_err();
         assert!(err.starts_with(TOO_COMPLEX), "{err}");
         assert!(err.contains("sql_parse_step_max"), "{err}");
         parse(&long, 0).unwrap();
         parse(&long, DEFAULT_STEP_MAX).unwrap();
 
-        let deep = format!("select {}1 +{}", "1 in (".repeat(40), ")".repeat(40));
+        let deep = format!("select {}1{}", "(".repeat(40), ")".repeat(40));
         let err = parse(&deep, 0).unwrap_err();
         assert!(err.starts_with(TOO_COMPLEX), "{err}");
         assert!(err.contains("reduce its nesting"), "{err}");

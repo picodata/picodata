@@ -147,28 +147,8 @@ fn between_middle_admits_unary_sign() {
 // likewise (PG lexes it as one unknown operator).
 #[test]
 fn doubled_glued_signs_are_rejected() {
-    assert_syntax_error!(
-        expr_err("--a"),
-        "1:1: repeated unary sign",
-        @r"
-    expression parsing error:  --> 1:1
-      |
-    1 | --a
-      | ^---
-      |
-      = expected Expr
-    ");
-    assert_syntax_error!(
-        expr_err("++a"),
-        "1:1: repeated unary sign",
-        @r"
-    expression parsing error:  --> 1:1
-      |
-    1 | ++a
-      | ^---
-      |
-      = expected Expr
-    ");
+    assert_syntax_error!(expr_err("--a"), "1:1: repeated unary sign");
+    assert_syntax_error!(expr_err("++a"), "1:1: repeated unary sign");
 }
 
 #[test]
@@ -348,7 +328,7 @@ fn between_middle_rejects_in() {
     assert_syntax_error!(
         expr_err("a BETWEEN b IN (1, 2) AND c"),
         "1:13: unexpected `IN`, expected one of `AND`",
-        @"expression parsing error: expression parsing stopped before: `BETWEEN b IN (1, 2) AND c`");
+    );
 }
 
 // `b_expr` has no IS forms — the bare spelling is a
@@ -363,16 +343,13 @@ fn between_middle_rejects_bare_is() {
     assert_syntax_error!(
         expr_err("a BETWEEN b IS NULL AND c"),
         "1:13: unexpected `IS`, expected one of `AND`",
-        @"expression parsing error: expression parsing stopped before: `BETWEEN b IS NULL AND c`");
+    );
 }
 
 // `b_expr` has no NOT either.
 #[test]
 fn between_middle_rejects_not() {
-    assert_syntax_error!(
-        expr_err("a BETWEEN NOT b AND c"),
-        "1:11: unexpected `NOT`",
-        @"expression parsing error: expression parsing stopped before: `BETWEEN NOT b AND c`");
+    assert_syntax_error!(expr_err("a BETWEEN NOT b AND c"), "1:11: unexpected `NOT`",);
 }
 
 // Negated matching operators, spelled with the NOT inside the

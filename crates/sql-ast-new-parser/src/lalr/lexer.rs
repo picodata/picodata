@@ -1,8 +1,9 @@
 //! Tokens of the LALRPOP grammar, read by logos.
 //!
-//! The words and characters copy the pest grammar (`query.pest`), not
-//! PostgreSQL: `Ident` rendering asks pest whether a name can be written bare,
-//! so a word reserved here but not there would not parse back.
+//! The reserved words are `RESERVED_WORDS` of `sql-ast-new-nodes`, which
+//! `Ident` rendering reads to decide whether a name can be written bare: a word
+//! reserved here but not there would not parse back. The keyword tests hold the
+//! two together.
 //!
 //! Byte-string keyword and type patterns restrict `ignore(case)` to ASCII.
 
@@ -133,8 +134,8 @@ pub(crate) enum Tok<'q> {
     #[token(b"null", |lex| lex.slice(), ignore(case))]
     Null(&'q str),
 
-    /// The rest of pest's `Keyword` list: words no identifier can be, which
-    /// the grammar does not use yet. A word moves to a variant of its own when
+    /// The rest of the reserved words: words no identifier can be, which the
+    /// grammar does not use yet. A word moves to a variant of its own when
     /// the grammar starts to use it.
     #[token(b"begin", ignore(case))]
     #[token(b"into", ignore(case))]
@@ -202,9 +203,8 @@ pub(crate) enum Tok<'q> {
     #[token(":")]
     Colon,
 
-    /// pest's `RegularIdentifier`: no character of
-    /// `IdentifierInapplicableSymbol`, no digit first. Stricter than pest on a
-    /// single `|` or `!`. A carriage return is whitespace.
+    /// No character that ends an identifier, no digit first. A carriage return
+    /// is whitespace.
     #[regex(
         r#"[^ \t\n\r$?.,()":;\[\]'+\-%*/|<>=!0-9][^ \t\n\r$?.,()":;\[\]'+\-%*/|<>=!]*"#,
         |lex| lex.slice()
@@ -221,11 +221,11 @@ pub(crate) enum Tok<'q> {
     Decimal(&'q str),
     #[regex(r"[0-9]+(?:\.[0-9]*)?[eE][+-]?[0-9]+", |lex| lex.slice())]
     Double(&'q str),
-    /// A number glued to a name, `1and`: an error, as in pest and PostgreSQL,
+    /// A number glued to a name, `1and`: an error, as in PostgreSQL,
     /// not the number and an alias.
     #[regex(r#"[0-9]+(?:\.[0-9]*)?(?:[eE][+-]?[0-9]+)?[^ \t\n\r$?.,()":;\[\]'+\-%*/|<>=!0-9]"#)]
     NumberJunk,
-    // pest's signed literal: [`tokens`] glues a sign that starts an operand to
+    // A signed literal: [`tokens`] glues a sign that starts an operand to
     // the number right after it, so `-1` is one literal and i64::MIN fits.
     SignedInt(&'q str),
     SignedDecimal(&'q str),
@@ -240,7 +240,7 @@ pub(crate) enum Tok<'q> {
     /// `$1a`, as in PostgreSQL.
     #[regex(r#"\$[0-9]+[^ \t\n\r$?.,()":;\[\]'+\-%*/|<>=!0-9]"#)]
     ParamJunk,
-    /// With the quotes, as pest's `SingleQuotedString`.
+    /// With the quotes.
     #[regex(r"'(?:[^']|'')*'", |lex| lex.slice())]
     Str(&'q str),
 

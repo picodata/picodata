@@ -78,11 +78,3 @@ flaky-fail-status = "failure"
 # CI logs are not interactive, so print a line only for tests that fail rather
 # than for every test that starts.
 status-level = "fail"
-
-# Profile for the LALRPOP DQL tests.
-# Report lands in target/nextest/sql-lalr/junit_sql_lalr.xml.
-[profile.sql-lalr]
-status-level = "fail"
-
-[profile.sql-lalr.junit]
-path = "junit_sql_lalr.xml"

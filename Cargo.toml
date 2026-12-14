@@ -201,7 +201,6 @@ demo = ["dep:picodata-pike"]
 dynamic_build = []
 error_injection = []
 jemalloc = ["dep:tikv-jemallocator"]
-lalr = ["sql-planner/lalr"]
 load_test = []
 webui = []
 
@@ -246,7 +245,7 @@ debug = 1
 lto = "fat"
 codegen-units = 1
 
-# The parser LALRPOP generates for the `lalr` feature dispatches its
+# The parser LALRPOP generates dispatches its
 # reductions in one function with 798 arms. Unoptimized, each arm keeps its own
 # stack slots: 61 KB of the 512 KiB fiber stack, against 8 KB that
 # check-sql-stack allows a function of the SQL crates; at opt-level 1 it is 4 KB.

@@ -192,15 +192,6 @@ test-rs-sql:
 		$(if $(NEXTEST_THREADS),--test-threads $(NEXTEST_THREADS)) \
 		$(subst --profile,--cargo-profile,$(CARGO_FLAGS_EXTRA)) \
 		$(SQL_CRATES)
-	# The LALRPOP parser of DQL is behind the `lalr` feature, off by default.
-	# The tests of the crates that parse through it switch to it with the
-	# feature, so they run again with it on, under their own nextest profile.
-	cargo nextest run \
-		$(if $(NEXTEST_THREADS),--test-threads $(NEXTEST_THREADS)) \
-		$(subst --profile,--cargo-profile,$(CARGO_FLAGS_EXTRA)) \
-		--profile sql-lalr \
-		--features sql-ast-new-parser/lalr,sql-ast-new-corpus/lalr,sql-frontend/lalr \
-		$(LALR_PACKAGES) -p sql-ast-new-analyzer -p sql-ast-new-to-ir
 
 .PHONY: bench-sql-check
 bench-sql-check:
@@ -337,9 +328,6 @@ coverage-demo-diff:
 generate-snapshot:
 	uv run python3 test/generate_snapshot.py
 
-# Not CARGO_FLAGS: its features belong to the picodata package.
-LALR_PACKAGES = -p sql-ast-new-parser -p sql-ast-new-corpus -p sql-frontend
-
 .PHONY: lint-rs
 lint-rs:
 	cargo version
@@ -356,6 +344,10 @@ lint-rs:
 		--examples \
 	    --tests
 
+	RUSTFLAGS="-Dwarnings -Adeprecated" \
+	  cargo check $(MAKE_JOBSERVER_ARGS) $(LOCKED) -p sql-planner \
+	    --features new_front --benches --examples
+
 	cargo clippy --version
 	cargo clippy \
 	  $(MAKE_JOBSERVER_ARGS) \
@@ -363,22 +355,6 @@ lint-rs:
 	  $(filter-out --workspace, $(CARGO_FLAGS_EXTRA)) \
 	  --workspace \
 	  --features=load_test,error_injection,demo \
-	  -- --deny clippy::all --no-deps
-
-	@# The LALRPOP parser is off by default, so the passes above miss it.
-	RUSTFLAGS="-Dwarnings -Adeprecated" \
-	  cargo check \
-	    $(MAKE_JOBSERVER_ARGS) \
-	    $(LOCKED) \
-	    $(LALR_PACKAGES) \
-	    --features=lalr \
-	    --lib \
-	    --tests
-	cargo clippy \
-	  $(MAKE_JOBSERVER_ARGS) \
-	  $(LOCKED) \
-	  $(LALR_PACKAGES) \
-	  --features=lalr \
 	  -- --deny clippy::all --no-deps
 
 	RUSTDOCFLAGS="-Dwarnings -Arustdoc::private_intra_doc_links" \

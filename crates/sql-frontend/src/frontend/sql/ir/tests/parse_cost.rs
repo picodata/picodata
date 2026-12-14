@@ -159,9 +159,6 @@ fn dense_list_parses() {
 #[test]
 fn too_complex_recognized() {
     let query = query(("1 +", "1 in ({})"));
-    #[cfg(not(feature = "lalr"))]
-    let dql = &query;
-    #[cfg(feature = "lalr")]
     let dql = {
         let mut sql = String::from("select ");
         sql.extend(std::iter::repeat_n(

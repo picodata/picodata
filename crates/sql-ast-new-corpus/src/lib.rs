@@ -86,9 +86,6 @@ fn split_statements(corpus: &str) -> Vec<(&str, String)> {
 
 #[cfg(test)]
 mod tests {
-    #[cfg(feature = "lalr")]
-    use sql_ast_new_parser::lalr::parse;
-    #[cfg(not(feature = "lalr"))]
     use sql_ast_new_parser::parse;
 
     use super::{corpus_queries, split_statements, CORPUS};

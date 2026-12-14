@@ -6,7 +6,7 @@
 //! in [`crate::expr`], which cover the expression side of the comparison.
 
 use sql_ast_new_nodes::multiset::MultisetStmt;
-use sql_ast_new_nodes::{Node, Raw};
+use sql_ast_new_nodes::{Ident, Node, Raw};
 
 fn parse_stmt(query: &str) -> Box<MultisetStmt<'_, Raw>> {
     let ast = super::parse(query).expect("query must parse");
@@ -94,6 +94,8 @@ fn rendering_preserves_identifiers_and_substring_lengths() {
         "SELECT SUBSTRING(x FROM 1 FOR ((+2)::int + 3))",
         "SELECT \"foo!bar\", \"foo|bar\", \"foo\rbar\"",
         r#"SELECT f() OVER ("rows" RANGE NOT x PRECEDING)"#,
+        r#"SELECT "trim"(a)"#,
+        r#"SELECT sum(a) OVER (ROWS "unbounded" PRECEDING)"#,
     ] {
         let rendered = parse_stmt(query).to_string();
         assert_same(query, &rendered);
@@ -101,7 +103,45 @@ fn rendering_preserves_identifiers_and_substring_lengths() {
     }
 }
 
-#[cfg(feature = "lalr")]
+/// A name is written bare only where the lexer reads it back as one
+/// identifier: with any ASCII character inside or first, the rendering parses
+/// to the quoted name.
+#[test]
+fn rendered_names_parse_back() {
+    for c in (' '..='~').chain(['\t', '\n', '\r']) {
+        for name in [format!("a{c}b"), format!("{c}a")] {
+            let name = name.to_lowercase();
+            let rendered = format!("SELECT {}", Ident::normalized(&name));
+            let quoted = format!("SELECT \"{}\"", name.replace('"', "\"\""));
+            assert_same(&rendered, &quoted);
+        }
+    }
+}
+
+#[test]
+fn unreserved_keywords_parse_as_column_names_and_aliases() {
+    // Keep this independent of the grammar and diagnostic keyword list.
+    for word in [
+        "first",
+        "following",
+        "for",
+        "indexed",
+        "int",
+        "last",
+        "nulls",
+        "ordinality",
+        "partition",
+        "preceding",
+        "trim",
+        "unknown",
+    ] {
+        assert_same(
+            &format!("select {word}, 1 as {word} from t"),
+            &format!("select \"{word}\", 1 as \"{word}\" from t"),
+        );
+    }
+}
+
 #[test]
 fn postgres_windows_whitespace_and_prefix_operators() {
     assert_same("SELECT foo\rbar", "SELECT foo AS bar");
@@ -134,7 +174,6 @@ fn postgres_windows_whitespace_and_prefix_operators() {
     }
 }
 
-#[cfg(feature = "lalr")]
 #[test]
 fn trim_reads_unquoted_modifiers_as_keywords() {
     for kind in ["both", "leading", "trailing"] {

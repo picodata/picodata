@@ -23,9 +23,8 @@
 //! ([`table_expression::From::column_route`]) does not and lives here.
 //! Asterisk *expansion* mints type-system ids and does not.
 //!
-//! This crate knows nothing about pest beyond one rule: [`Ident`]'s rendering
-//! probes [`Rule::RegularIdentifier`] to decide whether an identifier can be
-//! written bare.
+//! [`Ident`]'s rendering quotes [`RESERVED_WORDS`] and contextual words whose
+//! bare spelling can change how the parser reads the statement.
 //!
 //!
 //! # Rendering and comparison
@@ -87,10 +86,8 @@ pub mod window;
 
 use std::fmt::{self, Display, Error, Formatter};
 
-use pest::Parser;
 use smol_str::SmolStr;
 
-use sql_ast_new_grammar::{PairParser, Rule};
 use sql_ir::ir::function::Function;
 use sql_ir::ir::relation::Column;
 use sql_ir::ir::types::{DerivedType, NestedType, UnrestrictedType};
@@ -180,22 +177,91 @@ impl std::borrow::Borrow<str> for Ident {
     }
 }
 
+/// The words the lexer of `sql-ast-new-parser` reads as keywords that no
+/// identifier can be, so a name among them is written quoted. The parser's
+/// tests hold this list to the lexer.
+pub const RESERVED_WORDS: &[&str] = &[
+    "all",
+    "and",
+    "array",
+    "as",
+    "asc",
+    "begin",
+    "between",
+    "by",
+    "case",
+    "cast",
+    "cross",
+    "current_date",
+    "current_time",
+    "current_timestamp",
+    "current_user",
+    "desc",
+    "distinct",
+    "else",
+    "end",
+    "except",
+    "exists",
+    "false",
+    "filter",
+    "from",
+    "group",
+    "having",
+    "in",
+    "inner",
+    "intersect",
+    "into",
+    "is",
+    "join",
+    "left",
+    "limit",
+    "localtime",
+    "localtimestamp",
+    "not",
+    "null",
+    "on",
+    "option",
+    "or",
+    "order",
+    "outer",
+    "over",
+    "primary",
+    "select",
+    "set",
+    "similar",
+    "substring",
+    "table",
+    "then",
+    "to",
+    "true",
+    "union",
+    "using",
+    "values",
+    "when",
+    "where",
+    "window",
+    "with",
+];
+
+// Bare spellings can be read as TRIM syntax or an unbounded frame bound.
+const CONTEXTUAL_WORDS_TO_QUOTE: &[&str] = &["both", "leading", "trailing", "trim", "unbounded"];
+
 /// Write an already-normalized identifier as re-parseable SQL.
 ///
-/// This probe is the whole of this crate's dependency on the grammar.
+/// A bare spelling must preserve the identifier's name and grammatical role.
 ///
 /// Unlike most of the [`Display`] cluster, this leaf has a production reader: the
 /// analyzer's column-resolution errors print the offending reference through it
 /// (see `Display for RawVar`).
 fn write_sql_ident(f: &mut Formatter<'_>, name: &str) -> fmt::Result {
     let renders_bare = name == name.to_lowercase()
-        && !name.contains(['!', '|', '\r'])
-        // These names can start a TRIM modifier when emitted bare.
-        && !matches!(name, "both" | "leading" | "trailing")
-        && PairParser::parse(Rule::RegularIdentifier, name)
-            .ok()
-            .and_then(|mut pairs| pairs.next())
-            .is_some_and(|pair| pair.as_str().len() == name.len());
+        && name.chars().next().is_some_and(|c| !c.is_ascii_digit())
+        && !name.contains([
+            ' ', '\t', '\n', '\r', '$', '?', '.', ',', '(', ')', '"', ':', ';', '[', ']', '\'',
+            '+', '-', '%', '*', '/', '|', '<', '>', '=', '!',
+        ])
+        && !CONTEXTUAL_WORDS_TO_QUOTE.contains(&name)
+        && !RESERVED_WORDS.contains(&name);
     if renders_bare {
         f.write_str(name)
     } else {
@@ -209,7 +275,6 @@ fn write_quoted_sql_ident(f: &mut Formatter<'_>, name: &str) -> fmt::Result {
 
 fn write_sql_column_ref(f: &mut Formatter<'_>, table: Option<&str>, column: &str) -> fmt::Result {
     if table == Some("public") {
-        // At the start of a select item, both parsers strip a bare `public.`.
         f.write_str("(public.")?;
         write_sql_ident(f, column)?;
         return f.write_str(")");
@@ -784,9 +849,5 @@ impl AnalyzedExprMeta {
             data_type: DerivedType::unknown(),
             id,
         }
-    }
-
-    pub fn id(&self) -> AstNodeId {
-        self.id
     }
 }

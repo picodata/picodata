@@ -7,24 +7,23 @@ license-file.workspace = true
 edition.workspace = true
 
 [dependencies]
-lazy_static = "1.4"
-pest = "2.0"
 smol_str = { workspace = true }
 sql-ast-new-grammar = { path = "../sql-ast-new-grammar" }
 sql-ast-new-nodes = { path = "../sql-ast-new-nodes" }
 sql-ir = { path = "../sql-ir" }
-logos = { version = "0.16.2", optional = true }
-lalrpop-util = { version = "0.23.2", optional = true }
+logos = "0.16.2"
+lalrpop-util = "0.23.2"
 
 [build-dependencies]
-lalrpop = { version = "0.23.2", optional = true, default-features = false }
-
-[features]
-# Enable the Logos + LALRPOP DQL parser.
-lalr = ["dep:logos", "dep:lalrpop-util", "dep:lalrpop"]
+lalrpop = { version = "0.23.2", default-features = false }
 
 [dev-dependencies]
 insta = { workspace = true, features = ["yaml"] }
+# Generate the standalone expression parser for unit tests.
+sql-ast-new-parser = { path = ".", features = ["test-expr-parser"] }
+
+[features]
+test-expr-parser = []
 
 [lints]
 workspace = true

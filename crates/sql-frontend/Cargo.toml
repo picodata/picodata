@@ -37,9 +37,7 @@ sql-executor = { path = "../sql-executor", features = ["mock"] }
 sql-explain = { path = "../sql-explain" }
 
 [features]
-lalr = ["sql-ast-new-parser/lalr"]
 mock = ["sql-ir/mock"]
-__bench_ast_new = []
 
 [lints]
 workspace = true

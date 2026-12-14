@@ -45,6 +45,7 @@ fn profile_build<'q>(sql: &'q str, metadata: &'q impl Metadata, recorder: Record
 
 fn main() {
     let profile = Profile {
+        new_front: false,
         example: "build_ir_alloc",
         about: "deterministic heap-allocation profile of IR building",
         unit: "build_ir",
