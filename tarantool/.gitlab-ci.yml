@@ -18,10 +18,6 @@ default:
   before_script:
     - cd tarantool
 
-# for downstream pipeline in same repository $CI_PIPELINE_SOURCE == "parent_pipeline"
-# if we want to check for external triggers we should check $PARENT_CI_PIPELINE_SOURCE
-# passed from parent pipeline
-
 variables:
   GIT_DEPTH: 1
   GIT_STRATEGY: fetch
@@ -53,7 +49,7 @@ variables:
 #
 .rules:
   - &if-build-base-changes-on-master-branch
-    if: ($CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH) && ($PARENT_CI_PIPELINE_SOURCE != "pipeline")
+    if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
     changes:
       # implies compare_to HEAD~1
       paths: &build-base-changes-paths
@@ -66,14 +62,12 @@ variables:
     variables:
       BASE_IMAGE_TAG: ${CI_COMMIT_SHA}
 
+  # CI_PIPELINE_SOURCE is always "parent_pipeline" in this child pipeline.
   - &if-build-base-changes-on-dev-branch
     if: $PARENT_CI_PIPELINE_SOURCE == "merge_request_event"
     changes:
       compare_to: master
       paths: *build-base-changes-paths
-    # Если запущено через родительский downstream trigger
-  - &if-triggered
-    if: $PARENT_CI_PIPELINE_SOURCE == "pipeline"
 
   - &else {}
 
@@ -133,18 +127,6 @@ build-base-image-fork:
     - !reference [.build-base-image, rules]
   variables:
     BASE_IMAGE_NAME: ${BASE_IMAGE_FORK}
-    DOCKERFILE: ./tarantool/docker/picodata.Dockerfile
-    GIT_STRATEGY: clone
-    GIT_SUBMODULE_STRATEGY: recursive
-    GIT_DEPTH: 0
-
-build-base-image-fork-on-trigger:
-  extends: .build-base-image
-  rules: # overrides whole section from .build-base-image
-    - <<: *if-triggered
-  variables:
-    BASE_IMAGE_NAME: ${BASE_IMAGE_FORK}
-    BASE_IMAGE_TAG: ${CI_COMMIT_SHA}-triggered
     DOCKERFILE: ./tarantool/docker/picodata.Dockerfile
     GIT_STRATEGY: clone
     GIT_SUBMODULE_STRATEGY: recursive
@@ -302,21 +284,6 @@ test-fork-release:
     # This variable tells tests/run_tests.lua which version of the library to use for testing
     TARANTOOL_MODULE_BUILD_MODE: release
     CARGO_PROFILE: release
-
-test-fork-debug-on-trigger:
-  extends: .test
-  needs:
-    - build-base-image-fork-on-trigger
-  rules: # overrides whole section from .test
-    - <<: *if-triggered
-  variables:
-    CACHE_ARCHIVE: /shared-storage/tarantool-module/picodata-cache.tar
-    BASE_IMAGE_NAME: ${BASE_IMAGE_FORK}
-    BASE_IMAGE_TAG: ${CI_COMMIT_SHA}-triggered
-    CARGO_FEATURES: picodata,tokio_components
-    # This variable tells tests/run_tests.lua which version of the library to use for testing
-    TARANTOOL_MODULE_BUILD_MODE: debug
-    CARGO_PROFILE: dev
 
 test-tlua-debug:
   extends: .test
