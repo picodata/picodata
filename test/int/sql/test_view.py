@@ -333,7 +333,7 @@ def test_view_reaches_new_instance_with_snapshot(cluster: Cluster):
 
 
 def test_view_follows_schema_changes(cluster: Cluster):
-    i1, i2 = cluster.deploy(instance_count=2)
+    i1, i2 = cluster.deploy(instance_count=2, init_replication_factor=2)
     allow_view_ddl(i1, i2)
     create_tables(i1)
 
