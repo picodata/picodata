@@ -1656,16 +1656,13 @@ fn translate_unary_operation<'q>(
     ctx: &mut Ctx<'q>,
 ) -> AstResult<NodeId> {
     let (operand, op) = operation.into_parts();
-    match op {
-        UnaryOp::Not => {
-            let child = operand.translate(ir, ctx)?;
-            Ok(ir.add_unary(Unary::Not, child)?)
-        }
-        // IR has no unary sign, the old pipeline does not parse it.
-        UnaryOp::Plus | UnaryOp::Minus => Err(unsupported_err(format_smolstr!(
-            "unary plus and minus are not supported"
-        ))),
-    }
+    let child = operand.translate(ir, ctx)?;
+    let op = match op {
+        UnaryOp::Not => Unary::Not,
+        UnaryOp::Minus => Unary::Minus,
+        UnaryOp::Plus => Unary::Plus,
+    };
+    Ok(ir.add_unary(op, child)?)
 }
 
 #[inline(never)]

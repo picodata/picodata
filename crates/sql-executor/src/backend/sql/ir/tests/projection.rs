@@ -107,3 +107,20 @@ fn nested_subqueries_with_several_columns_keep_the_text_linear() {
     let pattern = check_sql_with_snapshot(&query, vec![], Snapshot::Oldest).pattern;
     assert_eq!(pattern.matches("exists").count(), levels);
 }
+
+/// Tarantool binds a sign tighter than `||` and the binary operators, looser
+/// than `::`. A sign before a number or a bound parameter goes into the value.
+#[test]
+fn unary_sign() {
+    let query = r#"SELECT -a, - -b, -(a + b) * c, a * -b, -a::double, (-a)::text, -(42), -$1, +a
+        FROM t WHERE -a = 1 AND +b IS NOT NULL"#;
+
+    let output = check_sql_with_snapshot(query, vec![Value::Integer(5)], Snapshot::Oldest);
+    assert_yaml_snapshot!(output, @r#"
+    pattern: "SELECT - \"t\".\"a\" as \"col_1\", - (- \"t\".\"b\") as \"col_2\", - (\"t\".\"a\" + \"t\".\"b\") * \"t\".\"c\" as \"col_3\", \"t\".\"a\" * - \"t\".\"b\" as \"col_4\", - \"t\".\"a\"::double as \"col_5\", (- \"t\".\"a\")::text as \"col_6\", $1::int as \"col_7\", $2::int as \"col_8\", + \"t\".\"a\" as \"col_9\" FROM \"t\" WHERE - \"t\".\"a\" = $3::int and not + \"t\".\"b\" is null"
+    params:
+      - Integer: -42
+      - Integer: -5
+      - Integer: 1
+    "#);
+}

@@ -728,3 +728,69 @@ fn test_bool_folding30() {
         sel.subqueries
     );
 }
+
+/// A sign before a number, or before a parameter after the binding, does not
+/// hide the sharding key value from the bucket discovery.
+#[test]
+fn signed_number_routes_to_one_bucket() {
+    use sql::ir::value::Value;
+
+    let coordinator = RouterRuntimeMock::new();
+    let buckets = |filter: &str, params: Vec<Value>| {
+        let query = format!("SELECT b FROM t5 WHERE {filter}");
+        let mut query = ExecutingQuery::from_text_and_params(&coordinator, &query, params).unwrap();
+        let top = query.get_exec_plan().get_ir_plan().get_top().unwrap();
+        query.bucket_discovery(top).unwrap()
+    };
+
+    let negative = buckets("a = -42", vec![]);
+    assert_eq!(negative.exact_ids().unwrap().unwrap().count(), 1);
+    let positive = buckets("a = 42", vec![]);
+    assert_ne!(negative, positive);
+
+    for filter in ["a = - 42", "a = -(42)", "a = - (- -42)", "a IN (- 42)"] {
+        assert_eq!(buckets(filter, vec![]), negative, "{filter}");
+    }
+    assert_eq!(buckets("a = +(42)", vec![]), positive);
+
+    let param = |value: i64| vec![Value::Integer(value)];
+    assert_eq!(buckets("a = -$1", param(42)), negative);
+    assert_eq!(buckets("a = -($1::int)", param(42)), negative);
+    assert_eq!(buckets("a = +$1", param(42)), positive);
+    // The type has no such number, so the sign stays in the filter. The storage
+    // computes 2^63 there without an error, and no row matches it.
+    assert_eq!(buckets("a = -$1", param(i64::MIN)), Buckets::All);
+}
+
+/// The aggregate runs in one stage, as for `a = -42`.
+#[test]
+fn signed_number_needs_no_motion() {
+    let coordinator = RouterRuntimeMock::new();
+    let explain = |filter: &str| {
+        let query = format!("explain (logical) SELECT count(*) FROM t5 WHERE {filter}");
+        let query = ExecutingQuery::from_text_and_params(&coordinator, &query, vec![]).unwrap();
+        explain_logical(query.get_exec_plan().get_ir_plan()).unwrap()
+    };
+    assert!(!explain("a = -42").contains("motion"));
+    assert_eq!(explain("a = -(42)"), explain("a = -42"));
+    assert_eq!(explain("a = - 42"), explain("a = -42"));
+}
+
+/// A condition of signed numbers is folded at planning, as `-1 = -1` is.
+#[test]
+fn signed_numbers_fold_in_a_condition() {
+    let coordinator = RouterRuntimeMock::new();
+    for (filter, folded) in [
+        ("- 1 = - 1", "true"),
+        ("-(1) = -1", "true"),
+        ("+ 1 = 1", "true"),
+        ("- 1 > 0", "false"),
+        ("a = 1 AND - 1 = -(1)", "a::int = 1::int"),
+    ] {
+        let query = format!("explain (logical) SELECT b FROM t5 WHERE {filter}");
+        let query = ExecutingQuery::from_text_and_params(&coordinator, &query, vec![]).unwrap();
+        let explain = explain_logical(query.get_exec_plan().get_ir_plan()).unwrap();
+        assert!(explain.contains(folded), "{filter}: {explain}");
+        assert!(!explain.contains("-1"), "{filter}: {explain}");
+    }
+}

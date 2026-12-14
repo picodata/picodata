@@ -356,18 +356,15 @@ fn arithmetic() {
     );
 
     // Negate
+    assert_eq!(Some(Value::from(-3.0)), Value::from(3.0).negate());
+    assert_eq!(Some(Value::Integer(-1)), Value::Integer(1).negate());
     assert_eq!(
-        Value::from(decimal!(-3)),
-        Value::from(3.0).negate().unwrap()
+        Some(Value::from(decimal!(-1.5))),
+        Value::from(decimal!(1.5)).negate()
     );
-    assert_eq!(
-        Value::from(decimal!(-1)),
-        Value::Integer(1).negate().unwrap()
-    );
-    assert_eq!(
-        Value::from(decimal!(0)),
-        Value::Double(Double::from(0.0)).negate().unwrap()
-    );
+    assert_eq!(None, Value::Integer(i64::MIN).negate());
+    assert_eq!(None, Value::Null.negate());
+    assert_eq!(None, Value::from("1").negate());
 }
 
 #[test]

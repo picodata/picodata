@@ -2318,16 +2318,59 @@ fn similar_diverges_from_old() {
     assert!(old_arena(query, &meta).contains("expression: Like"));
 }
 
+/// A sign has the type of its operand. Both pipelines nest it the same way
+/// among the other operators.
 #[test]
-fn expression_unsupported() {
+fn unary_sign() {
     let meta = catalog();
-    for query in [
-        // IR has no unary sign; the old pipeline does not parse it.
-        "SELECT -a AS x FROM t1",
-        "SELECT +a AS x FROM t1",
+    for (query, op, ty) in [
+        ("SELECT -a AS x FROM t1", "-", UnrestrictedType::Integer),
+        ("SELECT -c AS x FROM t1", "-", UnrestrictedType::Double),
+        ("SELECT -d AS x FROM t1", "-", UnrestrictedType::Decimal),
+        ("SELECT +c AS x FROM t1", "+", UnrestrictedType::Double),
+        ("SELECT +(42) AS x", "+", UnrestrictedType::Integer),
     ] {
-        let err = analyzed(query, &[], &meta).translate().unwrap_err();
-        assert!(err.to_string().contains("not supported"), "{query}: {err}");
+        assert_typed_same_as_old(query);
+        let plan = analyzed(query, &[], &meta).translate().unwrap();
+        let top = plan.get_top().unwrap();
+        let column = plan.columns_of(top).unwrap().next().unwrap().unwrap();
+        assert_eq!(column.r#type.get(), &Some(ty), "{query}");
+        let arena = plan.formatted_arena().unwrap();
+        assert!(
+            arena.contains(&format!("Unary [op: {op}]")),
+            "{query}: {arena}"
+        );
+    }
+    for query in [
+        "SELECT - -a AS x FROM t1",
+        "SELECT -a * b AS x FROM t1",
+        "SELECT a * -b AS x FROM t1",
+        "SELECT -(a + b) * b AS x FROM t1",
+        "SELECT -a::double AS x FROM t1",
+        "SELECT (-a)::text AS x FROM t1",
+        "SELECT -a || e AS x FROM t1",
+        "SELECT a ++ b AS x FROM t1",
+        "SELECT a +- b AS x FROM t1",
+        "SELECT a AS x FROM t1 WHERE -a IS NULL",
+        "SELECT a AS x FROM t1 WHERE NOT -a = 1",
+        "SELECT a AS x FROM t1 WHERE a BETWEEN -b AND - 1",
+    ] {
+        assert_typed_same_as_old(query);
+    }
+    // A minus before a number is a part of it.
+    for (query, number) in [
+        ("SELECT - 42 AS x", "SELECT -42 AS x"),
+        ("SELECT -(42) AS x", "SELECT -42 AS x"),
+        ("SELECT - -42 AS x", "SELECT 42 AS x"),
+        ("SELECT -(1.5) AS x", "SELECT -1.5 AS x"),
+        ("SELECT -(1e3) AS x", "SELECT -1e3 AS x"),
+    ] {
+        assert_typed_same_as_old(query);
+        pretty_assertions::assert_eq!(
+            normalized(&new_arena(query, &meta)),
+            normalized(&new_arena(number, &meta)),
+            "{query}"
+        );
     }
 }
 

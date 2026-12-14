@@ -6,6 +6,7 @@ use crate::{
     ir::types::calculate_unified_types,
     ir::{
         node::{IndexExpr, IndexKey, LetVarRef, Over, Parameter, SubQueryReference},
+        operator::Unary,
         types::{DerivedType, NestedType, UnrestrictedType},
         Plan,
     },
@@ -13,7 +14,7 @@ use crate::{
 
 use super::{
     Alias, ArithmeticExpr, ArrayLiteral, Case, Cast, Constant, Expression, MutExpression, Node,
-    NodeId, Reference, ReferenceTarget, Row, ScalarFunction,
+    NodeId, Reference, ReferenceTarget, Row, ScalarFunction, UnaryExpr,
 };
 
 impl Plan {
@@ -118,7 +119,11 @@ impl Expression<'_> {
                 }
                 case_ty_general.expect("Case type must be known")
             }
-            Expression::Alias(Alias { child, .. }) => plan.get_node_type(*child)?,
+            Expression::Alias(Alias { child, .. })
+            | Expression::Unary(UnaryExpr {
+                op: Unary::Minus | Unary::Plus,
+                child,
+            }) => plan.get_node_type(*child)?,
             Expression::Bool(_)
             | Expression::Unary(_)
             | Expression::Like { .. }

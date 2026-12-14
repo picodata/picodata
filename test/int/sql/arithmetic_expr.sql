@@ -50,11 +50,11 @@ select "id" from "arithmetic_space" where "id" ^ 2 > 0;
 -- ERROR:
 rule parsing error
 
--- TEST: test_arithmetic_invalid1-3
+-- TEST: test_arithmetic_unary_plus_after_plus
 -- SQL:
 select "id" from "arithmetic_space" where "id" ++ 2 > 0;
--- ERROR:
-rule parsing error
+-- UNORDERED:
+1, 2, 3, 4, 5, 6, 7, 8, 9, 10
 
 -- TEST: test_arithmetic_invalid1-4
 -- SQL:
@@ -74,9 +74,201 @@ select "id" from "arithmetic_space" where "id" ** 2 > 0;
 -- ERROR:
 rule parsing error
 
--- TEST: test_arithmetic_invalid1-7
+-- TEST: test_arithmetic_unary_minus_after_plus
 -- SQL:
 select "id" from "arithmetic_space" where "id" +- 2 > 0;
+-- UNORDERED:
+3, 4, 5, 6, 7, 8, 9, 10
+
+-- TEST: test_arithmetic_unary_sign-1
+-- SQL:
+SELECT -(42), - 42, +(42), - -42, -(1.5), -(-2.5e0);
+-- EXPECTED:
+-42, -42, 42, 42, -1.5, 2.5
+
+-- TEST: test_arithmetic_unary_sign-2
+-- SQL:
+select "id", -"a", -("b" - "c") * 2, -"number_col" from "arithmetic_space" where -"id" > -3;
+-- UNORDERED:
+1, -1, 2, -4.6, 2, -2, 4, -4.6
+
+-- TEST: test_arithmetic_unary_sign-3
+-- SQL:
+SELECT -$1, +$1;
+-- PARAMS:
+5
+-- EXPECTED:
+-5, 5
+
+-- TEST: test_arithmetic_unary_sign-4
+-- SQL:
+SELECT -(SELECT "a" FROM "arithmetic_space" WHERE "id" = 3);
+-- EXPECTED:
+-3
+
+-- TEST: test_arithmetic_unary_sign-insert-1
+-- SQL:
+INSERT INTO "arithmetic_space2"
+("id", "a", "b", "c", "d", "e", "f", "boolean_col", "string_col", "number_col")
+VALUES (-(-11), -(1), 1, 1, 1, 1, 1, false, '123', -(4.5));
+
+-- TEST: test_arithmetic_unary_sign-insert-2
+-- SQL:
+SELECT "a", "number_col" FROM "arithmetic_space2" WHERE "id" = 11;
+-- EXPECTED:
+-1, -4.5
+
+-- TEST: test_arithmetic_unary_sign-insert-3
+-- SQL:
+DELETE FROM "arithmetic_space2" WHERE "id" = 11;
+
+-- TEST: test_arithmetic_unary_sign-5
+-- SQL:
+select -"boolean_col" from "arithmetic_space";
+-- ERROR:
+could not resolve operator overload for -\(bool\)
+
+-- TEST: test_arithmetic_unary_sign-cast
+-- SQL:
+SELECT -42::text, -(42::int), -(1.5)::int;
+-- EXPECTED:
+'-42', -42, -1
+
+-- TEST: test_arithmetic_unary_sign-cast-error
+-- SQL:
+SELECT - 42::text;
+-- ERROR:
+could not resolve operator overload for -\(text\)
+
+-- TEST: test_arithmetic_unary_sign-param-in-filter
+-- SQL:
+SELECT "id" FROM "arithmetic_space" WHERE "id" = -$1;
+-- PARAMS:
+-3
+-- EXPECTED:
+3
+
+-- TEST: test_arithmetic_unary_sign-buckets-1
+-- SQL:
+EXPLAIN (buckets) SELECT "a" FROM "arithmetic_space" WHERE "id" = -42;
+-- EXPECTED:
+buckets = [960]
+
+-- TEST: test_arithmetic_unary_sign-buckets-2
+-- SQL:
+EXPLAIN (buckets) SELECT "a" FROM "arithmetic_space" WHERE "id" = - 42;
+-- EXPECTED:
+buckets = [960]
+
+-- TEST: test_arithmetic_unary_sign-buckets-3
+-- SQL:
+EXPLAIN (buckets) SELECT "a" FROM "arithmetic_space" WHERE "id" = -(42);
+-- EXPECTED:
+buckets = [960]
+
+-- TEST: test_arithmetic_unary_sign-buckets-4
+-- SQL:
+EXPLAIN (buckets) SELECT "a" FROM "arithmetic_space" WHERE "id" = -$1;
+-- PARAMS:
+42
+-- EXPECTED:
+buckets = [960]
+
+-- TEST: test_arithmetic_unary_sign-group-by-position
+-- SQL:
+SELECT "a" FROM "arithmetic_space" GROUP BY - 1;
+-- ERROR:
+GROUP BY position -1 should be positive
+
+-- TEST: test_arithmetic_unary_sign-group-by
+-- SQL:
+SELECT -"a", count(*) FROM "arithmetic_space" WHERE "a" < 3 GROUP BY -"a";
+-- UNORDERED:
+-1, 1, -2, 1
+
+-- TEST: test_arithmetic_unary_sign-order-by-position
+-- SQL:
+SELECT "a" FROM "arithmetic_space" ORDER BY - 1;
+-- ERROR:
+Unable to convert OrderBy index \(-1\) to usize
+
+-- TEST: test_arithmetic_unary_sign-order-by
+-- SQL:
+SELECT "id" FROM "arithmetic_space" WHERE "id" < 4 ORDER BY -"id";
+-- EXPECTED:
+3, 2, 1
+
+-- TEST: test_arithmetic_unary_sign-aggregates
+-- SQL:
+SELECT sum(-"a"), -sum("a"), -max(-"a"), count(*) FROM "arithmetic_space" WHERE "id" < 4;
+-- EXPECTED:
+-6, -6, 1, 3
+
+-- TEST: test_arithmetic_unary_sign-aggregates-group-by
+-- SQL:
+SELECT -("a" % 2), -sum(-"a") FROM "arithmetic_space" GROUP BY -("a" % 2) HAVING -sum("a") < -25;
+-- EXPECTED:
+0, 30
+
+-- TEST: test_arithmetic_unary_sign-sharding-key-init
+-- SQL:
+DROP TABLE IF EXISTS sign_space;
+CREATE TABLE sign_space (id INT PRIMARY KEY, s INT, a INT) DISTRIBUTED BY (s);
+INSERT INTO sign_space VALUES (1, 10, -2), (2, 20, -3), (3, 30, 3);
+
+-- TEST: test_arithmetic_unary_sign-join
+-- SQL:
+SELECT t1.id, t2.id FROM sign_space t1 JOIN sign_space t2 ON t1.id = -t2.a;
+-- UNORDERED:
+2, 1, 3, 2
+
+-- TEST: test_arithmetic_unary_sign-join-sharding-key
+-- SQL:
+SELECT t1.id, t2.id FROM sign_space t1 JOIN sign_space t2 ON t1.s = -(-t2.s);
+-- UNORDERED:
+1, 1, 2, 2, 3, 3
+
+-- TEST: test_arithmetic_unary_sign-sharding-key-update
+-- SQL:
+UPDATE sign_space SET s = -s;
+
+-- TEST: test_arithmetic_unary_sign-sharding-key-new
+-- SQL:
+SELECT id FROM sign_space WHERE s = -(20);
+-- EXPECTED:
+2
+
+-- TEST: test_arithmetic_unary_sign-sharding-key-old
+-- SQL:
+SELECT id FROM sign_space WHERE s = 20;
+-- EXPECTED:
+
+-- TEST: test_arithmetic_unary_sign-constant-condition
+-- SQL:
+EXPLAIN (logical) SELECT id FROM sign_space WHERE - 1 = - 1;
+-- EXPECTED:
+projection (sign_space.id::int -> id)
+  selection (true::bool)
+    scan sign_space
+
+-- TEST: test_arithmetic_comment-1
+-- SQL:
+SELECT "a" -- "b"
+FROM "arithmetic_space";
+-- ERROR:
+rule parsing error
+
+-- TEST: test_arithmetic_comment-2
+-- SQL:
+DELETE FROM "arithmetic_space2" WHERE "id" = 8 -- "b"
+;
+-- ERROR:
+rule parsing error
+
+-- TEST: test_arithmetic_comment-3
+-- SQL:
+UPDATE "arithmetic_space2" SET "a" = 5 --1
+;
 -- ERROR:
 rule parsing error
 
@@ -116,11 +308,11 @@ select "id" ^ 2 from "arithmetic_space";
 -- ERROR:
 rule parsing error
 
--- TEST: test_arithmetic_invalid2-5
+-- TEST: test_arithmetic_unary_plus_after_plus-2
 -- SQL:
 select "id" ++ 2 from "arithmetic_space";
--- ERROR:
-rule parsing error
+-- UNORDERED:
+3, 4, 5, 6, 7, 8, 9, 10, 11, 12
 
 -- TEST: test_arithmetic_invalid2-6
 -- SQL:
@@ -140,11 +332,11 @@ select "id" ** 2 from "arithmetic_space";
 -- ERROR:
 rule parsing error
 
--- TEST: test_arithmetic_invalid2-9
+-- TEST: test_arithmetic_unary_minus_after_plus-2
 -- SQL:
 select "id" +- 2 from "arithmetic_space";
--- ERROR:
-rule parsing error
+-- UNORDERED:
+-1, 0, 1, 2, 3, 4, 5, 6, 7, 8
 
 -- TEST: test_arithmetic_invalid2-10
 -- SQL:

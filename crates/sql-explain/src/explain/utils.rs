@@ -23,8 +23,8 @@ pub fn format_sql(explain: &str, params: &[impl ToString], should_fmt: bool) -> 
 ///
 /// The formatter does not parse SQL, and some text it changes: a line comment
 /// takes the rest of a single line, and a backslash in a string literal is
-/// an escape for it. When the formatted text has other tokens than `sql`,
-/// the function gives `sql` unchanged.
+/// an escape for it. When the formatted text has other tokens than `sql`, or
+/// a number loses the sign next to it, the function gives `sql` unchanged.
 ///
 /// The formatter takes quadratic time or memory on some text, and a query can
 /// come from a user without privileges. Queries exceeding the limits below
@@ -63,17 +63,7 @@ pub fn format_query(sql: &str, params: &[impl ToString], should_fmt: bool) -> St
     else {
         return sql.to_owned();
     };
-    let significant = |token: &Token| {
-        !matches!(
-            token,
-            Token::Whitespace(Whitespace::Space | Whitespace::Newline | Whitespace::Tab)
-        )
-    };
-    if !before
-        .into_iter()
-        .filter(significant)
-        .eq(after.into_iter().filter(significant))
-    {
+    if !significant_tokens(before).eq(significant_tokens(after)) {
         return sql.to_owned();
     }
     if params.is_empty() {
@@ -87,6 +77,22 @@ pub fn format_query(sql: &str, params: &[impl ToString], should_fmt: bool) -> St
     let indexed_params = sqlformat::QueryParams::Indexed(params);
 
     sqlformat::format(sql, &indexed_params, &fmt_options)
+}
+
+/// The tokens of a query without the spaces, each with a flag: is it a number
+/// with a sign next to it. Such a sign is a part of the number: `-42::text` is
+/// `(-42)::text`, but `- 42::text` is `-(42::text)`.
+fn significant_tokens(tokens: Vec<Token>) -> impl Iterator<Item = (Token, bool)> {
+    let mut after_sign = false;
+    tokens.into_iter().filter_map(move |token| {
+        let is_signed_number = after_sign && matches!(token, Token::Number(..));
+        after_sign = matches!(token, Token::Plus | Token::Minus);
+        let is_space = matches!(
+            token,
+            Token::Whitespace(Whitespace::Space | Whitespace::Newline | Whitespace::Tab)
+        );
+        (!is_space).then_some((token, is_signed_number))
+    })
 }
 
 /// How long a query may be to be formatted. For each keyword the formatter

@@ -659,6 +659,7 @@ mod tests {
             ("select 'ab", "1:8", "unterminated quoted string"),
             ("select \"ab", "1:8", "unterminated quoted identifier"),
             ("select --1", "1:8", "repeated unary sign"),
+            ("select a --1", "1:10", "unexpected `--`"),
             (
                 "select 1 option(forward = maybe)",
                 "1:27",
@@ -699,6 +700,11 @@ mod tests {
         for q in [
             "select 1-1, 1 -1, 1 - -1, -1, - 1, +1.5, -1e3, a -1 from t",
             "select nulls -1, (1) -1, ? -1, $1 -1 from t",
+            "select a--b from t",
+            "select (a) -- b from t",
+            "select a---b from t",
+            "select a - - b, a++b, a+-b, a-+b from t",
+            "select a+++b from t",
             "select -9223372036854775808",
             "select ? between ? and ? from t where ? = ?",
             "select a from t order by a nulls first, b desc nulls last limit null",

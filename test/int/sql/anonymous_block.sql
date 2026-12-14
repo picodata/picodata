@@ -960,6 +960,80 @@ END $$;
 -- ERROR:
 INSERT in transaction requires constant or parameter values for sharding-key columns
 
+-- TEST: insert-on-conflict-do-update-sign-init
+-- SQL:
+DROP TABLE IF EXISTS iocdu_sign;
+CREATE TABLE iocdu_sign (pk INT PRIMARY KEY, a INT, b INT, c INT, d DECIMAL);
+INSERT INTO iocdu_sign VALUES (1, 100, 100, 100, 100);
+
+-- TEST: insert-on-conflict-do-update-sign
+-- SQL:
+DO $$
+BEGIN
+  LET x = (SELECT a / 25 FROM iocdu_sign WHERE pk = 1);
+  INSERT INTO iocdu_sign VALUES (1, 0, 0, 0, 0)
+    ON CONFLICT (pk) DO UPDATE SET a = a + - 1, b = b - -(2), c = c + -x, d = - 1.5 + d;
+END $$;
+
+-- TEST: insert-on-conflict-do-update-sign-check
+-- SQL:
+SELECT * FROM iocdu_sign;
+-- EXPECTED:
+1, 99, 102, 96, Decimal('98.5')
+
+-- TEST: insert-on-conflict-do-update-sign-param
+-- SQL:
+DO $$
+BEGIN
+  INSERT INTO iocdu_sign VALUES (1, 0, 0, 0, 0)
+    ON CONFLICT (pk) DO UPDATE SET a = a + -$1, b = b - -$1;
+END $$;
+-- PARAMS:
+9
+
+-- TEST: insert-on-conflict-do-update-sign-param-check
+-- SQL:
+SELECT a, b FROM iocdu_sign;
+-- EXPECTED:
+90, 111
+
+-- TEST: signed-sharding-key-insert
+-- SQL:
+DO $$
+BEGIN
+  INSERT INTO t VALUES (-(70), - 7, -(-7));
+END $$;
+
+-- TEST: signed-sharding-key-query
+-- SQL:
+DO $$
+BEGIN
+  RETURN QUERY SELECT pk, a, b FROM t WHERE pk = -(70);
+  UPDATE t SET a = -(8) WHERE pk = - 70;
+END $$;
+-- EXPECTED:
+-70, -7, 7
+
+-- TEST: signed-sharding-key-query-check
+-- SQL:
+SELECT pk, a, b FROM t WHERE pk = -70;
+-- EXPECTED:
+-70, -8, 7
+
+-- TEST: signed-sharding-key-param
+-- SQL:
+DO $$
+BEGIN
+  DELETE FROM t WHERE pk = -$1;
+END $$;
+-- PARAMS:
+70
+
+-- TEST: signed-sharding-key-check
+-- SQL:
+SELECT pk FROM t WHERE pk = -70;
+-- EXPECTED:
+
 -- TEST: insert-into-global-table
 -- SQL:
 DO $$

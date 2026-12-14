@@ -129,10 +129,10 @@ td.td3 ul {
             <td>NUMERIC — синоним DECIMAL. Указанные в объявлении точность и масштаб не ограничивают сохраняемые значения</td>
         </tr>
         <tr>
-            <td class="center"><span class="partly">E011-04</span></td>
+            <td class="center"><span class="full">E011-04</span></td>
             <td>Арифметические операторы</td>
             <td class="td3 center"></td>
-            <td>Унарные плюс и минус допустимы только в числовых литералах; выражения вида `-a` и `-(1 + 2)` не поддерживаются</td>
+            <td></td>
         </tr>
         <tr>
             <td class="center"><span class="full">E011-05</span></td>

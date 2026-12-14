@@ -708,6 +708,12 @@ pub(super) fn tokens<'q, 'b>(
                     };
                 }
             }
+            // `--` opens a comment in SQL: `a -- b` must not read as `a - (-b)`.
+            Tok::Minus => {
+                if matches!(lexer.peek(), Some((Ok(Tok::Minus), span)) if span.start == end) {
+                    return Some(Err(error_at(query, start, "unexpected `--`")));
+                }
+            }
             // LIKE/ILIKE/ESCAPE can also be identifiers, including aliases.
             Tok::Like(name) | Tok::ILike(name) | Tok::Escape(name)
                 if !(after_operand || after_infix_not)

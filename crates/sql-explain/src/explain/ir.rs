@@ -831,7 +831,9 @@ impl ColExpr {
         let child = stack.pop_expr(Some(id)).into();
         let op_name = op.to_smolstr();
         let expr = match op {
-            Unary::Not | Unary::Exists => ColExpr::PrefixOp(op_name, child),
+            Unary::Not | Unary::Exists | Unary::Minus | Unary::Plus => {
+                ColExpr::PrefixOp(op_name, child)
+            }
             Unary::IsNull | Unary::IsTrue | Unary::IsFalse => ColExpr::SuffixOp(child, op_name),
         };
         stack.push((expr, id));

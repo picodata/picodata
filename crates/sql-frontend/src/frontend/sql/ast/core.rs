@@ -42,7 +42,8 @@ use crate::ir::helpers::RepeatableState;
 use crate::ir::node::relational::Relational;
 use crate::ir::node::{
     AuditPolicy, CallProcedure, Constant, CreateIndex, CreateProc, CreateTable, CreateView,
-    DropIndex, DropProc, DropTable, DropView, Node, NodeId, RenameRoutine, SetParam, VinylOptions,
+    DropIndex, DropProc, DropTable, DropView, Node, NodeId, RenameRoutine, SetParam, UnaryExpr,
+    VinylOptions,
 };
 use crate::ir::operator::{OrderByElement, OrderByEntity, OrderByType, Unary};
 use crate::ir::options::{OptionKind, OptionParamValue};
@@ -2993,7 +2994,15 @@ pub(in crate::frontend::sql) fn parse_alter_system_type<M: Metadata>(
                     plan,
                     true,
                 )?;
-                let value_node = plan.get_node(expr_plan_node_id)?;
+                let mut value_node = plan.get_node(expr_plan_node_id)?;
+                // A minus is in the number already, a plus is not, see `Plan::add_unary`.
+                while let Node::Expression(Expression::Unary(UnaryExpr {
+                    op: Unary::Plus,
+                    child,
+                })) = value_node
+                {
+                    value_node = plan.get_node(*child)?;
+                }
                 if let Node::Expression(Expression::Constant(Constant { value })) = value_node {
                     Ok(AlterSystemType::AlterSystemSet {
                         param_name,
