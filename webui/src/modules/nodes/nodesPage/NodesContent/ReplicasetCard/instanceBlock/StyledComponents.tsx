@@ -57,8 +57,7 @@ export const FollowerBlock = styled(Value)(({ theme }) => ({
   display: "inline-flex",
   alignItems: "center",
   justifyContent: "center",
-  writingMode: "vertical-lr",
-  textOrientation: "mixed",
+  writingMode: "sideways-lr",
 }));
 export const InstanceTypeBlock = styled(Box)({
   display: "flex",
