@@ -36,6 +36,8 @@ variables:
 
 # job:rules explained:
 #
+# - on release branches and tags, build and test the fork image tagged
+#   with the commit SHA to use the pinned tarantool-sys
 # - if build-base changes on master branch (compared to HEAD~1)
 #     * build-base-image-vanilla/fork (with tag latest) and push
 #     * test (on corresponding base-image:latest)
@@ -58,6 +60,11 @@ variables:
         - tarantool/docker/**
         - tarantool/.gitlab-ci.yml
         - tarantool-sys
+
+  - &if-fork-on-release-branch-or-tag
+    if: ($CI_COMMIT_BRANCH =~ /^\d+\.\d+$/) || ($CI_COMMIT_TAG =~ /^\d+\.\d+\./)
+    variables:
+      BASE_IMAGE_TAG: ${CI_COMMIT_SHA}
 
   - &if-build-base-changes-on-dev-branch
     if: $PARENT_CI_PIPELINE_SOURCE == "merge_request_event"
@@ -121,6 +128,9 @@ build-base-image-vanilla:
 
 build-base-image-fork:
   extends: .build-base-image
+  rules:
+    - *if-fork-on-release-branch-or-tag
+    - !reference [.build-base-image, rules]
   variables:
     BASE_IMAGE_NAME: ${BASE_IMAGE_FORK}
     DOCKERFILE: ./tarantool/docker/picodata.Dockerfile
@@ -250,6 +260,9 @@ bench-vanilla:
     - make bench
 
 test-fork-debug:
+  rules: &test-fork-rules
+    - *if-fork-on-release-branch-or-tag
+    - !reference [.test, rules]
   extends: .test
   needs:
     - job: build-base-image-fork
@@ -263,6 +276,7 @@ test-fork-debug:
     CARGO_PROFILE: dev
 
 test-fork-debug-standalone-decimal:
+  rules: *test-fork-rules
   extends: .test
   needs:
     - job: build-base-image-fork
@@ -276,6 +290,7 @@ test-fork-debug-standalone-decimal:
     CARGO_PROFILE: dev
 
 test-fork-release:
+  rules: *test-fork-rules
   extends: .test
   needs:
     - job: build-base-image-fork
