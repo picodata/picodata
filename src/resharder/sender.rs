@@ -3,7 +3,6 @@ use crate::catalog::pico_bucket::BucketIdRange;
 use crate::catalog::pico_bucket::BucketRecord;
 use crate::catalog::pico_bucket::BucketState;
 use crate::debug_assert_action_kind;
-use crate::has_states;
 use crate::instance::InstanceName;
 use crate::replicaset::Replicaset;
 use crate::resharder::action::ReshardingAction;
@@ -292,7 +291,7 @@ fn finish_transferring_bucket_range(
         //
         let mut targets = vec![];
         for instance in context.topology_ref.all_instances() {
-            if has_states!(instance, Expelled -> *) {
+            if !instance.may_respond() {
                 continue;
             }
 

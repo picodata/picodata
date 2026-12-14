@@ -1,12 +1,33 @@
 import time
 
+import pytest
+
 from conftest import (
     Cluster,
     Retriable,
 )
 
 
-def test_resharding_sent_bucket_range_cleanup(cluster: Cluster):
+class OfflineReplicaRejectsBucketCleanup(Exception):
+    pass
+
+
+@pytest.mark.parametrize(
+    "offline_replica",
+    [
+        pytest.param(False, id="online-replica"),
+        pytest.param(
+            True,
+            id="offline-replica-with-read-ref",
+            marks=pytest.mark.xfail(
+                strict=True,
+                raises=OfflineReplicaRejectsBucketCleanup,
+                reason="The offline replica rejects the replicated garbage transition while holding a read ref (see also https://git.picodata.io/core/picodata/-/work_items/3141)",
+            ),
+        ),
+    ],
+)
+def test_resharding_sent_bucket_range_cleanup(cluster: Cluster, offline_replica: bool):
     # The cleanup phase of a bucket range transfer, end to end on a real
     # cluster: storage_1 has (supposedly) handed the data of buckets
     # [SENT_START, SENT_END] over to storage_2, and the range is "sent" in
@@ -174,6 +195,34 @@ cluster:
         SENT_START,
     )
 
+    if offline_replica:
+        # Simulate lost reachability without restarting the replica and losing
+        # the in-memory bucket ref. Report it offline as the failure detector would.
+        leader.sql("ALTER SYSTEM SET governor_check_replication_error = false")
+        sender_replica.call("pico._inject_error", "IGNORE_ALL_RAFT_MESSAGES", True)
+        sender_replica.call("pico._inject_error", "SENTINEL_CONNECTION_POOL_CALL_FAILURE", True)
+        sender_replica.eval("_G.saved_replication = box.cfg.replication; box.cfg{replication = {}}")
+        leader.call(
+            ".proc_update_instance_v2",
+            [
+                sender_replica.name,
+                sender_replica.cluster_name,
+                sender_replica.cluster_uuid,
+                None,
+                "Offline",
+                None,
+                False,
+                None,
+            ],
+            "injected offline",
+        )
+
+        def check_replica_offline():
+            _, (target, _) = sender.states(sender_replica)
+            assert target == "Offline"
+
+        Retriable().call(check_replica_offline)
+
     #
     # Mark the range "sending" on the sender and "receiving" on the receiver,
     # together with the local bucket state version the global version bump
@@ -249,7 +298,11 @@ cluster:
             ),
         ]
     )
-    cluster.raft_wait_index(index)
+    if offline_replica:
+        sender.raft_wait_index(index)
+        receiver.raft_wait_index(index)
+    else:
+        cluster.raft_wait_index(index)
 
     def sched_state(instance):
         return instance.eval(
@@ -271,8 +324,9 @@ cluster:
 
     Retriable().call(check_held_up)
     # Give them a few rounds of the loop to prove they stay put.
-    time.sleep(3)
-    check_held_up()
+    if not offline_replica:
+        time.sleep(3)
+        check_held_up()
     assert local_buckets(receiver, SENT_START, SENT_END) == [[b, "receiving"] for b in sent]
     for table in ["t1", "t2"]:
         assert bucket_ids_in(sender, table) == sent + sender_kept
@@ -296,18 +350,19 @@ cluster:
         assert sched_state(receiver) == dict(move_queue=0, move_count=0)
 
     Retriable().call(check_receiver_activated)
-    time.sleep(3)
-    assert local_buckets(sender, SENT_START, SENT_END) == [[b, "sent"] for b in sent]
-    for table in ["t1", "t2"]:
-        assert bucket_ids_in(sender, table) == sent + sender_kept
+    if not offline_replica:
+        time.sleep(3)
+        assert local_buckets(sender, SENT_START, SENT_END) == [[b, "sent"] for b in sent]
+        for table in ["t1", "t2"]:
+            assert bucket_ids_in(sender, table) == sent + sender_kept
 
-    sender_replica.eval(
-        """
-        local ok, err = require('vshard.storage').bucket_unrefro(...)
-        if not ok then error(err) end
-        """,
-        SENT_START,
-    )
+        sender_replica.eval(
+            """
+            local ok, err = require('vshard.storage').bucket_unrefro(...)
+            if not ok then error(err) end
+            """,
+            SENT_START,
+        )
 
     #
     # Now the sender deletes its copy of the range, data first, but doesn't
@@ -358,6 +413,31 @@ cluster:
     for table in ["t1", "t2"]:
         assert bucket_ids_in(receiver, table) == sent + receiver_kept
         assert bucket_ids_in(sender, table) == sender_kept
+
+    if offline_replica:
+        # Restore replication with the read ref still held. Only the specific
+        # vshard rejection is an expected failure; setup and cleanup must pass.
+        sender_replica.eval("box.cfg{replication = _G.saved_replication}")
+
+        def check_replica_caught_up():
+            messages = sender_replica.eval(
+                """
+                local messages = {}
+                for _, peer in pairs(box.info.replication) do
+                    if peer.upstream and peer.upstream.message then
+                        table.insert(messages, peer.upstream.message)
+                    end
+                end
+                return messages
+                """
+            )
+            for message in messages:
+                if "'garbage' bucket can't have any refs" in message:
+                    raise OfflineReplicaRejectsBucketCleanup(message)
+            assert local_buckets(sender_replica, SENT_START, SENT_END) == []
+
+        Retriable(fatal=OfflineReplicaRejectsBucketCleanup).call(check_replica_caught_up)
+        return
 
     # Replicas end up with what their masters have.
     def check_replicas():
