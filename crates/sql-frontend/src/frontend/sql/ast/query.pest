@@ -489,7 +489,9 @@ Expr = ${ ExprAtomValue ~ ((ExprInfixOpo ~ ExprAtomValue) | (W ~ In ~ W ~ (Row |
         Between       = ${ (NotFlag ~ W)? ~ ^"between" }
         And           = { ^"and" }
         Or            = { ^"or" }
-    ExprInfixOpNoSep = _{ ArithInfixOp | CmpInfixOp | ConcatInfixOp }
+    // `--` opens a comment in SQL: `a -- b` must not read as `a - (-b)`. The
+    // check is not in `Subtract`, which also ends an identifier (`a--b`).
+    ExprInfixOpNoSep = _{ !"--" ~ (ArithInfixOp | CmpInfixOp | ConcatInfixOp) }
         ConcatInfixOp = { "||" }
         ArithInfixOp  = _{ Add | Subtract | Modulo | Multiply | Divide }
             Add      = { "+" }
@@ -504,8 +506,14 @@ Expr = ${ ExprAtomValue ~ ((ExprInfixOpo ~ ExprAtomValue) | (W ~ In ~ W ~ (Row |
             Lt    = { "<" }
             LtEq  = { "<=" }
             NotEq = { "<>" | "!=" }
-    ExprAtomValue = _{ (UnaryNot ~ W)* ~ AtomicExpr ~ (IndexPostfix | CastPostfix)* ~ (W ~ IsPostfix)* }
+    // The lookahead spares an operand without a sign the steps of the sign rules.
+    ExprAtomValue = _{ (UnaryNot ~ W)* ~ (&("-" | "+") ~ (UnarySign ~ WO)+)? ~ AtomicExpr ~ (IndexPostfix | CastPostfix)* ~ (W ~ IsPostfix)* }
         UnaryNot   = { NotFlag }
+        UnarySign = _{ UnaryMinus | UnaryPlus }
+            // A sign next to a digit is a part of the number literal.
+            // `--` and `++` before an operand are a syntax error.
+            UnaryMinus = @{ "-" ~ !("-" | ASCII_DIGIT) }
+            UnaryPlus  = @{ "+" ~ !("+" | ASCII_DIGIT) }
         IndexPostfix = { WO ~ "[" ~ WO ~ Expr ~ WO ~ "]" }
         CastPostfix = { WO ~ "::" ~ WO ~ CastTarget }
         IsPostfix = ${ ^"is" ~ W ~ (NotFlag ~ W)? ~ (True | False | Unknown | Null) }

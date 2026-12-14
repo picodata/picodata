@@ -2645,7 +2645,9 @@ impl<'p> SyntaxPlan<'p> {
 
         let children = match op {
             Unary::IsNull | Unary::IsTrue | Unary::IsFalse => vec![child_sn_id, operator_node_id],
-            Unary::Exists | Unary::Not => vec![operator_node_id, child_sn_id],
+            Unary::Exists | Unary::Not | Unary::Minus | Unary::Plus => {
+                vec![operator_node_id, child_sn_id]
+            }
         };
         let sn = SyntaxNode::new_pointer(id, None, children);
         self.nodes.push_sn_plan(sn);

@@ -4123,6 +4123,66 @@ fn insert_conflict_do_update_accepts_null_rhs() {
     }
 }
 
+/// `c + -value` is `c - value`, for each form of the value.
+#[test]
+fn insert_conflict_do_update_signs() {
+    use crate::ir::operator::ConflictStrategy;
+
+    let metadata = &RouterConfigurationMock::new();
+    let update = |rhs: &str| {
+        let query = format!(
+            r#"insert into "t" values (1, 1, 1, 1) on conflict ("a") do update set "c" = {rhs}"#
+        );
+        let plan = transform_into_plan(&query, &[DerivedType::new(Type::Integer)], metadata)
+            .unwrap_or_else(|err| panic!("{rhs}: {err}"));
+        let top = plan.get_top().unwrap();
+        let Relational::Insert(insert) = plan.get_relation_node(top).unwrap() else {
+            panic!("expected INSERT");
+        };
+        let ConflictStrategy::DoUpdate { payload } = &insert.conflict_strategy else {
+            panic!("expected DO UPDATE");
+        };
+        let [item] = payload.items.as_slice() else {
+            panic!("expected one item");
+        };
+        let value = plan.get_expression_node(item.rhs.expr()).unwrap();
+        (item.op.clone(), format!("{value:?}"))
+    };
+    for (signed, plain) in [
+        (r#""c" + - 1"#, r#""c" - 1"#),
+        (r#""c" + -(1)"#, r#""c" - 1"#),
+        (r#""c" + (- (1))"#, r#""c" - 1"#),
+        (r#""c" + -$1"#, r#""c" - $1"#),
+        (r#""c" - - 1"#, r#""c" + 1"#),
+        (r#""c" - -$1"#, r#""c" + $1"#),
+        (r#""c" + - - 1"#, r#""c" + 1"#),
+        (r#""c" + + 1"#, r#""c" + 1"#),
+        (r#""c" - + 1"#, r#""c" - 1"#),
+        (r#"- 1 + "c""#, r#""c" - 1"#),
+        (r#"-$1 + "c""#, r#""c" - $1"#),
+    ] {
+        assert_eq!(update(signed), update(plain), "{signed}");
+    }
+
+    for rhs in [
+        r#"-"c" + 1"#,
+        r#"1 + -"c""#,
+        r#"- 1 - "c""#,
+        r#""c" + -(1 + 1)"#,
+        r#""c" and -true"#,
+        r#""c" and + true"#,
+    ] {
+        let query = format!(
+            r#"insert into "t" values (1, 1, 1, 1) on conflict ("a") do update set "c" = {rhs}"#
+        );
+        let err = expect_sql_to_ir_error(&query, &[]).to_string();
+        assert!(
+            err.contains(r#"unsupported ON CONFLICT DO UPDATE expression for column "c""#),
+            "{rhs}: {err}"
+        );
+    }
+}
+
 #[test]
 fn insert_conflict_do_update_accepts_parameter_rhs() {
     let metadata = &RouterConfigurationMock::new();
@@ -4961,6 +5021,34 @@ fn front_alter_system_cluster_check_parses_ok() {
     }
 }
 
+/// A sign before a number is a part of the value, with a space or without it.
+#[test]
+fn front_alter_system_signed_value() {
+    use crate::ir::ddl::AlterSystemType;
+    use crate::ir::node::ddl::Ddl;
+    use crate::ir::node::Node;
+
+    let metadata = &RouterConfigurationMock::new();
+    let value = |text: &str| {
+        let query = format!("alter system set param_name = {text}");
+        let plan = transform_into_plan(&query, &[], metadata).unwrap();
+        let top = plan.get_top().unwrap();
+        let Node::Ddl(Ddl::AlterSystemCluster(alter_system)) = plan.get_node(top).unwrap() else {
+            panic!("expected ALTER SYSTEM");
+        };
+        let AlterSystemType::AlterSystemSet { param_value, .. } = &alter_system.ty else {
+            panic!("expected SET");
+        };
+        param_value.clone()
+    };
+    for text in ["+45000", "+ 45000", "+(45000)", "- -45000"] {
+        assert_eq!(value(text), Value::Integer(45000), "{text}");
+    }
+    for text in ["-45000", "- 45000", "-(45000)", "+ -45000"] {
+        assert_eq!(value(text), Value::Integer(-45000), "{text}");
+    }
+}
+
 #[test]
 fn front_alter_system_local_check_parses_ok() {
     let queries_to_check_ok = vec![
@@ -5468,6 +5556,7 @@ mod single;
 mod table_function;
 mod text_literal_parsing;
 mod trim;
+mod unary_sign;
 mod union;
 mod update;
 mod view;

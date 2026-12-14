@@ -159,15 +159,26 @@ fn double_literal_scientific_notation() {
 #[test]
 fn literal_integer_boundaries_round_trip() {
     // i64::MAX; the sign of i64::MIN is part of the `Integer` token, so the
-    // whole spelling fits too (unlike the old pipeline, where unary minus is
-    // a separate node and the bare magnitude overflows).
+    // whole spelling fits too, as in the old pipeline.
     insta::assert_snapshot!(render_expr("9223372036854775807"), @"9223372036854775807");
     insta::assert_snapshot!(render_expr("-9223372036854775808"), @"-9223372036854775808");
 }
 
+// `--` opens a comment in SQL, so it is never a minus before a negative operand.
 #[test]
 fn unary_minus_double() {
-    insta::assert_snapshot!(render_expr("a--b"), @"a - - b");
+    insta::assert_snapshot!(render_expr("a - -b"), @"a - - b");
+    insta::assert_snapshot!(render_expr("a - -1"), @"a - -1");
+    for query in [
+        "a--b",
+        "a -- b",
+        "a --1",
+        "a::int--b",
+        "a = 48 -- b",
+        "a BETWEEN 1 -- b AND 2",
+    ] {
+        assert!(parse_expr(query).is_err(), "{query}");
+    }
 }
 
 #[test]

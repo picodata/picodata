@@ -457,15 +457,15 @@ impl Value {
         }
     }
 
-    /// Negation. Applicable only to numerical values.
-    ///
-    /// # Errors
-    /// - Passed value is not numerical.
-    #[allow(dead_code)]
-    pub(crate) fn negate(&self) -> Result<Value, SbroadError> {
-        let self_decimal = value_to_decimal_or_error(self)?;
-
-        Ok(Value::from(-self_decimal))
+    /// Negation of a number, of the same type. `None` if the value is not a
+    /// number or the type cannot hold the result (`i64::MIN`).
+    pub(crate) fn negate(&self) -> Option<Value> {
+        match self {
+            Value::Integer(value) => value.checked_neg().map(Value::from),
+            Value::Decimal(value) => Some(Value::from(-**value)),
+            Value::Double(value) => Some(Value::from(-value.value)),
+            _ => None,
+        }
     }
 
     /// Concatenation. Applicable only to `Value::String`.

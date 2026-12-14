@@ -181,7 +181,9 @@ Expr = ${ ExprAtomValue ~ ((ExprInfixOpo ~ ExprAtomValue) | (WO ~ In ~ WO ~ ((&P
         Between       = ${ (NotFlag ~ WO)? ~ ^"between" ~ KwEnd ~ WO ~ BExpr ~ WO ~ ^"and" ~ KwEnd }
         And           = { ^"and" ~ KwEnd }
         Or            = { ^"or" ~ KwEnd }
-    ExprInfixOpNoSep = _{ ArithInfixOp | CmpInfixOp | ConcatInfixOp }
+    // `--` opens a comment in SQL: `a -- b` must not read as `a - (-b)`. The
+    // check is not in `Subtract`, which also ends an identifier (`a--b`).
+    ExprInfixOpNoSep = _{ !"--" ~ (ArithInfixOp | CmpInfixOp | ConcatInfixOp) }
         ConcatInfixOp = { "||" }
         ArithInfixOp  = _{ Add | Subtract | Modulo | Multiply | Divide }
             Add      = { "+" }

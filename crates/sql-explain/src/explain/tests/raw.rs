@@ -136,3 +136,22 @@ fn query_with_operators_and_literals_is_formatted() {
         r#"select a::int,b->>'x',"A  b",'it''s  y',1.5e-3 from t where a<>1 and b>=2 and c||d='x'"#;
     insta::assert_snapshot!(format_query(sql, &[] as &[String], false), @r#"select a::int, b ->> 'x', "A  b", 'it''s  y', 1.5e-3 from t where a <> 1 and b >= 2 and c || d = 'x'"#);
 }
+
+/// `-42::text` is `(-42)::text`, but `- 42::text` is `-(42::text)`. The formatter
+/// takes `=-` for one operator.
+#[test]
+fn query_with_sign_taken_from_number_is_not_changed() {
+    let format = |sql: &str| format_query(sql, &[] as &[String], false);
+    for sql in [
+        "select  a from t where c=-42::text",
+        "select  a from t where c=+1::text",
+        "select  a from t where c<-1::text",
+        "select  a||-42::text from t",
+        "select  a*-1::int from t",
+    ] {
+        assert_eq!(format(sql), sql);
+    }
+
+    insta::assert_snapshot!(format("select  a from t where c = -42::text"), @"select a from t where c = -42::text");
+    insta::assert_snapshot!(format("select  a-42,-  42 from t"), @"select a -42, - 42 from t");
+}

@@ -624,6 +624,10 @@ impl Expression<'_> {
             | Expression::Unary(UnaryExpr {
                 op: Unary::Not, ..
             })
+            // `-a`, `+a`
+            | Expression::Unary(UnaryExpr {
+                op: Unary::Minus | Unary::Plus, ..
+            })
             // `a OR b`
             | Expression::Bool(_)
             // `a + b`
@@ -710,8 +714,14 @@ impl Expression<'_> {
                 ..
             }) => 8,
 
-            Expression::Index(_) => 9,
-            Expression::Cast(_) => 10,
+            // Tarantool agrees: tighter than `||`, looser than `[]` and `::`.
+            Expression::Unary(UnaryExpr {
+                op: Unary::Minus | Unary::Plus,
+                ..
+            }) => 9,
+
+            Expression::Index(_) => 10,
+            Expression::Cast(_) => 11,
         }
     }
 

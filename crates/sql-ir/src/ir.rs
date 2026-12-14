@@ -1650,9 +1650,20 @@ impl Plan {
 
     /// Add unary operator node to the plan.
     ///
+    /// As in PostgreSQL, a minus before a number gives a negative constant:
+    /// `GROUP BY - 1` is a position, the same as `GROUP BY -1`. A plus stays
+    /// an operator here, [`Plan::cast_constants`] removes it later.
+    ///
     /// # Errors
     /// - Child node is invalid
     pub fn add_unary(&mut self, op: operator::Unary, child: NodeId) -> Result<NodeId, SbroadError> {
+        if op == operator::Unary::Minus {
+            if let Expression::Constant(Constant { value }) = self.get_expression_node(child)? {
+                if let Some(value) = value.negate() {
+                    return Ok(self.add_const(value));
+                }
+            }
+        }
         self.nodes.add_unary_bool(op, child)
     }
 

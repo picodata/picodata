@@ -99,7 +99,7 @@ lazy_static::lazy_static! {
         use pest::pratt_parser::{Assoc::Left, Op};
         use Rule::{Add, And, Between, ConcatInfixOp, Divide, Eq, Escape, Gt, GtEq,
             In, IndexPostfix, IsPostfix, CastPostfix, Like, Similar, Lt, LtEq, Modulo, Multiply,
-            NotEq, Or, Subtract, UnaryNot
+            NotEq, Or, Subtract, UnaryMinus, UnaryNot, UnaryPlus
         };
 
         // Precedence is defined lowest to highest.
@@ -121,6 +121,7 @@ lazy_static::lazy_static! {
             .op(Op::infix(Add, Left) | Op::infix(Subtract, Left))
             .op(Op::infix(Multiply, Left) | Op::infix(Divide, Left) | Op::infix(Modulo, Left))
             .op(Op::postfix(IsPostfix))
+            .op(Op::prefix(UnaryMinus) | Op::prefix(UnaryPlus))
             .op(Op::postfix(IndexPostfix))
             .op(Op::postfix(CastPostfix))
     };
@@ -1387,6 +1388,8 @@ where
         .map_prefix(|op, child| {
             let op = match op.as_rule() {
                 Rule::UnaryNot => Unary::Not,
+                Rule::UnaryMinus => Unary::Minus,
+                Rule::UnaryPlus => Unary::Plus,
                 rule => unreachable!("Expr::parse expected prefix operator, found {:?}", rule),
             };
             Ok(ParseExpression::Prefix {

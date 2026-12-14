@@ -6,7 +6,7 @@ use crate::ir::node::expression::Expression;
 use crate::ir::node::{Constant, LetVarRef, NodeId, Parameter};
 use crate::ir::operator::{
     ConflictDoUpdate, ConflictStrategy, ConflictTarget, ConflictUpdateItem, ConflictUpdateOp,
-    ConflictUpdateRhs,
+    ConflictUpdateRhs, Unary,
 };
 use crate::ir::relation::{Column, ColumnRole, Table};
 use crate::ir::types::{CastType, DerivedType, UnrestrictedType};
@@ -278,10 +278,41 @@ fn is_target_column(
     }
 }
 
+/// Takes the signs and the parentheses off an update value, as in `-(1)`.
+/// Gives the node under them and the sign they make together, or `None` if
+/// `nodes` are not one operand.
+fn strip_signs<'a>(
+    ast: &'a AstCore,
+    mut nodes: &'a [usize],
+) -> Result<Option<(usize, Option<Unary>)>> {
+    let mut sign = None;
+    while let [first, rest @ ..] = nodes {
+        let node = ast.nodes.get_node(*first)?;
+        match node.rule {
+            Rule::UnaryMinus => {
+                sign = match sign {
+                    Some(Unary::Minus) => Some(Unary::Plus),
+                    _ => Some(Unary::Minus),
+                };
+                nodes = rest;
+            }
+            Rule::UnaryPlus => {
+                sign = sign.or(Some(Unary::Plus));
+                nodes = rest;
+            }
+            _ if !rest.is_empty() => return Ok(None),
+            Rule::ExpressionInParentheses | Rule::Expr => nodes = &node.children,
+            _ => return Ok(Some((*first, sign))),
+        }
+    }
+    Ok(None)
+}
+
 /// Parses a restricted binary expression `col op value` or `value op col`.
 ///
 /// Exactly one operand must be the conflict target column; the other is the
-/// update value. Subtraction is only allowed as `col - value`.
+/// update value. Subtraction is only allowed as `col - value`. The value may
+/// have signs: `col + -value` is `col - value`.
 fn parse_conflict_update_expr(
     ast: &AstCore,
     node_id: usize,
@@ -313,27 +344,40 @@ fn parse_conflict_update_expr(
             expr.rule
         )));
     }
-    let [lhs_id, op_id, rhs_id] = expr.children.as_slice() else {
+    // The signs of the left operand come first, then the operand, then `op`.
+    let mut op_pos = 1;
+    for node_id in &expr.children {
+        match ast.nodes.get_node(*node_id)?.rule {
+            Rule::UnaryMinus | Rule::UnaryPlus => op_pos += 1,
+            _ => break,
+        }
+    }
+    let Some((lhs, [op_id, rhs @ ..])) = expr.children.split_at_checked(op_pos) else {
         return Err(invalid_self_reference());
     };
-    let (lhs_id, op_id, rhs_id) = (*lhs_id, *op_id, *rhs_id);
+    let is_column = |operand: &[usize]| match operand {
+        [id] => is_target_column(ast, *id, relation, target_column_name, ctx),
+        _ => Ok(false),
+    };
+    let (value, col_on_left) = if is_column(lhs)? {
+        (rhs, true)
+    } else if is_column(rhs)? {
+        (lhs, false)
+    } else {
+        return Err(invalid_self_reference());
+    };
+    let Some((value_id, sign)) = strip_signs(ast, value)? else {
+        return Err(invalid_self_reference());
+    };
 
-    let (value_id, col_on_left) =
-        if is_target_column(ast, lhs_id, relation, target_column_name, ctx)? {
-            (rhs_id, true)
-        } else if is_target_column(ast, rhs_id, relation, target_column_name, ctx)? {
-            (lhs_id, false)
-        } else {
-            return Err(invalid_self_reference());
-        };
-
-    let op = match ast.nodes.get_node(op_id)?.rule {
-        Rule::Add => ConflictUpdateOp::AddAssign,
-        Rule::And => ConflictUpdateOp::AndAssign,
-        Rule::Or => ConflictUpdateOp::OrAssign,
-        Rule::Subtract if col_on_left => ConflictUpdateOp::SubAssign,
+    let op = match (ast.nodes.get_node(*op_id)?.rule, sign) {
+        (Rule::Add, Some(Unary::Minus)) => ConflictUpdateOp::SubAssign,
+        (Rule::Add, _) => ConflictUpdateOp::AddAssign,
+        (Rule::And, None) => ConflictUpdateOp::AndAssign,
+        (Rule::Or, None) => ConflictUpdateOp::OrAssign,
         // `value - col` is not commutative and therefore unsupported.
-        Rule::Subtract => return Err(invalid_self_reference()),
+        (Rule::Subtract, Some(Unary::Minus)) if col_on_left => ConflictUpdateOp::AddAssign,
+        (Rule::Subtract, _) if col_on_left => ConflictUpdateOp::SubAssign,
         _ => return Err(invalid_self_reference()),
     };
 

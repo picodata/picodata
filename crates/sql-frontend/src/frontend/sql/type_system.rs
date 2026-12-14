@@ -279,14 +279,18 @@ fn unary_to_type_expr(
     plan: &Plan,
     subquery_map: &AHashMap<NodeId, NodeId>,
 ) -> Result<TypeExpr, SbroadError> {
+    let child = to_type_expr(child, plan, subquery_map)?;
     let op = match op {
         Unary::Not => UnaryOperator::Not,
         Unary::IsNull => UnaryOperator::IsNull,
         Unary::IsTrue => UnaryOperator::IsTrue,
         Unary::IsFalse => UnaryOperator::IsFalse,
         Unary::Exists => UnaryOperator::Exists,
+        Unary::Minus | Unary::Plus => {
+            let kind = TypeExprKind::Operator(op.to_string(), vec![child]);
+            return Ok(TypeExpr::new(node_id, kind));
+        }
     };
-    let child = to_type_expr(child, plan, subquery_map)?;
     let kind = TypeExprKind::Unary(op, child.into());
     Ok(TypeExpr::new(node_id, kind))
 }

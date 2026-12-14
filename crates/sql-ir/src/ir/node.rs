@@ -583,7 +583,7 @@ impl From<Trim> for NodeAligned {
     }
 }
 
-/// Unary expression returning boolean result.
+/// Expression with one operand, see [`operator::Unary`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct UnaryExpr {
     /// Unary operator.

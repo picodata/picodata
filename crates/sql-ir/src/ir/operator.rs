@@ -157,7 +157,7 @@ impl Display for Arithmetic {
     }
 }
 
-/// Unary operator returning Bool expression.
+/// Unary operator. All but the signs return a Bool expression.
 #[derive(Serialize, Deserialize, PartialEq, Debug, Eq, Hash, Clone, Copy)]
 #[serde(rename_all = "lowercase")]
 pub enum Unary {
@@ -171,6 +171,10 @@ pub enum Unary {
     IsFalse,
     /// `exists`
     Exists,
+    /// `-`, of the operand's numeric type
+    Minus,
+    /// `+`, of the operand's numeric type
+    Plus,
 }
 
 impl Unary {
@@ -202,6 +206,8 @@ impl Display for Unary {
             Unary::IsTrue => "is true",
             Unary::IsFalse => "is false",
             Unary::Exists => "exists",
+            Unary::Minus => "-",
+            Unary::Plus => "+",
         };
 
         write!(f, "{op}")
