@@ -38,7 +38,7 @@
 
 # Change Log
 
-# [?.?.?] Unreleased
+# [12.0.0] Dec 14 2026
 
 ### Added
 
