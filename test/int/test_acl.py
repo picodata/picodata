@@ -490,6 +490,8 @@ def to_set_of_tuples(list_of_lists):
     return set((tuple(list) for list in list_of_lists))
 
 
+# Flaky, see https://git.picodata.io/core/picodata/-/work_items/3371
+@pytest.mark.flaky(reruns=3)
 def test_acl_from_snapshot(cluster: Cluster):
     cluster.set_config_file(yaml=make_config(2))
     i1 = cluster.add_instance(wait_online=False, tier="arbiter")

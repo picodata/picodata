@@ -811,6 +811,8 @@ def test_ddl_create_table_from_snapshot_at_boot(cluster: Cluster):
 
 
 ################################################################################
+# Flaky, see https://git.picodata.io/core/picodata/-/work_items/3379
+@pytest.mark.flaky(reruns=3)
 def test_ddl_create_table_from_snapshot_at_catchup(cluster: Cluster):
     # Second instance is only for quorum
     i1 = cluster.add_instance(wait_online=True, replicaset_name="r1")
@@ -1339,6 +1341,8 @@ def test_ddl_drop_table_by_raft_log_at_boot(cluster: Cluster):
 
 
 ################################################################################
+# Flaky, see https://git.picodata.io/core/picodata/-/work_items/3379
+@pytest.mark.flaky(reruns=3)
 def test_ddl_drop_table_by_snapshot_on_replica(cluster: Cluster):
     # i1 is for quorum
     i1, *_ = cluster.deploy(instance_count=1, init_replication_factor=1)

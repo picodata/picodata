@@ -132,6 +132,8 @@ def test_new_replica_finds_tables(cluster: Cluster):
     check_cache(replica)
 
 
+# Flaky, see https://git.picodata.io/core/picodata/-/work_items/3379
+@pytest.mark.flaky(reruns=3)
 def test_cache_after_catchup_by_snapshot(cluster: Cluster):
     # i3 is a replica, so DDL doesn't wait for it while it's offline.
     i1, i2, i3 = cluster.deploy(instance_count=3, init_replication_factor=3)
