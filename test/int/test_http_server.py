@@ -213,6 +213,7 @@ def test_webui_basic(instance: Instance, auth_token: Optional[str]):
             "capacityUsage": capacity_usage,
             "clusterName": instance.cluster_name,
             "clusterVersion": instance_version,
+            "leaderUuid": instance.uuid(),
             "replicasetsCount": 1,
             "replicasetsState": {"ready": 1, "notReady": 0, "expelled": 0, "toBeExpelled": 0},
             "instancesCurrentStateOffline": 0,
@@ -234,6 +235,32 @@ def test_webui_basic(instance: Instance, auth_token: Optional[str]):
         tiers = json.load(response)
         http_address = tiers[0]["replicasets"][0]["instances"][0]["httpAddress"]
         assert http_address == "", "httpAddress should be empty when not in _pico_peer_address"
+
+
+def test_cluster_raft_leader_uuid(cluster: Cluster):
+    i1, i2 = cluster.deploy(instance_count=2, init_replication_factor=1)
+
+    def check_voters():
+        assert get_voter_raft_ids(i1) == {i1.raft_id, i2.raft_id}
+
+    Retriable().call(check_voters)
+    leader = cluster.wait_leader_elected()
+    follower = i2 if leader is i1 else i1
+    auth_token = get_auth_token(follower)
+    url = f"http://{follower.http_listen}/api/v1/cluster"
+
+    with get_authorized(url, auth_token) as response:
+        assert json.load(response)["leaderUuid"] == leader.uuid()
+
+    leader.kill()
+    follower.call("pico.raft_tick", 200)
+
+    def check_no_leader():
+        assert follower.raft_leader_id() == 0
+
+    Retriable().call(check_no_leader)
+    with get_authorized(url, auth_token) as response:
+        assert "leaderUuid" not in json.load(response)
 
 
 def test_webui_memory_multiple_tiers_multiple_replicasets(cluster: Cluster):
@@ -484,6 +511,7 @@ def test_webui_with_plugin(cluster: Cluster):
             "instancesCurrentStateOffline": 0,
             "currentInstaceVersion": instance_version,
             "clusterVersion": instance_version,
+            "leaderUuid": i1.raft_leader_uuid(),
             "memory": {"usable": 201326592, "used": 0},
             "plugins": [
                 plugin_1 + " " + version_1,
@@ -665,6 +693,7 @@ def test_webui_replicaset_state(cluster: Cluster):
             "instancesCurrentStateOffline": 1,
             "currentInstaceVersion": instance_version,
             "clusterVersion": instance_version,
+            "leaderUuid": i4.raft_leader_uuid(),
             "memory": {"usable": 134217728, "used": 0},
             "plugins": [],
         }, "/api/v1/cluster"

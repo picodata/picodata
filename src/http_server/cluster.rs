@@ -170,6 +170,8 @@ pub(crate) struct ClusterInfo {
     capacity_usage: f64,
     cluster_name: &'static str,
     cluster_version: SmolStr,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    leader_uuid: Option<SmolStr>,
     #[serde(rename = "currentInstaceVersion")] // for compatibility with lua version
     current_instance_version: SmolStr,
     replicasets_count: usize,
@@ -451,12 +453,18 @@ fn http_api_cluster() -> traft::Result<ClusterInfo> {
             });
     }
 
-    let cluster_name = node::global()?.catalog_cache.cluster_name;
+    let node = node::global()?;
+    let cluster_name = node.catalog_cache.cluster_name;
+    let leader_uuid = match node.status().leader_id {
+        Some(leader_id) => storage.instances.try_get(&leader_id)?.map(|i| i.uuid),
+        None => None,
+    };
 
     let res = ClusterInfo {
         capacity_usage: get_capacity_usage(mem_info.usable, mem_info.used),
         cluster_name,
         cluster_version,
+        leader_uuid,
         current_instance_version: version,
         replicasets_count,
         replicasets_state,

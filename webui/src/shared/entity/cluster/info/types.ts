@@ -1,5 +1,6 @@
 export type ServerClusterInfoType = {
   clusterName: string;
+  leaderUuid?: string;
   clusterVame: string;
   capacityUsage: number;
   systemCapacityUsage: number;
