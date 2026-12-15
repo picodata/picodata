@@ -2,6 +2,10 @@ from conftest import Cluster
 from conftest import Retriable
 from framework.registry import get_or_make_registry
 from framework.registry import Registry
+from framework.registry import _default_binary_lookup
+from framework.util.build import Executable
+from framework.util.build import cargo_features
+from framework.util.build import picodata_executable_path
 from framework.util.version import base_version
 from framework.util.version import ExecutableVersion
 from framework.util.version import parse_version_exc
@@ -879,3 +883,359 @@ def test_upgrade_check_proc_instance_details(cluster: Cluster, registry: Registr
         result = instance.call(".proc_instance_details")
         assert result is not None
         assert "instance_dir" in result
+
+
+def read_parameter(instance, key):
+    """
+    Read a global-scope parameter from `_pico_db_config`, or `None` if the
+    cluster has no row for it.
+    """
+    res = instance.sql("SELECT value FROM _pico_db_config WHERE key = ?", key)
+    if not res:
+        return None
+    assert len(res) == 1, res
+    return res[0][0]
+
+
+def read_catalog_version(instance):
+    """System catalog version reached by the cluster."""
+    [[version]] = instance.sql("SELECT value FROM _pico_property WHERE key = 'system_catalog_version'")
+    return version
+
+
+class CatalogUpgradeFailed(Exception):
+    """A system catalog upgrade operation failed. The governor runs nothing more."""
+
+
+def wait_catalog_upgraded(cluster, version):
+    """
+    Wait until the leader reports the system catalog version `version`. Fails
+    at once if an upgrade operation fails, instead of keeping the upgrade
+    stuck until the test timeout.
+    """
+
+    def upgraded():
+        leader = cluster.leader()
+        unfinished = leader.sql(
+            "SELECT batch_id, op, status, status_description FROM _pico_governor_queue WHERE status != 'done'"
+        )
+        if any(row[2] == "failed" for row in unfinished):
+            raise CatalogUpgradeFailed(f"failed upgrade operations: {unfinished}")
+        assert read_catalog_version(leader) == version, f"upgrade still running: {unfinished}"
+
+    Retriable(fatal=CatalogUpgradeFailed).call(upgraded)
+
+
+def released(version: Version) -> Executable:
+    """
+    Locate the released `picodata-<version>` binary on PATH. The registry is
+    of no use here: it replaces the entry of a version equal to the one `git
+    describe` reports with the local build. `resolve` falls back to an
+    earlier patch when the exact release is missing; the upgrade tests are
+    patch-specific, an earlier binary does not do, so demand the exact one.
+    """
+    executable = Executable(version, binary_lookup=_default_binary_lookup)
+    executable.resolve()
+    assert executable.version == version, f"resolved an earlier patch: this test needs the exact picodata-{version}"
+    return executable
+
+
+def assert_upgrade_batches(leader, expected_batches):
+    """Which catalog blocks ran. The queue keeps the finished operations,
+    so the batches accumulate when a cluster goes through several releases."""
+    batches = sorted(batch for [batch] in leader.sql("SELECT DISTINCT batch_id FROM _pico_governor_queue"))
+    assert batches == expected_batches, batches
+
+
+def assert_catalog_upgraded(leader, expected_batches):
+    """The catalog upgrade which ships `raft_wal_mode` is finished: the seed
+    operation is done, and nothing is left pending or failed in the queue."""
+    assert_upgrade_batches(leader, expected_batches)
+    [[batch, status]] = leader.sql(
+        "SELECT batch_id, status FROM _pico_governor_queue WHERE op = 'ALTER SYSTEM RESET raft_wal_mode'"
+    )
+    assert (batch, status) == ("26.2.2", "done")
+    assert leader.sql("SELECT DISTINCT status FROM _pico_governor_queue") == [["done"]]
+    assert leader.sql("SELECT value FROM _pico_property WHERE key = 'pending_catalog_version'") == []
+
+
+# The lists of 26.1.3-26.1.6 end with a block named `26.2.1` (holding the
+# procedures of the unreleased 26.2 line, a quirk fixed in the 26.1.7
+# block), so the 26.1.6 source records that name. The 26.1.2 source (the
+# chain test below) records `26.1.1` instead.
+@pytest.mark.xdist_group(name="rolling")
+@pytest.mark.required_rolling_versions(
+    versions=[
+        Version("26.1.6"),
+        Version("26.1.7"),
+        Version("26.2.1"),
+        VersionAlias.CURRENT,
+    ]
+)
+@pytest.mark.parametrize(
+    "from_version, catalog_version_before, wal_mode_before, expected_batches",
+    [
+        pytest.param(Version("26.1.6"), "26.2.1", None, ["26.2.2"], id="26_1_6"),
+        pytest.param(Version("26.1.7"), "26.1.7", "write", ["26.2.1", "26.2.2"], id="26_1_7"),
+        pytest.param(Version("26.2.1"), "26.2.1", None, ["26.2.2"], id="26_2_1"),
+    ],
+)
+def test_upgrade_seeds_raft_wal_mode(
+    cluster: Cluster,
+    registry: Registry,
+    from_version: Version,
+    catalog_version_before: str,
+    wal_mode_before,
+    expected_batches,
+):
+    """
+    Upgrading to the release which ships `raft_wal_mode` seeds the parameter
+    through a catalog upgrade operation, whatever release line the cluster
+    came from: the 26.2 list has no `26.1.7` block, so the resume rule starts
+    the upgrade at the first block whose name sorts above the recorded
+    catalog version. The seeded setting works: SET propagates through raft
+    to every instance, RESET restores the default.
+    """
+    cluster.deploy(executable=released(from_version), instance_count=2, init_replication_factor=2)
+    leader = cluster.leader()
+    replica = next(i for i in cluster.instances if i is not leader)
+
+    # The recorded catalog version is what the source release's list ends
+    # with, and the parameter holds what that release seeded or did not.
+    assert read_catalog_version(leader) == catalog_version_before
+    assert read_parameter(leader, "raft_wal_mode") == wal_mode_before
+    assert read_parameter(replica, "raft_wal_mode") == wal_mode_before
+    # Nothing is queued before the upgrade.
+    assert leader.sql("SELECT count(*) FROM _pico_governor_queue") == [[0]]
+
+    if from_version == Version("26.2.1"):
+        # The released 26.2.1 binary reports exactly the cluster version, and
+        # the governor ignores a binary whose version equals the cluster one
+        # up to the patch: the cluster version update, which is what kicks
+        # off the catalog upgrade, never happens. Pretend the binary is the
+        # next release - 26.2.2, which carries this patch - via the version
+        # override injections.
+        if "error_injection" not in cargo_features(picodata_executable_path()):
+            pytest.skip("the version override needs the error_injection feature")
+        for instance in cluster.instances:
+            instance.env["PICODATA_ERROR_INJECTION_UPDATE_PICODATA_VERSION"] = "1"
+            instance.env["PICODATA_INTERNAL_VERSION_OVERRIDE"] = "26.2.2"
+
+    current = registry.get(VersionAlias.CURRENT)
+    assert current is not None
+    cluster.change_executable(current)
+
+    wait_catalog_upgraded(cluster, "26.2.2")
+    assert_catalog_upgraded(leader, expected_batches)
+
+    # The governor updates the cluster version, which starts the catalog
+    # upgrade, only once every instance has reported the new binary, so
+    # the versions in the global table are final by now.
+    [[picodata_version]] = leader.sql("SELECT DISTINCT picodata_version FROM _pico_instance")
+    assert leader.sql("SELECT count(*) FROM _pico_instance") == [[len(cluster.instances)]]
+    if from_version == Version("26.2.1"):
+        assert picodata_version == "26.2.2"
+    else:
+        # The instance reports the full `git describe`, while the registry
+        # entry of the current build keeps only the version part of it.
+        assert base_version(parse_version_exc(picodata_version)) == current.version
+
+    # The seed landed and the only procedure unique to the `26.2.2` block
+    # exists on every instance.
+    for instance in cluster.instances:
+        assert read_parameter(instance, "raft_wal_mode") == "write"
+        [func] = instance.call("box.space._func.index.name:select", [".proc_replication_promote"])
+        assert func[2] == ".proc_replication_promote"
+
+    leader.sql("ALTER SYSTEM SET raft_wal_mode = 'sync'")
+
+    def set_propagated():
+        assert read_parameter(replica, "raft_wal_mode") == "sync"
+
+    Retriable().call(set_propagated)
+
+    leader.sql("ALTER SYSTEM RESET raft_wal_mode")
+
+    def reset_propagated():
+        assert read_parameter(replica, "raft_wal_mode") == "write"
+
+    Retriable().call(reset_propagated)
+
+
+@pytest.mark.xdist_group(name="rolling")
+@pytest.mark.required_rolling_versions(
+    versions=[
+        Version("26.1.7"),
+        VersionAlias.CURRENT,
+    ]
+)
+def test_upgrade_raft_wal_mode_configured_sync(cluster: Cluster, registry: Registry):
+    """
+    A cluster which has configured `raft_wal_mode = 'sync'` on 26.1.7 comes
+    out of the upgrade with the default `write`: the seed operation replaces
+    the row. Preserving a configured value across release lines is a
+    follow-up, but the upgrade must not break the cluster which explicitly
+    asked for the durable mode.
+    """
+    cluster.deploy(executable=released(Version("26.1.7")), instance_count=2, init_replication_factor=2)
+    leader = cluster.leader()
+    replica = next(i for i in cluster.instances if i is not leader)
+
+    leader.sql("ALTER SYSTEM SET raft_wal_mode = 'sync'")
+
+    def set_propagated():
+        assert read_parameter(replica, "raft_wal_mode") == "sync"
+
+    Retriable().call(set_propagated)
+
+    current = registry.get(VersionAlias.CURRENT)
+    assert current is not None
+    cluster.change_executable(current)
+
+    wait_catalog_upgraded(cluster, "26.2.2")
+    assert_catalog_upgraded(leader, ["26.2.1", "26.2.2"])
+
+    for instance in cluster.instances:
+        assert read_parameter(instance, "raft_wal_mode") == "write"
+
+
+@pytest.mark.xdist_group(name="rolling")
+@pytest.mark.required_rolling_versions(
+    versions=[
+        Version("26.1.4"),
+        Version("26.1.7"),
+        VersionAlias.CURRENT,
+    ]
+)
+def test_upgrade_chain_26_1_4_via_26_1_7_to_current(cluster: Cluster, registry: Registry):
+    """
+    The whole chain 26.1.4 -> 26.1.7 -> current on one cluster. The 26.1
+    releases between 26.1.4 and 26.1.7 ship the raft durability changes
+    (durable term, vote and topology), and their catalog blocks run from an
+    old 26.1 catalog. The cross-line hop 26.1.7 -> current then exercises
+    the resume rule: the 26.2 list has no `26.1.7` block.
+    """
+    cluster.deploy(executable=released(Version("26.1.4")), instance_count=2, init_replication_factor=2)
+    leader = cluster.leader()
+    replica = next(i for i in cluster.instances if i is not leader)
+
+    assert read_catalog_version(leader) == "26.2.1"
+    assert read_parameter(leader, "raft_wal_mode") is None
+    assert leader.sql("SELECT count(*) FROM _pico_governor_queue") == [[0]]
+
+    # Hop 1: after the recorded `26.2.1` the 26.1.7 release runs only its
+    # own block, which seeds `raft_wal_mode`.
+    cluster.change_executable(released(Version("26.1.7")))
+    wait_catalog_upgraded(cluster, "26.1.7")
+    assert_upgrade_batches(leader, ["26.1.7"])
+    assert leader.sql("SELECT DISTINCT status FROM _pico_governor_queue") == [["done"]]
+    assert read_parameter(leader, "raft_wal_mode") == "write"
+    assert read_parameter(replica, "raft_wal_mode") == "write"
+
+    # Hop 2: the cross-line upgrade, the same expectations as the 26.1.7
+    # source case of the seeding test. The batches accumulate: the queue
+    # keeps the finished operations of both hops.
+    current = registry.get(VersionAlias.CURRENT)
+    assert current is not None
+    cluster.change_executable(current)
+
+    wait_catalog_upgraded(cluster, "26.2.2")
+    assert_upgrade_batches(leader, ["26.1.7", "26.2.1", "26.2.2"])
+    seed_rows = leader.sql(
+        "SELECT batch_id, status FROM _pico_governor_queue WHERE op = 'ALTER SYSTEM RESET raft_wal_mode'"
+    )
+    assert sorted(seed_rows) == [["26.1.7", "done"], ["26.2.2", "done"]]
+    assert leader.sql("SELECT DISTINCT status FROM _pico_governor_queue") == [["done"]]
+    assert leader.sql("SELECT value FROM _pico_property WHERE key = 'pending_catalog_version'") == []
+
+    [[picodata_version]] = leader.sql("SELECT DISTINCT picodata_version FROM _pico_instance")
+    # The instance reports the full `git describe`, while the registry entry
+    # of the current build keeps only the version part of it.
+    assert base_version(parse_version_exc(picodata_version)) == current.version
+
+    for instance in cluster.instances:
+        assert read_parameter(instance, "raft_wal_mode") == "write"
+        [func] = instance.call("box.space._func.index.name:select", [".proc_replication_promote"])
+        assert func[2] == ".proc_replication_promote"
+
+    leader.sql("ALTER SYSTEM SET raft_wal_mode = 'sync'")
+
+    def set_propagated():
+        assert read_parameter(replica, "raft_wal_mode") == "sync"
+
+    Retriable().call(set_propagated)
+
+    leader.sql("ALTER SYSTEM RESET raft_wal_mode")
+
+    def reset_propagated():
+        assert read_parameter(replica, "raft_wal_mode") == "write"
+
+    Retriable().call(reset_propagated)
+
+
+@pytest.mark.xdist_group(name="rolling")
+@pytest.mark.required_rolling_versions(
+    versions=[
+        Version("26.1.2"),
+        Version("26.1.6"),
+        Version("26.1.7"),
+        VersionAlias.CURRENT,
+    ]
+)
+def test_upgrade_chain_26_1_2_via_26_1_6_to_current(cluster: Cluster, registry: Registry):
+    """
+    Upgrading from 26.1.2 through 26.1.6 leaves the cluster with a
+    finished operation of the 26.1-line block named `26.2.1` (that block
+    is the last one the 26.1.6 list carries; the name is a quirk fixed in
+    the 26.1.7 block). The cross-line upgrade must not mistake the
+    finished namesake
+    for its own `26.2.1` block: the `26.2.2` block still runs, and with it
+    the seed operations which backfill the missing `_pico_db_config` rows.
+    """
+    cluster.deploy(executable=released(Version("26.1.2")), instance_count=2, init_replication_factor=2)
+    leader = cluster.leader()
+
+    assert read_catalog_version(leader) == "26.1.1"
+    assert read_parameter(leader, "raft_wal_mode") is None
+    assert leader.sql("SELECT count(*) FROM _pico_governor_queue") == [[0]]
+
+    # Hop 1: the 26.1.6 release runs only its block named `26.2.1`, which
+    # leaves a finished operation of that batch in the queue.
+    cluster.change_executable(released(Version("26.1.6")))
+    wait_catalog_upgraded(cluster, "26.2.1")
+    assert_upgrade_batches(leader, ["26.2.1"])
+    [func] = leader.call("box.space._func.index.name:select", [".proc_raft_transfer_leader"])
+    assert func[2] == ".proc_raft_transfer_leader"
+
+    # Hop 2: the 26.1.7 release runs only its own block after the recorded
+    # `26.2.1`, which seeds `raft_wal_mode`.
+    cluster.change_executable(released(Version("26.1.7")))
+    wait_catalog_upgraded(cluster, "26.1.7")
+    assert_upgrade_batches(leader, ["26.1.7", "26.2.1"])
+    assert read_parameter(leader, "raft_wal_mode") == "write"
+
+    # Hop 3: the cross-line upgrade. The finished 26.1-line operation named
+    # `26.2.1` does not hide our own blocks: the `26.2.2` block runs and
+    # backfills the seed rows. The batches accumulate over all the hops.
+    current = registry.get(VersionAlias.CURRENT)
+    assert current is not None
+    cluster.change_executable(current)
+
+    wait_catalog_upgraded(cluster, "26.2.2")
+    assert_upgrade_batches(leader, ["26.1.7", "26.2.1", "26.2.2"])
+    seed_rows = leader.sql(
+        "SELECT batch_id, status FROM _pico_governor_queue WHERE op = 'ALTER SYSTEM RESET raft_wal_mode'"
+    )
+    assert sorted(seed_rows) == [["26.1.7", "done"], ["26.2.2", "done"]]
+    assert leader.sql("SELECT DISTINCT status FROM _pico_governor_queue") == [["done"]]
+    assert leader.sql("SELECT value FROM _pico_property WHERE key = 'pending_catalog_version'") == []
+
+    [[picodata_version]] = leader.sql("SELECT DISTINCT picodata_version FROM _pico_instance")
+    # The instance reports the full `git describe`, while the registry entry
+    # of the current build keeps only the version part of it.
+    assert base_version(parse_version_exc(picodata_version)) == current.version
+
+    for instance in cluster.instances:
+        assert read_parameter(instance, "raft_wal_mode") == "write"
+        [func] = instance.call("box.space._func.index.name:select", [".proc_replication_promote"])
+        assert func[2] == ".proc_replication_promote"
