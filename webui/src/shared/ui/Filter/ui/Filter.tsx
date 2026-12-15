@@ -64,7 +64,6 @@ export const Filter = (props: FilterProps) => {
     if (tag?.key === SEARCH_TEXT_KEY) {
       expression = {
         type: ExpressionEnum.Is,
-        label: "is",
         description: "==",
       };
       innerValue = inputValue || "";

@@ -27,14 +27,14 @@ export const ExpressionOption: AutocompleteProps<
   false,
   false,
   false
->["renderOption"] = (props, { label, description }) => {
+>["renderOption"] = (props, option, _state, { getOptionLabel }) => {
   return (
     <ListItem {...props}>
       <ListItemText
         primary={
           <Root>
-            <Left>{description}</Left>
-            <Flex>{label}</Flex>
+            <Left>{option.description}</Left>
+            <Flex>{getOptionLabel(option)}</Flex>
           </Root>
         }
       />

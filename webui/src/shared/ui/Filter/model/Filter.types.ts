@@ -18,7 +18,6 @@ export enum ExpressionEnum {
 
 export interface Expression {
   type: ExpressionEnum;
-  label: string;
   description: string;
 }
 

@@ -1,4 +1,9 @@
 export const components = {
+  filterExpressions: {
+    Is: "is",
+    IsNotOneOf: "is not one of",
+    IsOneOf: "is one of",
+  },
   filterTags: {
     tier: "Tier",
     replicaset: "Replicaset",

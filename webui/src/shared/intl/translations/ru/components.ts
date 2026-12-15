@@ -1,6 +1,11 @@
 import { en } from "../en";
 
 export const components: (typeof en)["components"] = {
+  filterExpressions: {
+    Is: "равно",
+    IsNotOneOf: "не равно",
+    IsOneOf: "один из",
+  },
   filterTags: {
     tier: "Тир",
     replicaset: "Репликасет",

@@ -1,6 +1,7 @@
 import { Autocomplete, AutocompleteProps, TextField } from "@mui/material";
 import { useEffect, useRef } from "react";
 
+import { useTranslation } from "../../../../intl";
 import { expressionOptions } from "../../lib";
 import { Expression } from "../../model";
 
@@ -11,6 +12,7 @@ type ExpressionAutoCompleteProps = Partial<
 >;
 export const ExpressionAutoComplete = (props: ExpressionAutoCompleteProps) => {
   const ref = useRef<HTMLInputElement | null>(null);
+  const { translation } = useTranslation();
 
   useEffect(() => {
     ref.current?.focus();
@@ -21,7 +23,9 @@ export const ExpressionAutoComplete = (props: ExpressionAutoCompleteProps) => {
         width: 200,
       }}
       options={expressionOptions}
-      getOptionLabel={(option) => option.label}
+      getOptionLabel={(option) =>
+        translation.components.filterExpressions[option.type]
+      }
       value={null}
       renderOption={ExpressionOption}
       renderValue={() => null}
