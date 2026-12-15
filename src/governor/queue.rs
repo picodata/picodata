@@ -102,26 +102,33 @@ fn handle_catalog_upgrade<'i>(
         get_versions_for_upgrade(&current_catalog_version, &pending_catalog_version);
 
     // count system catalog upgrade operations
-    let mut has_upgrade_operations = false;
     let mut pending_upgrade_operation = None;
     for operation in governor_operations
         .iter()
         .filter(|op| versions_for_upgrade.contains(&op.batch_id.as_str()))
     {
-        has_upgrade_operations = true;
         if operation.status == GovernorOpStatus::Pending {
             pending_upgrade_operation = Some(operation);
             break;
         }
     }
 
-    // check if we do not have upgrade operations in `_pico_governor_queue`
-    // insert them in such case
-    if !has_upgrade_operations {
+    // Insert the operations of the batches which have none in
+    // `_pico_governor_queue`. The check is per batch: operations under a
+    // name do not tell which release has run that block. If they are
+    // ours, our block has already run or is part-way through an
+    // interrupted upgrade, and ours must not be inserted a second time.
+    // If they are another line's namesake (the lists of 26.1.3-26.1.6 end
+    // with a block named "26.2.1", a quirk fixed in the 26.1.7 block),
+    // our block has not run, but does not have to: the "26.2.2" block
+    // carries the missing "26.2.1" operations for this case (see its
+    // comment in `upgrade_operations.rs`).
+    let batches_to_insert = batches_without_operations(governor_operations, &versions_for_upgrade);
+    if !batches_to_insert.is_empty() {
         let insert_ops_plan = insert_catalog_upgrade_operations(
             governor_operations,
             &pending_catalog_version,
-            versions_for_upgrade,
+            batches_to_insert,
             applied,
         )?;
         if insert_ops_plan.is_some() {
@@ -263,11 +270,35 @@ fn get_insert_dmls(
     Ok(dmls)
 }
 
+// The block list is a property of the binary and is not stored in the
+// cluster: after an upgrade the leader sees only its own list, and the
+// recorded catalog version is the only thing telling it where the cluster
+// stopped. Block names form one sequence shared by all release lines, so a
+// cluster may arrive with a name which belongs to another line's list (a
+// 26.1.7 cluster carries "26.1.7", which no block of the 26.2 list has).
 fn get_versions_for_upgrade(current_version: &str, target_version: &str) -> Vec<&'static str> {
-    let start = 1 + CATALOG_UPGRADE_LIST
+    let start = match CATALOG_UPGRADE_LIST
         .iter()
         .position(|u| u.0 == current_version)
-        .unwrap_or(0);
+    {
+        // The named block has already run, resume after it.
+        Some(position) => position + 1,
+        None => {
+            let recorded = crate::version::Version::try_from(current_version).ok();
+            CATALOG_UPGRADE_LIST
+                .iter()
+                .position(|u| {
+                    matches!((&recorded, crate::version::Version::try_from(u.0)),
+                        (Some(recorded), Ok(block))
+                            if recorded.cmp_up_to_patch(&block) == std::cmp::Ordering::Less)
+                })
+                // Nothing sorts above the recorded name (or it is not a
+                // version at all): an unsupported downgrade. Keep the old
+                // behavior and fail loudly on the operations instead of
+                // finishing the upgrade silently.
+                .unwrap_or(1)
+        }
+    };
     let end = CATALOG_UPGRADE_LIST
         .iter()
         .position(|u| u.0 == target_version)
@@ -275,6 +306,23 @@ fn get_versions_for_upgrade(current_version: &str, target_version: &str) -> Vec<
     CATALOG_UPGRADE_LIST[start..end + 1]
         .iter()
         .map(|u| u.0)
+        .collect()
+}
+
+/// Returns the names from `versions_for_upgrade` for which
+/// `_pico_governor_queue` holds no operations at all.
+fn batches_without_operations<'a>(
+    governor_operations: &[GovernorOperationDef],
+    versions_for_upgrade: &[&'a str],
+) -> Vec<&'a str> {
+    let queued_batches: std::collections::HashSet<&str> = governor_operations
+        .iter()
+        .map(|op| op.batch_id.as_str())
+        .collect();
+    versions_for_upgrade
+        .iter()
+        .copied()
+        .filter(|batch| !queued_batches.contains(batch))
         .collect()
 }
 
@@ -383,5 +431,73 @@ mod tests {
         assert_eq!(ids_set.len(), 17);
         assert_eq!(ids_set.iter().min(), Some(43).as_ref());
         assert_eq!(ids_set.iter().max(), Some(59).as_ref());
+    }
+
+    #[test]
+    fn test_get_versions_for_upgrade() {
+        // A name found in the list resumes after it, as before.
+        assert_eq!(get_versions_for_upgrade("26.2.1", "26.2.2"), ["26.2.2"]);
+        assert_eq!(
+            get_versions_for_upgrade("26.1.1", "26.2.2"),
+            ["26.2.1", "26.2.2"]
+        );
+        // A 26.1.7 cluster carries a name which the 26.2 list has no block
+        // for: the version-order rule resumes at the first block sorting
+        // above the recorded name.
+        assert_eq!(
+            get_versions_for_upgrade("26.1.7", "26.2.2"),
+            ["26.2.1", "26.2.2"]
+        );
+        // A name above every block, and a name which is not a version at
+        // all, keep the old behavior: everything from the second block, so
+        // an unsupported downgrade fails loudly on the operations instead
+        // of finishing the upgrade silently.
+        let from_second_block: Vec<&str> = CATALOG_UPGRADE_LIST[1..].iter().map(|u| u.0).collect();
+        assert_eq!(
+            get_versions_for_upgrade("99.0.0", "26.2.2"),
+            from_second_block
+        );
+        assert_eq!(
+            get_versions_for_upgrade("bogus", "26.2.2"),
+            from_second_block
+        );
+    }
+
+    /// A cluster which has upgraded within the 26.1 line holds a finished
+    /// operation of ITS block named "26.2.1" (a quirk fixed only in the
+    /// 26.1.7 block). The name collision must not hide our own blocks from
+    /// the insertion.
+    #[test]
+    fn test_batches_without_operations() {
+        let mut done_26_1_op = GovernorOperationDef::new_upgrade(
+            "26.2.1",
+            1,
+            "proc_raft_transfer_leader",
+            GovernorOpFormat::ProcName,
+        );
+        done_26_1_op.status = GovernorOpStatus::Done;
+
+        assert_eq!(
+            batches_without_operations(&[done_26_1_op.clone()], &["26.2.1", "26.2.2"]),
+            ["26.2.2"]
+        );
+        // An empty queue inserts everything.
+        assert_eq!(
+            batches_without_operations(&[], &["26.2.1", "26.2.2"]),
+            ["26.2.1", "26.2.2"]
+        );
+        // Finished operations of a batch outside the range do not satisfy
+        // ours either.
+        let mut done_other_op = GovernorOperationDef::new_upgrade(
+            "26.1.7",
+            2,
+            "CREATE TABLE t (id INT PRIMARY KEY) DISTRIBUTED GLOBALLY",
+            GovernorOpFormat::Sql,
+        );
+        done_other_op.status = GovernorOpStatus::Done;
+        assert_eq!(
+            batches_without_operations(&[done_other_op], &["26.2.1", "26.2.2"]),
+            ["26.2.1", "26.2.2"]
+        );
     }
 }
