@@ -29,7 +29,6 @@ use sql::executor::engine::{CachedStmt, Sharding};
 use sql::executor::preemption::Scheduler;
 use sql::executor::protocol::SchemaInfo;
 use sql::executor::result::ConsumerResult;
-use sql::executor::vdbe::ExecutionInsight::{BusyStmt, Nothing, StaleStmt};
 use sql::executor::vdbe::{ExecutionInsight, SharedStmt, SqlStmt};
 use sql::executor::vtable::{
     vtable_indexed_column_name, VTableTuple, VirtualTable, VirtualTableTupleEncoder,
@@ -429,30 +428,23 @@ fn dql_cache_miss_execute<'p, 'b>(
         index_versions.insert(pk, version);
     }
 
-    if let Some((stmt, _table_lease)) = acquire_cached_stmt_or_retry(runtime, plan_id)? {
-        match stmt_execute(&stmt, info, port)? {
-            Nothing => report_storage_cache_hit("dql", "2nd"),
-            BusyStmt => report_storage_cache_miss("dql", "2nd", "busy"),
-            StaleStmt => report_storage_cache_miss("dql", "2nd", "stale"),
-        }
-
-        Ok(())
-    } else {
-        let miss_info = ProtocolCacheMissExecution {
-            schema_info: SchemaInfo::new(table_versions, index_versions),
-            plan_id,
-            vtable_metadata: cache_miss_info.vtables_metadata,
-            sql: cache_miss_info.sql,
-        };
-
-        match sql_execute(runtime, info, &miss_info, port)? {
-            Nothing => report_storage_cache_miss("dql", "2nd", "true"),
-            BusyStmt => report_storage_cache_miss("dql", "2nd", "busy"),
-            StaleStmt => report_storage_cache_miss("dql", "2nd", "stale"),
-        }
-
-        Ok(())
-    }
+    execute_dql_with_cache(
+        runtime,
+        plan_id,
+        info,
+        port,
+        "2nd",
+        |runtime, info, port| {
+            let miss_info = ProtocolCacheMissExecution {
+                schema_info: SchemaInfo::new(table_versions, index_versions),
+                plan_id,
+                vtable_metadata: cache_miss_info.vtables_metadata,
+                sql: cache_miss_info.sql,
+            };
+            report_compiled_stmt("dql", "2nd", sql_execute(runtime, info, &miss_info, port)?);
+            Ok(())
+        },
+    )
 }
 
 pub fn sql_execute<'a, 'p>(
@@ -510,11 +502,30 @@ pub fn sql_execute<'a, 'p>(
     stmt_execute(&cached.stmt, info, port)
 }
 
+/// Counts a run of a statement taken from the storage cache. A busy or a
+/// stale statement is compiled again, and that counts as a miss.
+pub(crate) fn report_cached_stmt(query_type: &str, rpc_type: &str, insight: ExecutionInsight) {
+    match insight {
+        ExecutionInsight::Nothing => report_storage_cache_hit(query_type, rpc_type),
+        insight => report_compiled_stmt(query_type, rpc_type, insight),
+    }
+}
+
+/// Counts a run of a statement that the request compiled.
+pub(crate) fn report_compiled_stmt(query_type: &str, rpc_type: &str, insight: ExecutionInsight) {
+    let miss_type = match insight {
+        ExecutionInsight::Nothing => "true",
+        ExecutionInsight::BusyStmt => "busy",
+        ExecutionInsight::StaleStmt => "stale",
+    };
+    report_storage_cache_miss(query_type, rpc_type, miss_type);
+}
+
 /// Execute a DQL query on storage.
 ///
 /// The query is checked for presence in the cache. If not found, a cache miss
 /// request is performed and the query is added to the cache for future use.
-fn execute_dql_with_cache<'p, I, P, FMiss>(
+pub(crate) fn execute_dql_with_cache<'p, I, P, FMiss>(
     runtime: &StorageRuntime,
     plan_id: u64,
     info: &I,
@@ -528,11 +539,7 @@ where
     FMiss: FnOnce(&StorageRuntime, &I, &mut P) -> Result<(), SbroadError>,
 {
     if let Some((stmt, _table_lease)) = acquire_cached_stmt_or_retry(runtime, plan_id)? {
-        match stmt_execute(&stmt, info, port)? {
-            Nothing => report_storage_cache_hit("dql", rpc_type),
-            BusyStmt => report_storage_cache_miss("dql", rpc_type, "busy"),
-            StaleStmt => report_storage_cache_miss("dql", rpc_type, "stale"),
-        }
+        report_cached_stmt("dql", rpc_type, stmt_execute(&stmt, info, port)?);
         Ok(())
     } else {
         on_miss(runtime, info, port)
@@ -623,11 +630,11 @@ pub(crate) fn dql_execute_locally_from_plan<'p>(
                 miss.sql,
             );
 
-            match sql_execute(runtime, info, &miss_info, port)? {
-                Nothing => report_storage_cache_miss("dql", "local", "true"),
-                BusyStmt => report_storage_cache_miss("dql", "local", "busy"),
-                StaleStmt => report_storage_cache_miss("dql", "local", "stale"),
-            }
+            report_compiled_stmt(
+                "dql",
+                "local",
+                sql_execute(runtime, info, &miss_info, port)?,
+            );
             Ok(())
         },
     );

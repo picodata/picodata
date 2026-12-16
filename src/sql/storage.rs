@@ -29,7 +29,7 @@ use crate::metrics::{
     record_router_block_pattern_cache_hit, record_router_block_pattern_cache_miss,
     record_router_block_pattern_cache_statement_added,
     record_router_block_pattern_cache_statement_evicted, record_storage_cache_statement_added,
-    record_storage_cache_statement_evicted, report_storage_cache_hit, report_storage_cache_miss,
+    record_storage_cache_statement_evicted,
 };
 use smol_str::{format_smolstr, SmolStr};
 use sql::executor::vdbe::{SharedStmt, SqlStmt};
@@ -47,8 +47,9 @@ use std::rc::Rc;
 
 use crate::schema::SPACE_ID_TEMPORARY_MIN;
 use crate::sql::execute::{
-    acquire_cached_stmt_or_retry, dml_execute, dql_execute, drop_temp_tables, explain_execute,
-    sql_execute, stmt_execute, LazyVirtualTableEncoder, LendingTupleIterator,
+    dml_execute, dql_execute, drop_temp_tables, execute_dql_with_cache, explain_execute,
+    report_cached_stmt, report_compiled_stmt, sql_execute, LazyVirtualTableEncoder,
+    LendingTupleIterator,
 };
 use crate::sql::explain::{append_query_entry_to_port, block_compile_error};
 use crate::sql::lock::{
@@ -658,41 +659,36 @@ impl StorageRuntime {
             msgpack::encode(&sql_params.params()),
         );
 
-        use sql::executor::vdbe::ExecutionInsight::*;
-        if let Some((stmt, _table_lease)) = acquire_cached_stmt_or_retry(self, plan_id)? {
-            // Transaction rollbacks are very expensive in Tarantool, so we're going to
-            // avoid transactions for DQL queries. We can achieve atomicity by truncating
-            // temporary tables. Isolation is guaranteed by a lock tied to plan_id
-            // when the plan has temporary tables.
-            match stmt_execute(&stmt, &info, port)? {
-                Nothing => report_storage_cache_hit("dql", "local"),
-                BusyStmt => report_storage_cache_miss("dql", "local", "busy"),
-                StaleStmt => report_storage_cache_miss("dql", "local", "stale"),
-            }
-        } else {
-            let local_sql =
-                generate_local_dql_sql(ex_plan, top_id, plan_id, sql_params.constant_ids())?;
-
-            let schema_info = SchemaInfo::new(
-                (*ex_plan.get_ir_plan().table_version_map).clone(),
-                (*ex_plan.get_ir_plan().index_version_map).clone(),
-            );
-
-            let miss_info = ExpandedLocalExecutionInfo {
-                plan_id,
-                schema_info,
-                vtables: &vtables,
-                sql: local_sql,
-            };
-
-            match sql_execute(self, &info, &miss_info, port)? {
-                Nothing => report_storage_cache_miss("dql", "local", "true"),
-                BusyStmt => report_storage_cache_miss("dql", "local", "busy"),
-                StaleStmt => report_storage_cache_miss("dql", "local", "stale"),
-            }
-        }
-
-        Ok(())
+        // Transaction rollbacks are very expensive in Tarantool, so we're going to
+        // avoid transactions for DQL queries. We can achieve atomicity by truncating
+        // temporary tables. Isolation is guaranteed by a lock tied to plan_id
+        // when the plan has temporary tables.
+        execute_dql_with_cache(
+            self,
+            plan_id,
+            &info,
+            port,
+            "local",
+            |runtime, info, port| {
+                let local_sql =
+                    generate_local_dql_sql(ex_plan, top_id, plan_id, sql_params.constant_ids())?;
+                let miss_info = ExpandedLocalExecutionInfo {
+                    plan_id,
+                    schema_info: SchemaInfo::new(
+                        (*plan.table_version_map).clone(),
+                        (*plan.index_version_map).clone(),
+                    ),
+                    vtables: &vtables,
+                    sql: local_sql,
+                };
+                report_compiled_stmt(
+                    "dql",
+                    "local",
+                    sql_execute(runtime, info, &miss_info, port)?,
+                );
+                Ok(())
+            },
+        )
     }
 
     /// Writes the local SQL of a subtree for `EXPLAIN (RAW)` to `port`.
@@ -833,15 +829,13 @@ impl StorageRuntime {
         let key = block_vdbe_key(&block.statements);
         let merged: Vec<&Value> = block.params.iter().flat_map(|p| p.iter()).collect();
 
-        use sql::executor::vdbe::ExecutionInsight::*;
-
         let maybe_cached = { self.cache.lock().get(&key)? };
         if let Some(cached) = maybe_cached {
-            match port.process_txn(&cached.stmt, &merged, block.vdbe_max_steps)? {
-                Nothing => report_storage_cache_hit("txn", "local"),
-                BusyStmt => report_storage_cache_miss("txn", "local", "busy"),
-                StaleStmt => report_storage_cache_miss("txn", "local", "stale"),
-            }
+            report_cached_stmt(
+                "txn",
+                "local",
+                port.process_txn(&cached.stmt, &merged, block.vdbe_max_steps)?,
+            );
         } else {
             let stmt = compile_transactional_block(&block.statements, &block.table_versions)
                 .map_err(block_compile_error)?;
@@ -853,11 +847,11 @@ impl StorageRuntime {
                 cache.get(&key)?.expect("just inserted")
             };
             process_deferred_evictions()?;
-            match port.process_txn(&cached.stmt, &merged, block.vdbe_max_steps)? {
-                Nothing => report_storage_cache_miss("txn", "local", "true"),
-                BusyStmt => report_storage_cache_miss("txn", "local", "busy"),
-                StaleStmt => report_storage_cache_miss("txn", "local", "stale"),
-            }
+            report_compiled_stmt(
+                "txn",
+                "local",
+                port.process_txn(&cached.stmt, &merged, block.vdbe_max_steps)?,
+            );
         }
 
         Ok(())
