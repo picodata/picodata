@@ -29,7 +29,6 @@ use sql::executor::engine::protocol::{DqlProtocol, ExecutionCacheMissData};
 use sql::executor::engine::{CachedStmt, Sharding};
 use sql::executor::preemption::Scheduler;
 use sql::executor::protocol::SchemaInfo;
-use sql::executor::result::ConsumerResult;
 use sql::executor::vdbe::{ExecutionInsight, SharedStmt, SqlStmt};
 use sql::executor::vtable::{
     vtable_indexed_column_name, VTableTuple, VirtualTable, VirtualTableTupleEncoder,
@@ -67,7 +66,7 @@ use tarantool::msgpack::{self, Encode};
 use tarantool::session::with_su;
 use tarantool::space::{Field, Space, SpaceCreateOptions, SpaceType};
 use tarantool::transaction::transaction;
-use tarantool::tuple::{RawByteBuf, RawBytes};
+use tarantool::tuple::{RawByteBuf, RawBytes, ToTupleBuffer};
 
 pub trait LendingTupleIterator {
     fn next_tuple(&mut self) -> Option<Result<&RawBytes, SbroadError>>;
@@ -934,14 +933,18 @@ fn ensure_target_space(table_id: u32, version: u64) -> Result<Space, SbroadError
     Ok(unsafe { Space::from_id_unchecked(table_id) })
 }
 
-fn apply_insert_with_conflict(
-    insert_result: Result<(), Error>,
+/// Inserts a tuple, and on a duplicate key applies `conflict_strategy`.
+/// Returns whether the tuple is in the space after the call.
+fn insert_with_conflict<T>(
+    space: &Space,
+    insert_tuple: &T,
     conflict_strategy: ConflictPolicy,
-    insert_tuple: &impl std::fmt::Debug,
-    replace_on_conflict: impl FnOnce() -> Result<(), SbroadError>,
-) -> Result<bool, SbroadError> {
-    match insert_result {
-        Ok(()) => Ok(true),
+) -> Result<bool, SbroadError>
+where
+    T: ToTupleBuffer + std::fmt::Debug + ?Sized,
+{
+    match space.insert(insert_tuple) {
+        Ok(_) => Ok(true),
         Err(Error::Tarantool(tnt_err))
             if tnt_err.error_code() == TarantoolErrorCode::TupleFound as u32 =>
         {
@@ -958,7 +961,13 @@ fn apply_insert_with_conflict(
                         Debug,
                         "failed to insert tuple: {insert_tuple:?}. Trying to replace according to conflict strategy"
                     );
-                    replace_on_conflict()?;
+                    space.replace(insert_tuple).map_err(|e| {
+                        SbroadError::FailedTo(
+                            Action::ReplaceOnConflict,
+                            Some(Entity::Space),
+                            format_smolstr!("{e}"),
+                        )
+                    })?;
                     Ok(true)
                 }
                 ConflictPolicy::DoFail => Err(SbroadError::FailedTo(
@@ -982,30 +991,21 @@ fn tuple_insert_impl(
     builder: &TupleBuilderPattern,
     vtable: &VirtualTable,
 ) -> Result<u64, SbroadError> {
-    let mut result = ConsumerResult::default();
+    let mut row_count = 0;
     // Empty for a table without a bucket column, or one bucket for each tuple.
     let bucket_ids = vtable.get_bucket_ids();
 
     transaction(|| -> Result<(), SbroadError> {
         for (pos, vt_tuple) in vtable.get_tuples().iter().enumerate() {
             let insert_tuple = build_insert_args(vt_tuple, builder, bucket_ids.get(pos))?;
-            let insert_result = space.insert(&insert_tuple).map(|_| ());
-            if apply_insert_with_conflict(insert_result, conflict_strategy, &insert_tuple, || {
-                space.replace(&insert_tuple).map(|_| ()).map_err(|e| {
-                    SbroadError::FailedTo(
-                        Action::ReplaceOnConflict,
-                        Some(Entity::Space),
-                        format_smolstr!("{e}"),
-                    )
-                })
-            })? {
-                result.row_count += 1;
+            if insert_with_conflict(space, &insert_tuple, conflict_strategy)? {
+                row_count += 1;
             }
         }
         Ok(())
     })?;
 
-    Ok(result.row_count)
+    Ok(row_count)
 }
 
 pub(crate) fn tuple_insert_from_plan(
@@ -1024,7 +1024,7 @@ fn local_update_impl(
     builder: &TupleBuilderPattern,
     vtable: &VirtualTable,
 ) -> Result<u64, SbroadError> {
-    let mut result = ConsumerResult::default();
+    let mut row_count = 0;
 
     transaction(|| -> Result<(), SbroadError> {
         for vt_tuple in vtable.get_tuples() {
@@ -1033,13 +1033,13 @@ fn local_update_impl(
             update_res.map_err(|e| {
                 SbroadError::FailedTo(Action::Update, Some(Entity::Space), format_smolstr!("{e}"))
             })?;
-            result.row_count += 1;
+            row_count += 1;
         }
 
         Ok(())
     })?;
 
-    Ok(result.row_count)
+    Ok(row_count)
 }
 
 pub(crate) fn materialized_update_from_plan(
@@ -1070,7 +1070,7 @@ pub(crate) fn shared_update_from_plan(
             Some("the rows of a sharding key update have no buckets".into()),
         ));
     }
-    let mut result = ConsumerResult::default();
+    let mut row_count = 0;
 
     transaction(|| -> Result<(), SbroadError> {
         let mut tuple_data = Vec::new();
@@ -1104,13 +1104,13 @@ pub(crate) fn shared_update_from_plan(
                     format_smolstr!("{e:?}"),
                 )
             })?;
-            result.row_count += 1;
+            row_count += 1;
         }
 
         Ok(())
     })?;
 
-    Ok(result.row_count)
+    Ok(row_count)
 }
 
 fn encode_delete_tuple(data: &mut Vec<u8>, tuple: &VTableTuple) -> Result<(), SbroadError> {
@@ -1160,7 +1160,7 @@ fn filtered_delete_impl(
     builder: &TupleBuilderPattern,
     vtable: &VirtualTable,
 ) -> Result<u64, SbroadError> {
-    let mut result = ConsumerResult::default();
+    let mut row_count = 0;
 
     transaction(|| -> Result<(), SbroadError> {
         for vt_tuple in vtable.get_tuples() {
@@ -1172,12 +1172,12 @@ fn filtered_delete_impl(
                     format_smolstr!("{tnt_err:?}"),
                 ));
             }
-            result.row_count += 1;
+            row_count += 1;
         }
         Ok(())
     })?;
 
-    Ok(result.row_count)
+    Ok(row_count)
 }
 
 pub(crate) fn filtered_delete_from_plan(
@@ -1198,7 +1198,7 @@ fn tuple_insert_from_proto<'p>(
     raw: RawDmlPacket<'_>,
     port: &mut impl Port<'p>,
 ) -> Result<(), SbroadError> {
-    let mut result = ConsumerResult::default();
+    let mut row_count = 0;
 
     let DecodedInsertPacket {
         conflict_policy: conflict_strategy,
@@ -1208,28 +1208,14 @@ fn tuple_insert_from_proto<'p>(
 
     transaction(|| -> Result<(), SbroadError> {
         for tuple in tuples {
-            let tuple_data = tuple?;
-            let insert_tuple = RawBytes::new(tuple_data);
             // TODO: should we care of default and so on
-            let insert_result = space.insert(insert_tuple).map(|_| ());
-            if apply_insert_with_conflict(insert_result, conflict_strategy, &insert_tuple, || {
-                space
-                    .replace(RawBytes::new(tuple_data))
-                    .map(|_| ())
-                    .map_err(|e| {
-                        SbroadError::FailedTo(
-                            Action::ReplaceOnConflict,
-                            Some(Entity::Space),
-                            format_smolstr!("{e}"),
-                        )
-                    })
-            })? {
-                result.row_count += 1;
+            if insert_with_conflict(space, RawBytes::new(tuple?), conflict_strategy)? {
+                row_count += 1;
             }
         }
         Ok(())
     })?;
-    port_write_execute_dml(port, result.row_count);
+    port_write_execute_dml(port, row_count);
 
     Ok(())
 }
@@ -1239,7 +1225,7 @@ fn shared_update_from_proto<'p>(
     raw: RawDmlPacket<'_>,
     port: &mut impl Port<'p>,
 ) -> Result<(), SbroadError> {
-    let mut result = ConsumerResult::default();
+    let mut row_count = 0;
 
     let DecodedUpdateSharedKeyPacket {
         del_tuples, tuples, ..
@@ -1266,12 +1252,12 @@ fn shared_update_from_proto<'p>(
                     format_smolstr!("{e:?}"),
                 )
             })?;
-            result.row_count += 1;
+            row_count += 1;
         }
 
         Ok(())
     })?;
-    port_write_execute_dml(port, result.row_count);
+    port_write_execute_dml(port, row_count);
 
     Ok(())
 }
