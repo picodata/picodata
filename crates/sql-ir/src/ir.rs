@@ -18,7 +18,6 @@ use std::rc::Rc;
 use std::slice::{Iter, IterMut};
 use types::{DerivedType, UnrestrictedType};
 
-use ahash::AHashMap;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use self::relation::Relations;
@@ -120,7 +119,7 @@ const _: () = assert!(std::mem::size_of::<Result<MutNode, SbroadError>>() == 24)
 /// The memo is derived state: it is skipped by serialization and ignored by
 /// equality.
 #[derive(Clone, Debug, Default)]
-pub struct ColumnsLenMemo(RefCell<AHashMap<NodeId, usize>>);
+pub struct ColumnsLenMemo(RefCell<FxHashMap<NodeId, usize>>);
 
 impl ColumnsLenMemo {
     fn get(&self, id: NodeId) -> Option<usize> {
@@ -973,7 +972,8 @@ pub struct SubtreeHash {
     pub sql_parameter_count: usize,
 }
 
-/// The motions rendered as leaves: they select one shape of a subtree.
+/// The motions of the plan rendered as leaves: they select one shape of a
+/// subtree. The motions outside the subtree only add variants.
 pub type ShapeVariant = Vec<NodeId>;
 
 /// The effective SQL subtree of a statement top in one [`ShapeVariant`].
@@ -986,8 +986,6 @@ pub struct SubtreeShape {
     pub sorted_node_ids: Vec<NodeId>,
     /// Constants in SQL parameter order.
     pub constant_ids: Vec<NodeId>,
-    /// Motions among `node_ids`.
-    pub motion_ids: Vec<NodeId>,
     /// Whether a motion of the subtree reads its child only on the
     /// replicaset that a flag parameter selects.
     pub has_global_read_flag: bool,
@@ -1014,14 +1012,8 @@ impl SubtreeShape {
     }
 }
 
-/// Shapes of one statement top.
-#[derive(Debug, Default)]
-struct TopShapes {
-    /// The motions that any cached variant reaches. A variant is identified
-    /// by the state of these motions.
-    motions: Rc<[NodeId]>,
-    variants: Vec<(ShapeVariant, Rc<SubtreeShape>)>,
-}
+/// Shapes of one statement top, one for each variant.
+type TopShapes = Vec<(ShapeVariant, Rc<SubtreeShape>)>;
 
 /// The overlay state follows the same steps on each execution, so a top has
 /// few variants. The limit only bounds the memory if that is not so.
@@ -1040,60 +1032,26 @@ pub struct PlanShapes {
 
 #[derive(Debug, Default)]
 struct PlanShapesInner {
-    tops: RefCell<AHashMap<NodeId, TopShapes>>,
+    tops: RefCell<FxHashMap<NodeId, TopShapes>>,
     block_pattern_hash: OnceCell<u64>,
 }
 
 impl PlanShapes {
-    /// Returns the motions that identify a variant of `top_id`, or `None`
-    /// when no shape of `top_id` is cached.
     #[must_use]
-    pub fn motions(&self, top_id: NodeId) -> Option<Rc<[NodeId]>> {
+    pub fn get(&self, top_id: NodeId, variant: &[NodeId]) -> Option<Rc<SubtreeShape>> {
         let tops = self.inner.tops.borrow();
-        tops.get(&top_id).map(|top| Rc::clone(&top.motions))
-    }
-
-    #[must_use]
-    pub fn get(&self, top_id: NodeId, variant: &ShapeVariant) -> Option<Rc<SubtreeShape>> {
-        let tops = self.inner.tops.borrow();
-        let top = tops.get(&top_id)?;
-        top.variants
+        tops.get(&top_id)?
             .iter()
             .find(|(cached, _)| cached == variant)
             .map(|(_, shape)| Rc::clone(shape))
     }
 
-    /// Caches `shape` of `top_id`. `variant_of` gives the variant for the
-    /// motions of the top, which include the motions of `shape`.
-    ///
-    /// # Errors
-    /// - `variant_of` failed.
-    pub fn insert<E>(
-        &self,
-        top_id: NodeId,
-        shape: Rc<SubtreeShape>,
-        variant_of: impl FnOnce(&[NodeId]) -> Result<ShapeVariant, E>,
-    ) -> Result<(), E> {
+    pub fn insert(&self, top_id: NodeId, variant: ShapeVariant, shape: Rc<SubtreeShape>) {
         let mut tops = self.inner.tops.borrow_mut();
-        let top = tops.entry(top_id).or_default();
-        let new_motions: Vec<NodeId> = shape
-            .motion_ids
-            .iter()
-            .filter(|id| !top.motions.contains(id))
-            .copied()
-            .collect();
-        if !new_motions.is_empty() {
-            // The cached variants do not identify the state of the new
-            // motions.
-            top.motions = top.motions.iter().copied().chain(new_motions).collect();
-            top.variants.clear();
+        let variants = tops.entry(top_id).or_default();
+        if variants.len() < MAX_SHAPE_VARIANTS {
+            variants.push((variant, shape));
         }
-        if top.variants.len() >= MAX_SHAPE_VARIANTS {
-            return Ok(());
-        }
-        let variant = variant_of(&top.motions)?;
-        top.variants.push((variant, shape));
-        Ok(())
     }
 
     #[must_use]

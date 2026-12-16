@@ -586,31 +586,29 @@ impl ExecutionPlan {
     pub(crate) fn subtree_shape(&self, top_id: NodeId) -> Result<Rc<SubtreeShape>, SbroadError> {
         let ir_plan = self.get_ir_plan();
         let shapes = ir_plan.shapes();
-        if let Some(motions) = shapes.motions(top_id) {
-            let variant = self.shape_variant(&motions)?;
-            if let Some(shape) = shapes.get(top_id, &variant) {
-                #[cfg(debug_assertions)]
-                {
-                    let fresh = self.build_subtree_shape(top_id)?;
-                    debug_assert_eq!(
-                        (&shape.node_ids, &shape.constant_ids),
-                        (&fresh.node_ids, &fresh.constant_ids),
-                        "subtree shape changed between executions"
-                    );
-                }
-                return Ok(shape);
+        let variant = self.shape_variant()?;
+        if let Some(shape) = shapes.get(top_id, &variant) {
+            #[cfg(debug_assertions)]
+            {
+                let fresh = self.build_subtree_shape(top_id)?;
+                debug_assert_eq!(
+                    (&shape.node_ids, &shape.constant_ids),
+                    (&fresh.node_ids, &fresh.constant_ids),
+                    "subtree shape changed between executions"
+                );
             }
+            return Ok(shape);
         }
         let shape = Rc::new(self.build_subtree_shape(top_id)?);
-        shapes.insert(top_id, Rc::clone(&shape), |motions| {
-            self.shape_variant(motions)
-        })?;
+        shapes.insert(top_id, variant, Rc::clone(&shape));
         Ok(shape)
     }
 
-    fn shape_variant(&self, motions: &[NodeId]) -> Result<ShapeVariant, SbroadError> {
+    /// The motions of the plan that are rendered as leaves now.
+    fn shape_variant(&self) -> Result<ShapeVariant, SbroadError> {
         let mut variant = ShapeVariant::new();
-        for &motion_id in motions {
+        let slices = self.get_ir_plan().slices().slices();
+        for &motion_id in slices.iter().flat_map(|slice| slice.positions()) {
             let Relational::Motion(Motion { policy, .. }) =
                 self.get_ir_plan().get_relation_node(motion_id)?
             else {
@@ -641,7 +639,6 @@ impl ExecutionPlan {
         }
 
         let mut node_ids = Vec::with_capacity(ir_plan.nodes.len());
-        let mut motion_ids = Vec::new();
         let mut has_global_read_flag = false;
         let mut emits_row_from_empty_input = false;
         let subtree = PostOrder::new_by_node(
@@ -657,11 +654,10 @@ impl ExecutionPlan {
                         emits_row_from_empty_input = true;
                     }
                 }
-                Node::Relational(Relational::Motion(Motion { program, .. })) => {
-                    motion_ids.push(node_id);
-                    if reads_global_once(program) {
-                        has_global_read_flag = true;
-                    }
+                Node::Relational(Relational::Motion(Motion { program, .. }))
+                    if reads_global_once(program) =>
+                {
+                    has_global_read_flag = true;
                 }
                 _ => {}
             }
@@ -686,7 +682,6 @@ impl ExecutionPlan {
             node_ids,
             sorted_node_ids,
             constant_ids,
-            motion_ids,
             has_global_read_flag,
             emits_row_from_empty_input,
             hash: OnceCell::new(),
