@@ -118,14 +118,10 @@ where
         };
         let explain_options = plan.explain_options;
         // Use the tier of the plan. The tier of this node can be different.
-        let tier = match plan.tier.as_ref() {
-            None => self.inner.get_coordinator().get_current_tier_name()?,
-            tier => tier.cloned(),
-        };
         let bucket_count = self
             .inner
             .get_coordinator()
-            .get_vshard_object_by_tier(tier.as_ref())?
+            .get_vshard_object_by_tier(plan.tier.as_ref())?
             .bucket_count();
 
         let statements = self.generate_block_explain_statements(&block)?;

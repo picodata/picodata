@@ -1579,10 +1579,6 @@ impl Router for RouterRuntimeMock {
             .clone())
     }
 
-    fn get_current_tier_name(&self) -> Result<Option<SmolStr>, SbroadError> {
-        Ok(None)
-    }
-
     fn get_vshard_object_by_tier(
         &self,
         _tier_name: Option<&SmolStr>,

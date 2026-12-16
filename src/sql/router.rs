@@ -506,10 +506,6 @@ impl Router for RouterRuntime {
         materialize_motion(self, plan, *motion_node_id, buckets)
     }
 
-    fn get_current_tier_name(&self) -> Result<Option<SmolStr>, SbroadError> {
-        Ok(Some(SmolStr::new_static(get_current_tier_name()?)))
-    }
-
     fn get_vshard_object_by_tier(
         &self,
         tier_name: Option<&SmolStr>,

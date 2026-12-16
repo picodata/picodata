@@ -319,14 +319,8 @@ pub trait Router: QueryCache {
         buckets: &Buckets,
     ) -> Result<VirtualTable, SbroadError>;
 
-    /// Get tier name to which the coordinator belongs
-    ///
-    /// # Errors
-    /// - internal executor errors
-    /// - storage errors
-    fn get_current_tier_name(&self) -> Result<Option<SmolStr>, SbroadError>;
-
-    /// Get vshard object which is responsible for tier with corresponding name
+    /// Get vshard object which is responsible for tier with corresponding
+    /// name, or for the tier of the coordinator for `None`.
     ///
     /// # Errors
     /// - internal executor errors

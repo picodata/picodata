@@ -1255,13 +1255,7 @@ pub fn dispatch_impl<'p>(
     buckets: &Buckets,
     port: &mut impl Port<'p>,
 ) -> Result<(), SbroadError> {
-    let tier = {
-        match plan.get_ir_plan().tier.as_ref() {
-            None => coordinator.get_current_tier_name()?,
-            tier => tier.cloned(),
-        }
-    };
-    let tier_runtime = coordinator.get_vshard_object_by_tier(tier.as_ref())?;
+    let tier_runtime = coordinator.get_vshard_object_by_tier(plan.get_ir_plan().tier.as_ref())?;
     plan.prepare_bucket_filter_for_dispatch(top_id, buckets)?;
     let dispatch_result = dispatch_routed(plan, top_id, buckets, &tier_runtime, port);
     plan.clear_bucket_filter();
@@ -1277,13 +1271,6 @@ pub fn dispatch_block<'p>(
     global_txn_tables: Option<&[SpaceId]>,
     port: &mut impl Port<'p>,
 ) -> Result<(), SbroadError> {
-    let tier = {
-        match plan.get_ir_plan().tier.as_ref() {
-            None => coordinator.get_current_tier_name()?,
-            tier => tier.cloned(),
-        }
-    };
-
     let request_id = RequestIdText::new(plan.get_request_id());
 
     let cache_key = block_pattern_key(plan, &block.statements)?;
@@ -1330,7 +1317,7 @@ pub fn dispatch_block<'p>(
     let vdbe_max_steps = plan.get_ir_plan().effective_options.sql_vdbe_opcode_max as _;
     let table_versions = (*plan.get_ir_plan().table_version_map).clone();
     let index_versions = (*plan.get_ir_plan().index_version_map).clone();
-    let tier_runtime = coordinator.get_vshard_object_by_tier(tier.as_ref())?;
+    let tier_runtime = coordinator.get_vshard_object_by_tier(plan.get_ir_plan().tier.as_ref())?;
     let exec_block = BlockExecData {
         statements,
         params,
