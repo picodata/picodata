@@ -48,12 +48,13 @@ use ::tarantool::error::{BoxError, Error as TarantoolError, TarantoolErrorCode};
 use ::tarantool::index::SortOrder;
 use ::tarantool::schema::function::func_next_reserved_id;
 use ::tarantool::session::{with_su, UserId};
-use ::tarantool::space::{FieldType, Space, SystemSpace, UpdateOps};
+use ::tarantool::space::{FieldType, Space, SpaceId, SystemSpace, UpdateOps};
 use ::tarantool::time::Instant;
 use ::tarantool::tuple::{Decode, FunctionArgs, FunctionCtx, RawByteBuf, ToTupleBuffer, Tuple};
 use ::tarantool::{msgpack, set_error};
 use chrono::Utc;
 use picodata_plugin::error_code::ErrorCode;
+use smallvec::SmallVec;
 use smol_str::{format_smolstr, SmolStr, ToSmolStr};
 use sql::errors::{Entity, SbroadError, SbroadErrorInner};
 use sql::executor::engine::helpers::{
@@ -79,15 +80,15 @@ use sql::ir::node::plugin::{
     MigrateTo, Plugin, RemoveServiceFromTier, SettingsPair,
 };
 use sql::ir::node::relational::Relational;
+use sql::ir::node::TruncateTable;
 use sql::ir::node::{
-    AlterColumn, AlterSystemCluster, AlterTableOp, AlterUser, ArenaType, AuditPolicy,
-    CallProcedure, Constant, CreateIndex, CreateProc, CreateRole, CreateTable, CreateUser,
-    CreateView, Delete, DropIndex, DropProc, DropRole, DropTable, DropUser, DropView,
-    GrantPrivilege, Insert, Node as IrNode, Node136, Node64, Node96, NodeOwned, RenameIndex,
-    RenameRoutine, RevokePrivilege, ScanRelation, SetParam, Update,
+    AlterColumn, AlterSystemCluster, AlterTableOp, AlterUser, AuditPolicy, CallProcedure, Constant,
+    CreateIndex, CreateProc, CreateRole, CreateTable, CreateUser, CreateView, Delete, DropIndex,
+    DropProc, DropRole, DropTable, DropUser, DropView, GrantPrivilege, Insert, Node as IrNode,
+    Node136, Node64, Node96, NodeOwned, RenameIndex, RenameRoutine, RevokePrivilege, ScanRelation,
+    SetParam, Update,
 };
 use sql::ir::node::{AlterSystemLocal, VinylOptions};
-use sql::ir::node::{NodeId, TruncateTable};
 use sql::ir::operator::ConflictStrategy;
 use sql::ir::types::{DomainType, NestedType, UnrestrictedType};
 use sql::ir::value::Value;
@@ -132,95 +133,66 @@ use sql::BoundStatement;
 
 pub const DEFAULT_BUCKET_COUNT: u64 = 3000;
 
-enum Privileges {
-    Read,
-    Write,
-    ReadWrite,
-}
+/// The tables that the plan accesses and the privileges that each access needs.
+fn table_accesses(plan: &IrPlan) -> impl Iterator<Item = (&str, &'static [PrivType])> {
+    const READ: &[PrivType] = &[PrivType::Read];
+    const WRITE: &[PrivType] = &[PrivType::Write];
+    const READ_WRITE: &[PrivType] = &[PrivType::Read, PrivType::Write];
 
-// Collect data access nodes from the plan, i.e. nodes referring to tables.
-fn find_data_access_nodes(plan: &IrPlan) -> impl Iterator<Item = NodeId> + use<'_> {
-    fn node_id(offset: usize, arena_type: ArenaType) -> NodeId {
-        NodeId::new(offset.try_into().unwrap(), arena_type)
-    }
-
-    let delete = plan
-        .get_nodes()
-        .iter64()
-        .enumerate()
-        .filter_map(|(i, n)| match n {
-            Node64::Delete(_) => Some(node_id(i, ArenaType::Arena64)),
-            _ => None,
-        });
-
-    let scan = plan
-        .get_nodes()
-        .iter96()
-        .enumerate()
-        .filter_map(|(i, n)| match n {
-            Node96::ScanRelation(_) => Some(node_id(i, ArenaType::Arena96)),
-            Node96::Insert(_) => Some(node_id(i, ArenaType::Arena96)),
-            _ => None,
-        });
-
-    let update = plan
-        .get_nodes()
-        .iter136()
-        .enumerate()
-        .filter_map(|(i, n)| match n {
-            Node136::Update(_) => Some(node_id(i, ArenaType::Arena136)),
-            _ => None,
-        });
-
-    delete.chain(scan).chain(update)
+    // We check write and read privileges for deletes and updates.
+    //
+    // Write: Picodata doesn't support delete and update privileges,
+    // so we grant write access instead.
+    //
+    // Read: SQL standard says that update and delete statements
+    // should check for read access when they contain a where
+    // clause (to protect from information leaks). But we don't
+    // expect that updates and deletes would be used without a
+    // where clause (long operations are not good for Picodata).
+    // So, let's make it simple and avoid special cases.
+    let nodes = plan.get_nodes();
+    let deletes = nodes.iter64().filter_map(|node| match node {
+        Node64::Delete(Delete { relation, .. }) => Some((relation.as_str(), READ_WRITE)),
+        _ => None,
+    });
+    let scans_and_inserts = nodes.iter96().filter_map(|node| match node {
+        Node96::ScanRelation(ScanRelation { relation, .. }) => Some((relation.as_str(), READ)),
+        Node96::Insert(Insert {
+            relation,
+            conflict_strategy: ConflictStrategy::DoUpdate { .. },
+            ..
+        }) => Some((relation.as_str(), READ_WRITE)),
+        Node96::Insert(Insert { relation, .. }) => Some((relation.as_str(), WRITE)),
+        _ => None,
+    });
+    let updates = nodes.iter136().filter_map(|node| match node {
+        Node136::Update(Update { relation, .. }) => Some((relation.as_str(), READ_WRITE)),
+        _ => None,
+    });
+    deletes.chain(scans_and_inserts).chain(updates)
 }
 
 fn check_table_privileges(plan: &IrPlan) -> traft::Result<()> {
-    for node_id in find_data_access_nodes(plan) {
-        let rel_node = plan.get_relation_node(node_id)?;
-        let (relation, privileges) = match rel_node {
-            Relational::ScanRelation(ScanRelation { relation, .. }) => (relation, Privileges::Read),
-            Relational::Insert(Insert {
-                relation,
-                conflict_strategy,
-                ..
-            }) => {
-                let privileges = if matches!(conflict_strategy, ConflictStrategy::DoUpdate { .. }) {
-                    Privileges::ReadWrite
-                } else {
-                    Privileges::Write
-                };
-                (relation, privileges)
-            }
-            Relational::Delete(Delete { relation, .. })
-            | Relational::Update(Update { relation, .. }) => {
-                // We check write and read privileges for deletes and updates.
-                //
-                // Write: Picodata doesn't support delete and update privileges,
-                // so we grant write access instead.
-                //
-                // Read: SQL standard says that update and delete statements
-                // should check for read access when they contain a where
-                // clause (to protect from information leaks). But we don't
-                // expect that updates and deletes would be used without a
-                // where clause (long operations are not good for Picodata).
-                // So, let's make it simple and avoid special cases.
-                (relation, Privileges::ReadWrite)
-            }
-            // This should never happen as we have filtered out all other plan nodes.
-            _ => unreachable!("internal bug on the table privilege check"),
+    let tables = &plan.relations.tables;
+    let Some(first_table) = tables.values().next() else {
+        // The plan reads and writes no table.
+        return Ok(());
+    };
+    // An UPDATE also scans its table: check each privilege once, in the
+    // order of the nodes.
+    let mut checked: SmallVec<[(SpaceId, PrivType); 4]> = SmallVec::new();
+    for (relation, privileges) in table_accesses(plan) {
+        // All the nodes access the only table: skip the lookup by name.
+        let table = if tables.len() == 1 {
+            debug_assert_eq!(relation, first_table.name);
+            first_table
+        } else {
+            plan.get_relation_or_error(relation)?
         };
-        let space_id = plan.get_relation_or_error(relation)?.id;
-        match privileges {
-            Privileges::Read => {
-                box_access_check_space(space_id, PrivType::Read)?;
-            }
-            Privileges::Write => {
-                box_access_check_space(space_id, PrivType::Write)?;
-            }
-            Privileges::ReadWrite => {
-                box_access_check_space(space_id, PrivType::Read)?;
-                box_access_check_space(space_id, PrivType::Write)?;
+        for &privilege in privileges {
+            if !checked.contains(&(table.id, privilege)) {
+                box_access_check_space(table.id, privilege)?;
+                checked.push((table.id, privilege));
             }
         }
     }
