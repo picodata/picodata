@@ -818,15 +818,24 @@ impl ExecutionPlan {
     ) -> Result<(u64, usize), SbroadError> {
         let shape = self.subtree_shape(top_id)?;
         let subtree_hash = self.subtree_hash(&shape)?;
+        // We need only virtual tables from the subtree.
+        let vtable_ids = self.subtree_vtable_ids(&shape);
+        let is_raw_explain = self.get_ir_plan().is_raw_explain();
+        if vtable_ids.is_empty() && !is_raw_explain {
+            // The same hash as the streaming hasher below gives for these
+            // bytes, without the allocation of its state.
+            let plan_id = XxHash3_64::oneshot(&subtree_hash.hash.to_ne_bytes());
+            return Ok((plan_id, subtree_hash.sql_parameter_count));
+        }
+
         let mut hasher = XxHash3_64::new();
         hasher.write_u64(subtree_hash.hash);
 
-        if self.get_ir_plan().is_raw_explain() {
+        if is_raw_explain {
             hash_plan_id_header(&mut hasher, HashHeaderSalt::RawExplain);
         }
 
-        // We need only virtual tables from the subtree.
-        for node_id in self.subtree_vtable_ids(&shape) {
+        for node_id in vtable_ids {
             let vtable = &self.get_vtables()[&node_id];
             hash_plan_id_header(&mut hasher, HashHeaderSalt::Vtable);
             hash_plan_id_part(&mut hasher, &node_id)?;
@@ -868,12 +877,13 @@ impl ExecutionPlan {
         // These queries have the same local SQL,
         // but they inject different numbers of constants due to `bucket_id`,
         // so we want to consider these queries different.
-        let mut hasher = XxHash3_64::new();
-        hasher.write_u64(plan_id);
-        hasher.write_usize(self.parameter_count()?);
-        let plan_id = hasher.finish();
-
-        Ok(plan_id)
+        //
+        // One call over the bytes that a streaming hasher would get: it
+        // gives the same hash without the allocation of the hasher state.
+        let mut bytes = [0; 16];
+        bytes[..8].copy_from_slice(&plan_id.to_ne_bytes());
+        bytes[8..].copy_from_slice(&self.parameter_count()?.to_ne_bytes());
+        Ok(XxHash3_64::oneshot(&bytes))
     }
 
     /// Renders local SQL for the provided syntax nodes.
