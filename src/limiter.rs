@@ -1,4 +1,5 @@
 use ahash::AHashMap;
+use std::collections::hash_map::Entry;
 use std::hash::Hash;
 use tarantool::fiber::{self, Cond, Mutex};
 
@@ -91,23 +92,19 @@ where
 
     pub(crate) fn release(&self, owner_key: &K) -> ReleaseResult {
         let mut state = self.state.lock();
-        {
-            let Some(ticket) = state.by_owner.get_mut(owner_key) else {
-                return ReleaseResult::Unknown;
-            };
-
-            if ticket.holders == 0 {
-                return ReleaseResult::Unknown;
+        // One lookup of the key for both the check and the removal.
+        let Entry::Occupied(mut ticket) = state.by_owner.entry(owner_key.clone()) else {
+            return ReleaseResult::Unknown;
+        };
+        match ticket.get().holders {
+            0 => return ReleaseResult::Unknown,
+            1 => {
+                ticket.remove();
             }
-
-            if ticket.holders > 1 {
-                ticket.holders -= 1;
+            _ => {
+                ticket.get_mut().holders -= 1;
                 return ReleaseResult::StillAcquired;
             }
-        };
-
-        if state.by_owner.remove(owner_key).is_none() {
-            return ReleaseResult::Unknown;
         }
 
         drop(state);
