@@ -9,6 +9,7 @@ use crate::ir::transformation::redistribution::{ColumnPosition, MotionKey, Targe
 use crate::ir::types::DerivedType;
 use crate::ir::value::{EncodedValue, Value};
 use ahash::AHashSet;
+use core::fmt::NumBuffer;
 use rmp::encode::{write_array_len, write_uint};
 use rustc_hash::FxHashMap;
 use smol_str::{format_smolstr, SmolStr};
@@ -128,7 +129,10 @@ impl MsgpackEncode for VirtualTableTupleEncoder<'_> {
 #[inline]
 #[allow(clippy::module_name_repetitions)]
 pub fn vtable_indexed_column_name(index: usize) -> SmolStr {
-    format_smolstr!("COL_{index}")
+    // Not `format_smolstr!`: the name is made for each column of each virtual
+    // table, and `core::fmt` costs more than the rest of the column.
+    let mut digits = NumBuffer::new();
+    SmolStr::from_iter(["COL_", index.format_into(&mut digits)])
 }
 
 impl VirtualTable {
