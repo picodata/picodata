@@ -245,6 +245,13 @@ const SQL_MAX_CONCURRENT_FUTURES: usize = usize::MAX;
 /// waited for the connection, and netbox reconnected every 0.5 s.
 const SQL_CONNECT_RETRY_INTERVAL: Duration = Duration::from_millis(100);
 
+/// The requests of [`Node::sql_pool`] that do not retry connecting. A storage
+/// asks the router for the plan of a query on a cache miss, while the router
+/// waits for this storage. A router that does not accept the connection has
+/// restarted and lost the plan, so waiting for it would only hold the SQL
+/// slot and the bucket refs of the storage till the deadline.
+const SQL_NO_CONNECT_RETRY: &[&str] = &[proc_name!(crate::sql::proc_query_metadata)];
+
 static mut RAFT_NODE: Option<Box<Node>> = None;
 
 impl Node {
@@ -284,6 +291,7 @@ impl Node {
         let sql_pool_opts = WorkerOptions {
             max_concurrent_futs: SQL_MAX_CONCURRENT_FUTURES,
             connect_retry_interval: Some(SQL_CONNECT_RETRY_INTERVAL),
+            no_connect_retry: SQL_NO_CONNECT_RETRY,
             // A query that hits its deadline is slow, not a sign of a dead peer.
             reconnect_on_any_timeout: false,
             sql_metrics: true,

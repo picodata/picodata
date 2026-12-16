@@ -311,11 +311,22 @@ impl SqlExecuteArgs {
             None => Ok(()),
         }
     }
+
+    pub fn check_waiting_target(&self, target: RaftId) -> SqlResult<()> {
+        match &self.master_of {
+            Some(replicaset_uuid) => check_waiting_master(replicaset_uuid, target),
+            None => check_waiting_replica(target),
+        }
+    }
 }
 
 impl RefAddArgs {
     pub fn check_target(&self, target: RaftId) -> SqlResult<()> {
         check_still_master(&self.master_of, target)
+    }
+
+    pub fn check_waiting_target(&self, target: RaftId) -> SqlResult<()> {
+        check_waiting_master(&self.master_of, target)
     }
 }
 
@@ -343,6 +354,46 @@ fn check_still_master(replicaset_uuid: &str, target: RaftId) -> SqlResult<()> {
          the request is not sent",
         replicaset.name,
     )))
+}
+
+/// Fails if a request that waits for its connection to the master `target`
+/// should give up: the replicaset has another master, or the master is going
+/// offline or is expelled, as [`replicaset_master`] checks for a new request.
+///
+/// Unlike [`check_still_master`], made right before the send, it does not
+/// accept a master marked offline. The vshard config leaves such a master out,
+/// so the Lua dispatch failed a request that waited for it too.
+fn check_waiting_master(replicaset_uuid: &str, target: RaftId) -> SqlResult<()> {
+    let node = node::global().map_err(dispatch_error)?;
+    replicaset_master(node, replicaset_uuid)?;
+    check_still_master(replicaset_uuid, target)
+}
+
+/// Fails if a request that waits for its connection to the replica `target`,
+/// or to the master it has fallen back to, should give up: the instance is
+/// going offline or is expelled, so it would not be picked for a new request.
+fn check_waiting_replica(target: RaftId) -> SqlResult<()> {
+    let node = node::global().map_err(dispatch_error)?;
+    let catalog = node.catalog_cache.get();
+    // The catalog cache has no index by raft id. A scan is cheap enough here:
+    // it runs only between the connection attempts.
+    let instance = catalog
+        .all_instances()
+        .find(|instance| instance.raft_id == target);
+    match instance {
+        Some(instance) if instance.may_respond() => Ok(()),
+        Some(instance) => Err(SbroadError::DispatchError(format_smolstr!(
+            "instance {} is going offline or is expelled \
+             (current state {}, target state {}), the request is not sent",
+            instance.name,
+            instance.current_state,
+            instance.target_state,
+        ))),
+        None => Err(SbroadError::DispatchError(format_smolstr!(
+            "instance with raft id {target} is not in the catalog, \
+             the request is not sent"
+        ))),
+    }
 }
 
 /// Seconds left till `deadline`, zero once it has passed.
@@ -2090,6 +2141,18 @@ mod tests {
         put_instance(instance(101, "i1", "r2", StateVariant::Offline));
         assert!(master().unwrap_err().contains("is going offline"));
         check_still_master("r2-uuid", 101).unwrap();
+        // A request that has waited for it gives up though, as a new one
+        // would not pick it.
+        let waiting_master =
+            |target| check_waiting_master("r2-uuid", target).map_err(|e| e.to_string());
+        assert!(waiting_master(101)
+            .unwrap_err()
+            .contains("is going offline"));
+        let waiting_replica = |target| check_waiting_replica(target).map_err(|e| e.to_string());
+        assert!(waiting_replica(101)
+            .unwrap_err()
+            .starts_with("instance i1 is going offline or is expelled"));
+        waiting_replica(102).unwrap();
         put_replicaset("i2", ReplicasetState::Ready);
         assert_eq!(master().unwrap(), 102);
         assert_eq!(
@@ -2097,6 +2160,10 @@ mod tests {
             "instance with raft id 101 is no longer the master of replicaset r2, \
              the request is not sent"
         );
+        assert!(waiting_master(101)
+            .unwrap_err()
+            .contains("is no longer the master"));
+        waiting_master(102).unwrap();
 
         // The name of the expelled master is given to an instance of another
         // replicaset.

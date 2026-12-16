@@ -11,9 +11,12 @@
   vshard router knows. If that master is going Offline or is expelled, the
   query fails at once with `master <name> of replicaset <name> is going
   offline or is expelled`, as it did without a master in the vshard config.
-  If the replicaset gets another master while the query waits for the
-  connection, the query fails with `instance with raft id <id> is no longer the
-  master of replicaset <name>, the request is not sent` ([!3971]).
+  A query that waits for the connection to its master fails with the same
+  error once the master is marked Offline, and with `instance with raft id
+  <id> is no longer the master of replicaset <name>, the request is not sent`
+  once the replicaset gets another master. A query that waits for a replica
+  fails with `instance <name> is going offline or is expelled` once the
+  replica is marked Offline ([!3971]).
 - A query with `read_preference = any` goes to a replica only if the vshard
   router has connected to it and finds it healthy, and goes to the master at
   once otherwise. Before, the router waited for all the replicas of the

@@ -43,6 +43,7 @@ use std::collections::HashMap;
 use std::io::Cursor;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::task::{Poll, Waker};
 use std::time::Duration;
 
 use self::stream::Stream;
@@ -148,6 +149,11 @@ struct ClientInner {
     sender_fiber_id: Option<FiberId>,
     receiver_fiber_id: Option<FiberId>,
     clients_count: usize,
+    /// See [`Client::received_count`].
+    received_count: u64,
+    /// Woken when a message is received or the connection is closed, see
+    /// [`Client::wait_received`].
+    received_wakers: Vec<Waker>,
 }
 
 impl ClientInner {
@@ -162,6 +168,8 @@ impl ClientInner {
             sender_fiber_id: None,
             receiver_fiber_id: None,
             clients_count: 1,
+            received_count: 0,
+            received_wakers: Vec::new(),
         }
     }
 }
@@ -280,6 +288,31 @@ impl Client {
         }
 
         Ok(Self(client))
+    }
+
+    /// The number of messages received over the connection since the
+    /// handshake, responses to the requests whose futures were dropped
+    /// included. Tells whether the peer has sent anything since a moment, e.g.
+    /// whether a connection is alive though nobody waits for its responses.
+    pub fn received_count(&self) -> u64 {
+        self.0.borrow().received_count
+    }
+
+    /// Waits until [`Self::received_count`] is no longer `count`, or until the
+    /// connection is closed, e.g. by the peer.
+    pub async fn wait_received(&self, count: u64) {
+        std::future::poll_fn(|cx| {
+            let mut client = self.0.borrow_mut();
+            if client.received_count != count || client.state.is_closed() {
+                return Poll::Ready(());
+            }
+            let waker = cx.waker();
+            if !client.received_wakers.iter().any(|w| w.will_wake(waker)) {
+                client.received_wakers.push(waker.clone());
+            }
+            Poll::Pending
+        })
+        .await
     }
 
     fn check_state(&self) -> Result<(), Arc<error::Error>> {
@@ -477,6 +510,9 @@ macro_rules! handle_result {
                         .send(Err(ClientError::ConnectionClosed(err.clone())));
                 }
                 $client.state = State::ClosedWithError(err);
+                for waker in $client.received_wakers.drain(..) {
+                    waker.wake();
+                }
                 return;
             }
         }
@@ -585,6 +621,11 @@ async fn receiver(
         let result = client.protocol.process_incoming_slice(message);
         let result = handle_result!(client, result);
         if let Some((sync, body)) = result {
+            // The length of a message comes first, and gives `None`.
+            client.received_count += 1;
+            for waker in client.received_wakers.drain(..) {
+                waker.wake();
+            }
             if let Some(waiter) = client.awaiting_response.remove(&sync) {
                 // The body is taken out of `buf` here, because the next read
                 // overwrites it.
@@ -597,8 +638,10 @@ async fn receiver(
                     .send(response)
                     .expect("cannot be closed at this point");
             } else {
-                // The request was cancelled, its response is not copied.
-                crate::say_warn!("received unwaited message for {sync:?}");
+                // The request was cancelled, its response is not copied. Not
+                // a warning: a caller may drop a request it no longer needs,
+                // as a timed out one, and net.box skips such a response too.
+                crate::say_verbose!("received unwaited message for {sync:?}");
             }
         }
         // A response puts nothing to send, as the handshake is done before
@@ -769,6 +812,69 @@ mod tests {
     #[crate::test(tarantool = "crate")]
     async fn connect() {
         let _client = Client::connect("127.0.0.1", listen_port()).await.unwrap();
+    }
+
+    /// `received_count` counts the responses to the requests whose futures
+    /// were dropped too, as they show the connection alive as well.
+    #[crate::test(tarantool = "crate")]
+    async fn received_count_counts_responses_to_dropped_requests() {
+        let client = test_client().await;
+        let received = client.received_count();
+        client.ping().await.unwrap();
+        assert_eq!(client.received_count(), received + 1);
+
+        let dropped = client
+            .eval("require('fiber').sleep(0.1)", &())
+            .timeout(Duration::from_millis(10))
+            .await;
+        assert!(matches!(dropped, Err(timeout::Error::Expired)));
+        assert_eq!(client.received_count(), received + 1);
+        crate::fiber::r#async::sleep(Duration::from_millis(200)).await;
+        assert_eq!(client.received_count(), received + 2);
+    }
+
+    /// `wait_received` ends once a message comes, the response to a dropped
+    /// request included, or once the peer closes the connection.
+    #[crate::test(tarantool = "crate")]
+    async fn wait_received_ends_on_message_or_close() {
+        use std::io::Write;
+
+        // Must end once the event comes, not at the timeout: there `timeout`
+        // polls the future once more and finds it ready.
+        async fn wait_received(client: &Client, count: u64) {
+            let started = crate::time::Instant::now_fiber();
+            let wait = async {
+                client.wait_received(count).await;
+                Ok::<_, ()>(())
+            };
+            wait.timeout(Duration::from_secs(1)).await.unwrap();
+            assert!(started.elapsed() < Duration::from_millis(500));
+        }
+
+        let client = test_client().await;
+        let received = client.received_count();
+        let dropped = client
+            .eval("require('fiber').sleep(0.1)", &())
+            .timeout(Duration::from_millis(10))
+            .await;
+        assert!(matches!(dropped, Err(timeout::Error::Expired)));
+        wait_received(&client, received).await;
+        assert_eq!(client.received_count(), received + 1);
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        // Greets the client and closes the connection a bit later.
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut greeting = [b' '; 128];
+            greeting[64..108].fill(b'A'); // base64 salt
+            stream.write_all(&greeting).unwrap();
+            std::thread::sleep(Duration::from_millis(100));
+        });
+        let client = Client::connect("127.0.0.1", port).await.unwrap();
+        wait_received(&client, client.received_count()).await;
+        assert!(client.ping().await.is_err());
+        server.join().unwrap();
     }
 
     #[cfg(feature = "picodata")]

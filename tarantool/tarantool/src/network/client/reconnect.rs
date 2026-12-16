@@ -7,7 +7,6 @@ use crate::network::protocol;
 use std::rc::Rc;
 use std::sync::Arc;
 
-#[cfg(feature = "internal_test")]
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 type ClientOrConnectionClosedError = Result<super::Client, Arc<Error>>;
@@ -28,11 +27,12 @@ pub struct Client {
     protocol_config: protocol::Config,
     tls_connector: Option<TlsConnector>,
 
+    /// Connection attempts made, see [`Client::reconnect_count`].
+    reconnect_count: Rc<AtomicUsize>,
+
     // Testing related code
     #[cfg(feature = "internal_test")]
     inject_error: Rc<std::cell::RefCell<Option<ClientError>>>,
-    #[cfg(feature = "internal_test")]
-    reconnect_count: Rc<AtomicUsize>,
 }
 
 impl Client {
@@ -54,10 +54,7 @@ impl Client {
             None => {}
         }
 
-        #[cfg(feature = "internal_test")]
-        {
-            self.reconnect_count.fetch_add(1, Ordering::Relaxed);
-        }
+        self.reconnect_count.fetch_add(1, Ordering::Relaxed);
 
         let res = super::Client::connect_with_config_and_tls(
             &self.url,
@@ -96,6 +93,17 @@ impl Client {
         }
     }
 
+    /// Forgets a failed connection attempt, so that the next request connects
+    /// anew instead of failing with its error. Unlike [`Client::reconnect`],
+    /// keeps an established connection.
+    pub fn forget_failed_attempt(&self) {
+        if let Some(mut client) = self.client.try_lock() {
+            if matches!(*client, Some(Err(_))) {
+                *client = None;
+            }
+        }
+    }
+
     /// Force reconnection.
     ///
     /// If one of the cloned clients (used in other fibers/places) has already reconnected,
@@ -114,8 +122,14 @@ impl Client {
     }
 
     /// Establishes the connection unless it is established already, without
-    /// sending a request. A request sent right after this does not fail
-    /// before being sent, unless the connection is closed in between.
+    /// sending a request, and returns it.
+    ///
+    /// The connection has passed the handshake (see [`super::Client::connect`]),
+    /// so a request sent through it goes into its send buffer at once, without
+    /// a fiber yield. A check that the caller makes right before such a send,
+    /// e.g. whether the request is still wanted, still holds when the request
+    /// is written. A request sent through this client instead may reconnect
+    /// first, and yield.
     ///
     /// As with the requests, a failed attempt is cached: until
     /// [`Client::reconnect`] is called, the same error is returned without
@@ -124,9 +138,8 @@ impl Client {
     /// # Errors
     /// Only [`ClientError::ConnectionClosed`], if the connection cannot be
     /// established.
-    pub async fn ensure_connected(&self) -> Result<(), ClientError> {
-        self.client().await?;
-        Ok(())
+    pub async fn ensure_connected(&self) -> Result<super::Client, ClientError> {
+        self.client().await
     }
 
     /// Creates a new client but does not yet try to establish connection
@@ -147,11 +160,10 @@ impl Client {
             port,
             protocol_config: config,
             tls_connector: None,
+            reconnect_count: Default::default(),
 
             #[cfg(feature = "internal_test")]
             inject_error: Default::default(),
-            #[cfg(feature = "internal_test")]
-            reconnect_count: Default::default(),
         }
     }
 
@@ -167,15 +179,18 @@ impl Client {
             port,
             protocol_config: config,
             tls_connector,
+            reconnect_count: Default::default(),
 
             #[cfg(feature = "internal_test")]
             inject_error: Default::default(),
-            #[cfg(feature = "internal_test")]
-            reconnect_count: Default::default(),
         }
     }
 
-    #[cfg(feature = "internal_test")]
+    /// The number of connection attempts after the first one, failed ones
+    /// included, by this client and its clones. An attempt is made by a
+    /// request or [`Client::ensure_connected`] when there is no connection: at
+    /// first, after [`Client::reconnect`], or after the connection has been
+    /// closed, e.g. by the peer.
     pub fn reconnect_count(&self) -> usize {
         // Don't count initial connection
         self.reconnect_count

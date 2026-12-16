@@ -45,6 +45,12 @@
 - `transaction::id` function to get the id of the current transaction,
   represented as `transaction::TxnId`.
 
+### Changed
+
+- `network::Client` logs a response to a request whose future has been
+  dropped at the verbose level, not as a warning: a caller may drop a request
+  it no longer needs, and net.box skips such a response silently too.
+
 ### Fixed
 
 - `network::client::tcp::TcpStream::{connect_async, connect_timeout_async}`
@@ -99,7 +105,22 @@
   `ProtocolError::InvalidGreeting` instead of a panic.
 - `network::ReconnClient::ensure_connected` establishes the connection
   without sending a request, so that a caller can retry a failed connection
-  attempt knowing that nothing has been sent.
+  attempt knowing that nothing has been sent. It returns the connection: a
+  request sent through it goes into its send buffer without a fiber yield, so
+  a check made right before the send still holds when the request is written.
+- `network::ReconnClient::reconnect_count`, the number of connection attempts
+  after the first one, failed ones included, is available without the
+  `internal_test` feature, e.g. for metrics.
+- `network::ReconnClient::forget_failed_attempt` drops a cached failed
+  connection attempt, so that the next request connects anew instead of
+  failing with its error. Unlike `reconnect`, it keeps an established
+  connection.
+- `network::Client::received_count`, the number of messages received over the
+  connection, responses to the requests whose futures were dropped included,
+  tells whether a connection is alive though nobody waits for its responses.
+- `network::Client::wait_received` waits until a message is received over the
+  connection after `received_count` was read, or until the connection is
+  closed.
 
 ### Changed (picodata)
 

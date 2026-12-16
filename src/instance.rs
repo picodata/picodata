@@ -83,6 +83,11 @@ impl Instance {
     /// Index of first field is 0.
     pub const FIELD_INSTANCE_NAME: u32 = 0;
 
+    /// Index of field "uuid" in the space _pico_instance format.
+    ///
+    /// Index of first field is 0.
+    pub const FIELD_UUID: u32 = 1;
+
     /// Index of field "raft_id" in the space _pico_instance format.
     ///
     /// Index of first field is 0.
@@ -865,6 +870,7 @@ mod test {
         crate::util::check_tuple_matches_format(tuple_data.as_ref(), &format, "Instance::format");
 
         assert_eq!(format[Instance::FIELD_INSTANCE_NAME as usize].name, "name");
+        assert_eq!(format[Instance::FIELD_UUID as usize].name, "uuid");
         assert_eq!(format[Instance::FIELD_RAFT_ID as usize].name, "raft_id");
         assert_eq!(format[Instance::FIELD_FAILURE_DOMAIN as usize].name, "failure_domain");
     }

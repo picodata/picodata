@@ -284,8 +284,9 @@ def test_dispatch_follows_reused_instance_name(cluster: Cluster):
 def test_waiting_request_does_not_reach_former_master(cluster: Cluster):
     """
     Requests for the master wait for their connection while the master is down.
-    Meanwhile its replicaset gets a new master. When the former master is back,
-    the requests are not sent to it: a read would return stale data.
+    Once it is marked offline and its replicaset gets a new master, they fail
+    instead of waiting for the former master till their deadline: once back, it
+    would answer a read with stale data.
     """
 
     router = cluster.add_instance(wait_online=True, replicaset_name="r1")
@@ -323,17 +324,19 @@ def test_waiting_request_does_not_reach_former_master(cluster: Cluster):
         assert rows == [[master.name]]
 
     Retriable().call(master_is_switched)
-    assert master.sql("UPDATE test_dispatch SET value = 1 WHERE id = ?", key) == {"row_count": 1}
-    assert results == {}
-
-    former.start()
     for thread in threads:
-        thread.join()
+        # They give up between two connection attempts, 100 ms apart.
+        thread.join(timeout=10)
+        assert not thread.is_alive()
     for query, _ in queries:
-        assert "is no longer the master of replicaset" in str(results[query]), query
+        # The former master is first marked offline, then replaced.
+        error = str(results[query])
+        assert "is going offline" in error or "is no longer the master" in error, query
 
-    assert router.sql(read, key) == [[1]]
+    assert master.sql("UPDATE test_dispatch SET value = 1 WHERE id = ?", key) == {"row_count": 1}
+    former.start()
     former.wait_online()
+    assert router.sql(read, key) == [[1]]
 
 
 def test_full_scan_during_sync_tier_expansion(cluster: Cluster):

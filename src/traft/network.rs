@@ -25,14 +25,17 @@ use ::tarantool::fiber::r#async::timeout::Error as TOError;
 use ::tarantool::fiber::r#async::timeout::IntoTimeout as _;
 use ::tarantool::fiber::r#async::watch;
 use ::tarantool::network::AsClient as _;
+use ::tarantool::network::Client;
 use ::tarantool::network::ClientError;
 use ::tarantool::network::ReconnClient;
 use ::tarantool::session::with_su;
 use ::tarantool::tuple::{ToTupleBuffer, Tuple, TupleBuffer};
 use ::tarantool::util::IntoClones;
+use ::tarantool::uuid::Uuid;
 use futures::future::poll_fn;
 use futures::Future;
 use futures::FutureExt as _;
+use smol_str::SmolStr;
 use std::cell::UnsafeCell;
 use std::collections::HashMap;
 use std::collections::VecDeque;
@@ -61,6 +64,9 @@ pub struct WorkerOptions {
     /// Only the connection is retried, never a sent request: it may have
     /// been executed already.
     pub connect_retry_interval: Option<Duration>,
+    /// The procedures whose requests fail on the first failed connection
+    /// attempt, even with `connect_retry_interval`.
+    pub no_connect_retry: &'static [&'static str],
     /// If `true`, a request that times out drops the connection: a Raft
     /// message is answered at once, so a timeout means the peer is
     /// unreachable.
@@ -84,6 +90,7 @@ impl Default for WorkerOptions {
             max_concurrent_futs: DEFAULT_CUNCURRENT_FUTURES,
             tls_connector: None,
             connect_retry_interval: None,
+            no_connect_retry: &[],
             reconnect_on_any_timeout: true,
             sql_metrics: false,
         }
@@ -136,6 +143,17 @@ impl RequestArgs {
             Self::Buffer(_) => {}
             Self::SqlExecute(args) => args.check_target(target)?,
             Self::RefAdd(args) => args.check_target(target)?,
+        }
+        Ok(())
+    }
+
+    /// Checked between the connection attempts of a request that waits for
+    /// `target`.
+    fn check_waiting_target(&self, target: RaftId) -> Result<()> {
+        match self {
+            Self::Buffer(_) => {}
+            Self::SqlExecute(args) => args.check_waiting_target(target)?,
+            Self::RefAdd(args) => args.check_waiting_target(target)?,
         }
         Ok(())
     }
@@ -236,6 +254,7 @@ impl PoolWorker {
     pub fn run(
         raft_id: RaftId,
         instance_name: impl Into<Option<InstanceName>>,
+        instance_uuid: Option<Uuid>,
         full_address: traft::Address,
         options: WorkerOptions,
         instance_reachability: Option<InstanceReachabilityManagerRef>,
@@ -274,6 +293,7 @@ impl PoolWorker {
                                 raft_id,
                                 inbox,
                                 inbox_ready_receiver,
+                                instance_uuid,
                                 address,
                                 port,
                                 options,
@@ -303,6 +323,7 @@ impl PoolWorker {
         raft_id: RaftId,
         inbox: Queue,
         mut inbox_ready: watch::Receiver<()>,
+        instance_uuid: Option<Uuid>,
         address: String,
         port: u16,
         options: WorkerOptions,
@@ -311,6 +332,7 @@ impl PoolWorker {
     ) {
         let mut config = relay_connection_config();
         config.connect_timeout = Some(options.connect_timeout);
+        config.instance_uuid = instance_uuid;
         let client =
             ReconnClient::with_config_and_tls(address.clone(), port, config, options.tls_connector);
 
@@ -320,6 +342,8 @@ impl PoolWorker {
         // When a response last came over the connection, of any version.
         // See `WorkerOptions::reconnect_on_any_timeout`.
         let mut last_response_at = fiber::clock();
+        // `client.reconnect_count()` already added to the metrics.
+        let mut reconnects_counted = 0;
         loop {
             let requests = inbox.try_receive_n(options.max_concurrent_futs - futures.len());
             // If there are no new requests and no requests are being sent - wait.
@@ -334,8 +358,9 @@ impl PoolWorker {
             // Generate futures for new requests.
             for request in requests {
                 let client = client.clone();
-                let connect_retry_interval = options.connect_retry_interval;
-                let metrics = metrics.clone();
+                let connect_retry_interval = options
+                    .connect_retry_interval
+                    .filter(|_| !options.no_connect_retry.contains(&request.proc));
                 let Request {
                     proc,
                     args,
@@ -346,35 +371,79 @@ impl PoolWorker {
                     client_ver,
                     fiber::clock(),
                     Box::pin(async move {
-                        // `Ok(None)` if the request was abandoned before being
-                        // sent. It is not sent then: it may be a DML, and its
-                        // caller has already reported the query failed.
+                        // `Ok(None)` if the request was abandoned. One not sent
+                        // yet is not sent then: it may be a DML, and its caller
+                        // has already reported the query failed. One sent is
+                        // not waited for any more, and ends so once anything
+                        // comes over the connection.
                         // `Ok(Some(Err(_)))` if it is not sent because the peer
-                        // is no longer the right one for it.
+                        // is no longer the right one for it, or because its
+                        // deadline has passed.
                         let result = async {
-                            if let Some(interval) = connect_retry_interval {
-                                let reconnects = metrics.as_ref().map(|m| &m.reconnects_total);
-                                let is_abandoned = || on_result.is_abandoned();
-                                let connected = wait_connected(
-                                    &client,
-                                    interval,
-                                    deadline,
-                                    reconnects,
-                                    is_abandoned,
-                                )
-                                .await?;
-                                if !connected {
-                                    return Ok(None);
+                            let connection = match connect_retry_interval {
+                                Some(interval) => {
+                                    // `Some(None)` if nobody waits for the
+                                    // request, `Some(Some(_))` if the peer is
+                                    // no longer the right one for it.
+                                    let not_wanted = || {
+                                        if on_result.is_abandoned() {
+                                            return Some(None);
+                                        }
+                                        args.check_waiting_target(raft_id).err().map(Some)
+                                    };
+                                    let connection =
+                                        wait_connected(&client, interval, deadline, not_wanted)
+                                            .await?;
+                                    match connection {
+                                        Ok(connection) => connection,
+                                        Err(reason) => return Ok(reason.map(Err)),
+                                    }
                                 }
-                            }
+                                None => client.ensure_connected().await?,
+                            };
+                            // Nothing yields from here until the request is in
+                            // the send buffer of `connection`, which has passed
+                            // the handshake. So the checks below, and the
+                            // timeout written into the arguments, still hold
+                            // when the request is sent.
                             if on_result.is_abandoned() {
                                 return Ok(None);
+                            }
+                            // `Timeout` polls this future before it checks the
+                            // deadline, so a request that gets here late would
+                            // be sent with no time left and then reported as
+                            // timed out, while the peer executes it.
+                            if fiber::clock() >= deadline {
+                                return Ok(Some(Err(Error::timeout())));
                             }
                             if let Err(e) = args.check_target(raft_id) {
                                 return Ok(Some(Err(e)));
                             }
-                            let response = client.call(proc, &args).await?;
-                            Ok(Some(Ok(response)))
+                            let received = connection.received_count();
+                            let mut call = connection.call(proc, &args);
+                            // Once its caller has given up, the request is not
+                            // waited for: that frees its arguments, and the
+                            // client skips the response without decoding it.
+                            // Checked whenever the worker polls its requests.
+                            let response = poll_fn(|cx| {
+                                if on_result.is_abandoned() {
+                                    return Poll::Ready(None);
+                                }
+                                call.as_mut().poll(cx).map(Some)
+                            })
+                            .await;
+                            if let Some(response) = response {
+                                return Ok(Some(Ok(response?)));
+                            }
+                            drop(call);
+                            drop(args);
+                            // Still sent until the connection shows it is
+                            // alive: a peer gone without closing it is noticed
+                            // at the deadline, see `last_response_at`. A
+                            // closed one is replaced on the next request, and
+                            // the new one must not be dropped at the deadline.
+                            connection.wait_received(received).await;
+                            Ok(None)
                         }
                         .deadline(deadline)
                         .await;
@@ -403,11 +472,15 @@ impl PoolWorker {
                             // Not sent either, and the connection showed
                             // nothing.
                             Ok(Some(Err(e))) => {
-                                on_result.handle(Err(e));
+                                // A Raft message past its deadline is dropped:
+                                // it tells nothing about the peer.
+                                if !matches!(on_result, OnRequestResult::ReportUnreachable) {
+                                    on_result.handle(Err(e));
+                                }
                                 continue;
                             }
-                            // Abandoned before being sent: nobody waits for
-                            // the result, and the connection showed nothing.
+                            // Abandoned: nobody waits for the result, and the
+                            // connection gives no reason to reconnect.
                             Ok(None) => continue,
                             Err(e) => Err(e),
                         };
@@ -489,6 +562,15 @@ impl PoolWorker {
                         cursor += 1;
                     }
                 }
+                // Counts every attempt to connect anew, those that the
+                // requests make while they wait for the peer and the one after
+                // the peer has closed an idle connection included.
+                if let Some(metrics) = &metrics {
+                    let count = client.reconnect_count();
+                    let new = count - reconnects_counted;
+                    metrics.reconnects_total.inc_by(new as _);
+                    reconnects_counted = count;
+                }
                 if has_ready {
                     Poll::Ready(())
                 } else {
@@ -510,11 +592,14 @@ impl PoolWorker {
             if let Some(ver) = highest_client_ver {
                 if ver >= client_ver {
                     client.reconnect();
-                    if let Some(metrics) = &metrics {
-                        metrics.reconnects_total.inc();
-                    }
                     client_ver = client_ver.wrapping_add(1);
                     tlog!(Debug, "reconnecting to {address}:{port}"; "client_version" => client_ver);
+                } else {
+                    // A request that waited for the peer has failed on an
+                    // attempt made after the version moved on. Else that
+                    // attempt stays, and a request without retries would fail
+                    // with its error though the peer is long back.
+                    client.forget_failed_attempt();
                 }
             }
         }
@@ -670,32 +755,35 @@ fn prepare_raw_response_request(
 }
 
 /// Waits until `client` is connected, retrying a failed connection attempt
-/// every `interval`. Returns `Ok(true)` once connected, and `Ok(false)` if
-/// `is_abandoned` turns true between the attempts: nobody waits for the
-/// request any more, so it is not worth waiting for the peer. Returns the last
-/// connection error if the next attempt would be after `deadline`.
+/// every `interval`. Returns the connection once it has passed the handshake,
+/// see [`ReconnClient::ensure_connected`], and `Ok(Err(reason))` if
+/// `not_wanted` gives a reason between the attempts, e.g. nobody waits for the
+/// request any more, or the peer is no longer the right one for it: then it is
+/// not worth waiting for the peer. Returns the last connection error if the
+/// next attempt would be after `deadline`.
 ///
 /// An error means that the request has not been sent, so this is safe for any
 /// request, a DML one included. A request that fails after being sent is not
 /// retried by anyone.
 ///
 /// The requests to a peer share their attempts: [`ReconnClient`] caches
-/// a failed attempt, and a request retries only if the cached error is still
-/// the one it slept on, i.e. no other request has retried meanwhile. So a
-/// peer that is down gets one attempt per `interval`, however many requests
-/// wait for it.
-async fn wait_connected(
+/// a failed attempt, a failed handshake included, and a request retries only
+/// if the cached error is still the one it slept on, i.e. no other request has
+/// retried meanwhile. So a peer that is down, or that accepts connections but
+/// does not greet, gets one attempt per `interval`, however many requests wait
+/// for it. A handshake the peer refuses is not retried, see
+/// [`may_connect_later`].
+async fn wait_connected<R>(
     client: &ReconnClient,
     interval: Duration,
     deadline: Instant,
-    reconnects: Option<&prometheus::IntCounter>,
-    is_abandoned: impl Fn() -> bool,
-) -> std::result::Result<bool, ClientError> {
+    not_wanted: impl Fn() -> Option<R>,
+) -> std::result::Result<std::result::Result<Client, R>, ClientError> {
     let mut slept_on: Option<std::sync::Arc<::tarantool::error::Error>> = None;
     loop {
         let e = match client.ensure_connected().await {
-            Ok(()) => return Ok(true),
-            Err(ClientError::ConnectionClosed(e)) => e,
+            Ok(connection) => return Ok(Ok(connection)),
+            Err(ClientError::ConnectionClosed(e)) if may_connect_later(&e) => e,
             Err(e) => return Err(e),
         };
         if slept_on
@@ -705,9 +793,6 @@ async fn wait_connected(
             // Makes `ensure_connected` try again. A no-op while another
             // request is connecting, then its result is returned instead.
             client.reconnect();
-            if let Some(reconnects) = reconnects {
-                reconnects.inc();
-            }
             slept_on = None;
             continue;
         }
@@ -716,9 +801,25 @@ async fn wait_connected(
         }
         slept_on = Some(e);
         fiber::r#async::sleep(interval).await;
-        if is_abandoned() {
-            return Ok(false);
+        if let Some(reason) = not_wanted() {
+            // Else the failed attempt stays until a request fails on it, and a
+            // request without retries would fail though the peer is long back.
+            client.forget_failed_attempt();
+            return Ok(Err(reason));
         }
+    }
+}
+
+/// Whether another connection attempt may succeed after the attempt failed
+/// with `e`. A peer that has refused the handshake itself, e.g. the password
+/// or the cluster uuid, would refuse it again, unless it is still loading: an
+/// instance listens before it can authenticate anyone.
+fn may_connect_later(e: &::tarantool::error::Error) -> bool {
+    match e {
+        ::tarantool::error::Error::Remote(e) => {
+            e.error_code() == TarantoolErrorCode::Loading as u32
+        }
+        _ => true,
     }
 }
 
@@ -789,20 +890,26 @@ impl ConnectionPool {
             }
         }
 
-        let (instance_name, address) = read_catalog_as_admin(|| {
+        let (instance_name, instance_uuid, address) = read_catalog_as_admin(|| {
             let mut instance_name: Option<InstanceName> = None;
+            let mut instance_uuid: Option<SmolStr> = None;
             if let Ok(tuple) = self.instances.get_raw(&raft_id) {
                 instance_name = tuple.field(Instance::FIELD_INSTANCE_NAME)?;
+                instance_uuid = tuple.field(Instance::FIELD_UUID)?;
             }
             let address = self.peer_addresses.try_get(
                 raft_id,
                 &traft::ConnectionType::System(traft::SystemConnectionType::Iproto),
             )?;
-            Ok((instance_name, address))
+            Ok((instance_name, instance_uuid, address))
         })?;
+        // The address may lead to another instance, e.g. one that has got the
+        // address of an expelled one, or by a stale DNS record.
+        let instance_uuid = instance_uuid.and_then(|uuid| Uuid::parse_str(&uuid).ok());
         let worker = PoolWorker::run(
             raft_id,
             instance_name.clone(),
+            instance_uuid,
             address,
             self.worker_options.clone(),
             self.instance_reachability.clone(),
@@ -1294,7 +1401,11 @@ mod tests {
             .unwrap();
 
         let node = traft::node::Node::for_tests();
-        let pool = ConnectionPool::new(node.storage.clone(), Default::default());
+        let options = WorkerOptions {
+            sql_metrics: true,
+            ..Default::default()
+        };
+        let pool = ConnectionPool::new(node.storage.clone(), options);
         let instance = traft::Instance {
             raft_id: 1337,
             name: "default_1_1".into(),
@@ -1315,6 +1426,8 @@ mod tests {
         crate::init_sbroad();
         crate::init_stored_procedures();
 
+        let metrics = crate::metrics::sql_pool_metrics(&instance.name);
+        let reconnects_before = metrics.reconnects_total.get();
         let call = || {
             let f = pool.call_raw::<_, u32>(
                 &instance.raft_id,
@@ -1325,12 +1438,16 @@ mod tests {
             fiber::block_on(f)
         };
         assert_eq!(call().unwrap(), 3);
+        // The first connection is not a reconnect.
+        assert_eq!(metrics.reconnects_total.get(), reconnects_before);
 
         l.exec("test_proxy_drop_connections()").unwrap();
         // Let the client notice the closed connection.
         fiber::sleep(Duration::from_millis(100));
 
         assert_eq!(call().unwrap(), 3);
+        // The pool has connected anew though no request has failed.
+        assert_eq!(metrics.reconnects_total.get(), reconnects_before + 1);
     }
 
     /// A peer that refuses connections, as a restarting instance does, until
@@ -1358,14 +1475,48 @@ mod tests {
                     from:shutdown(2)
                     to:shutdown(2)
                 end
+                local clients = {}
+                local function proxy(client)
+                    clients[client] = true
+                    local upstream = socket.tcp_connect(host, port)
+                    local back = fiber.new(pump, upstream, client)
+                    back:set_joinable(true)
+                    pump(client, upstream)
+                    back:join()
+                    clients[client] = nil
+                end
+                -- Closes the connections of the clients, as a peer that
+                -- restarts.
+                rawset(_G, 'test_proxy_drop', function()
+                    for client in pairs(clients) do
+                        client:shutdown(2)
+                    end
+                end)
                 rawset(_G, 'test_proxy_listen', function()
+                    socket.tcp_server('127.0.0.1', proxy_port, proxy)
+                end)
+                -- Accepts connections but holds them without the greeting,
+                -- as a peer whose tx thread is busy, until
+                -- `test_proxy_release()`.
+                local released = false
+                local release = fiber.cond()
+                local held = 0
+                rawset(_G, 'test_proxy_listen_silent', function()
                     socket.tcp_server('127.0.0.1', proxy_port, function(client)
-                        local upstream = socket.tcp_connect(host, port)
-                        local back = fiber.new(pump, upstream, client)
-                        back:set_joinable(true)
-                        pump(client, upstream)
-                        back:join()
+                        held = held + 1
+                        while not released do
+                            release:wait()
+                        end
+                        held = held - 1
+                        proxy(client)
                     end)
+                end)
+                rawset(_G, 'test_proxy_held', function()
+                    return held
+                end)
+                rawset(_G, 'test_proxy_release', function()
+                    released = true
+                    release:broadcast()
                 end)
                 function test_stored_proc(a, b)
                     return a + b
@@ -1487,6 +1638,379 @@ mod tests {
         assert_eq!(metrics.requests_in_flight.get(), 0);
     }
 
+    /// A request of a procedure in `no_connect_retry` fails on the first
+    /// failed connection attempt, even in a pool that retries connecting.
+    #[::tarantool::test]
+    fn call_without_connect_retry_fails_at_once() {
+        let (node, instance) = refusing_peer();
+        let pool = ConnectionPool::new(
+            node.storage.clone(),
+            WorkerOptions {
+                connect_retry_interval: Some(Duration::from_millis(50)),
+                no_connect_retry: &["test_stored_proc"],
+                ..Default::default()
+            },
+        );
+        let started = Instant::now_fiber();
+        let f = pool.call_raw::<_, u32>(
+            &instance.raft_id,
+            "test_stored_proc",
+            &(1u32, 2u32),
+            Duration::from_secs(5),
+        );
+        let err = fiber::block_on(f).unwrap_err().to_string();
+        assert!(err.contains("refused"), "{err}");
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    /// A peer that greets with the uuid of another instance is refused: the
+    /// address of an expelled instance may be given to a new one, and a DNS
+    /// name may lead to another host for a while.
+    #[::tarantool::test]
+    fn call_checks_instance_uuid() {
+        let (node, instance) = refusing_peer();
+        let l = tarantool::lua_state();
+        l.exec("test_proxy_listen()").unwrap();
+        let iproto = traft::ConnectionType::System(traft::SystemConnectionType::Iproto);
+        let address = node
+            .storage
+            .peer_addresses
+            .try_get(instance.raft_id, &iproto)
+            .unwrap();
+        let peer_uuid: String = l.eval("return box.info.uuid").unwrap();
+        let other_uuid = "1d9f3b4c-5e6a-4b7c-8d9e-0f1a2b3c4d5e";
+        for (raft_id, uuid) in [(1338, peer_uuid.as_str()), (1339, other_uuid)] {
+            let instance = traft::Instance {
+                raft_id,
+                name: format!("i{raft_id}").into(),
+                uuid: uuid.into(),
+                ..traft::Instance::default()
+            };
+            node.storage.instances.put(&instance).unwrap();
+            node.storage
+                .peer_addresses
+                .put(raft_id, &address, &iproto)
+                .unwrap();
+        }
+        let pool = ConnectionPool::new(node.storage.clone(), Default::default());
+        let call = |raft_id| {
+            let args = (1u32, 2u32);
+            let f = pool.call_raw::<_, u32>(
+                &raft_id,
+                "test_stored_proc",
+                &args,
+                Duration::from_secs(3),
+            );
+            fiber::block_on(f)
+        };
+
+        assert_eq!(call(1338).unwrap(), 3);
+        let err = call(1339).unwrap_err().to_string();
+        let expected = format!("the peer is instance {peer_uuid}, not {other_uuid}");
+        assert!(err.contains(&expected), "{err}");
+    }
+
+    /// A request dropped while it waits for the peer leaves no failed
+    /// connection attempt behind: a request without retries that comes once
+    /// the peer is back connects anew.
+    #[::tarantool::test]
+    fn abandoned_wait_leaves_no_failed_attempt() {
+        let (node, instance) = refusing_peer();
+        let interval = Duration::from_millis(50);
+        let pool = ConnectionPool::new(
+            node.storage.clone(),
+            WorkerOptions {
+                connect_retry_interval: Some(interval),
+                no_connect_retry: &["test_stored_proc"],
+                sql_metrics: true,
+                ..Default::default()
+            },
+        );
+        let metrics = crate::metrics::sql_pool_metrics(&instance.name);
+        let wait_in_flight = |expected| {
+            let deadline = Instant::now_fiber().saturating_add(Duration::from_secs(1));
+            while metrics.requests_in_flight.get() != expected && Instant::now_fiber() < deadline {
+                fiber::sleep(interval / 5);
+            }
+            assert_eq!(metrics.requests_in_flight.get(), expected);
+        };
+        let timeout = Duration::from_secs(5);
+
+        // Never sent, so the procedure need not exist.
+        let args = (1,).to_tuple_buffer().map(Into::into);
+        let abandoned = pool.call_with_args(&instance.raft_id, "test_retried", args, timeout);
+        wait_in_flight(1);
+        drop(abandoned);
+        wait_in_flight(0);
+
+        tarantool::lua_state().exec("test_proxy_listen()").unwrap();
+        let f = pool.call_raw::<_, u32>(
+            &instance.raft_id,
+            "test_stored_proc",
+            &(1u32, 2u32),
+            timeout,
+        );
+        assert_eq!(fiber::block_on(f).unwrap(), 3);
+    }
+
+    /// A request that waits for the peer until its deadline leaves no failed
+    /// connection attempt behind either, though another request has failed
+    /// meanwhile and the worker has reconnected since it was queued.
+    #[::tarantool::test]
+    fn expired_wait_leaves_no_failed_attempt() {
+        let (node, instance) = refusing_peer();
+        let pool = ConnectionPool::new(
+            node.storage.clone(),
+            WorkerOptions {
+                connect_retry_interval: Some(Duration::from_millis(50)),
+                no_connect_retry: &["test_stored_proc"],
+                ..Default::default()
+            },
+        );
+        let wait = |timeout| {
+            // Never sent, so the procedure need not exist.
+            let args = (1,).to_tuple_buffer().map(Into::into);
+            pool.call_with_args(&instance.raft_id, "test_retried", args, timeout)
+        };
+        // The first one makes the worker reconnect, the second one fails on
+        // an attempt made after that.
+        let (first, second) = fiber::block_on(futures::future::join(
+            wait(Duration::from_millis(200)),
+            wait(Duration::from_millis(500)),
+        ));
+        for result in [first, second] {
+            let err = result.unwrap_err().to_string();
+            assert!(err.contains("refused"), "{err}");
+        }
+
+        tarantool::lua_state().exec("test_proxy_listen()").unwrap();
+        let f = pool.call_raw::<_, u32>(
+            &instance.raft_id,
+            "test_stored_proc",
+            &(1u32, 2u32),
+            Duration::from_secs(5),
+        );
+        assert_eq!(fiber::block_on(f).unwrap(), 3);
+    }
+
+    /// A sent request whose caller has given up is not waited for: it frees
+    /// its arguments, e.g. the plan of a query that has failed on another
+    /// replicaset, and its response is not decoded.
+    #[::tarantool::test]
+    fn abandoned_sent_call_is_not_waited_for() {
+        let (node, instance) = refusing_peer();
+        let l = tarantool::lua_state();
+        l.exec(
+            r#"
+            rawset(_G, 'test_sleep_started', false)
+            rawset(_G, 'test_sleep', function(seconds)
+                test_sleep_started = true
+                require('fiber').sleep(seconds)
+                return seconds
+            end)
+            box.schema.func.create('test_sleep', {if_not_exists = true})
+            test_proxy_listen()
+            "#,
+        )
+        .unwrap();
+        let pool = ConnectionPool::new(
+            node.storage.clone(),
+            WorkerOptions {
+                sql_metrics: true,
+                ..Default::default()
+            },
+        );
+        let metrics = crate::metrics::sql_pool_metrics(&instance.name);
+        let timeout = Duration::from_secs(5);
+
+        let args = (2.0,).to_tuple_buffer().map(Into::into);
+        let abandoned = pool.call_with_args(&instance.raft_id, "test_sleep", args, timeout);
+        let started = Instant::now_fiber();
+        while !l.eval::<bool>("return test_sleep_started").unwrap() {
+            assert!(started.elapsed() < Duration::from_secs(1));
+            fiber::sleep(Duration::from_millis(10));
+        }
+        drop(abandoned);
+
+        // Any event of the worker makes it look at its requests.
+        let reconnects = metrics.reconnects_total.get();
+        let f = pool.call_raw::<_, u32>(
+            &instance.raft_id,
+            "test_stored_proc",
+            &(1u32, 2u32),
+            timeout,
+        );
+        assert_eq!(fiber::block_on(f).unwrap(), 3);
+        // The sleep goes on, but its request is gone from the worker.
+        assert_eq!(metrics.requests_in_flight.get(), 0);
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert_eq!(metrics.reconnects_total.get(), reconnects);
+    }
+
+    /// A sent request whose caller has given up still tells a silent
+    /// connection: if nothing comes over it until the deadline of the request,
+    /// the worker connects anew, as for a request that is waited for.
+    #[::tarantool::test]
+    fn abandoned_sent_call_notices_silent_connection() {
+        let (node, instance) = refusing_peer();
+        let l = tarantool::lua_state();
+        l.exec(
+            r#"
+            rawset(_G, 'test_silent_started', false)
+            rawset(_G, 'test_silent', function()
+                test_silent_started = true
+                require('fiber').sleep(2)
+            end)
+            box.schema.func.create('test_silent', {if_not_exists = true})
+            test_proxy_listen()
+            "#,
+        )
+        .unwrap();
+        let pool = ConnectionPool::new(
+            node.storage.clone(),
+            WorkerOptions {
+                sql_metrics: true,
+                reconnect_on_any_timeout: false,
+                ..Default::default()
+            },
+        );
+        let metrics = crate::metrics::sql_pool_metrics(&instance.name);
+        let call = || {
+            let f = pool.call_raw::<_, u32>(
+                &instance.raft_id,
+                "test_stored_proc",
+                &(1u32, 2u32),
+                Duration::from_secs(5),
+            );
+            fiber::block_on(f)
+        };
+        assert_eq!(call().unwrap(), 3);
+        // The next request is queued after the last response.
+        fiber::sleep(Duration::from_millis(10));
+        let reconnects = metrics.reconnects_total.get();
+
+        let timeout = Duration::from_millis(300);
+        let args = ().to_tuple_buffer().map(Into::into);
+        let abandoned = pool.call_with_args(&instance.raft_id, "test_silent", args, timeout);
+        let started = Instant::now_fiber();
+        while !l.eval::<bool>("return test_silent_started").unwrap() {
+            assert!(started.elapsed() < Duration::from_secs(1));
+            fiber::sleep(Duration::from_millis(10));
+        }
+        drop(abandoned);
+        fiber::sleep(timeout);
+
+        assert_eq!(call().unwrap(), 3);
+        assert_eq!(metrics.reconnects_total.get(), reconnects + 1);
+    }
+
+    /// A sent request whose caller has given up ends when its connection is
+    /// closed: the next request connects anew by itself, and the new
+    /// connection must not be dropped at the deadline of the old request.
+    #[::tarantool::test]
+    fn abandoned_sent_call_ends_on_closed_connection() {
+        let (node, instance) = refusing_peer();
+        let l = tarantool::lua_state();
+        l.exec(
+            r#"
+            rawset(_G, 'test_pause_started', false)
+            rawset(_G, 'test_pause', function(seconds)
+                test_pause_started = true
+                require('fiber').sleep(seconds)
+            end)
+            box.schema.func.create('test_pause', {if_not_exists = true})
+            test_proxy_listen()
+            "#,
+        )
+        .unwrap();
+        let pool = ConnectionPool::new(
+            node.storage.clone(),
+            WorkerOptions {
+                sql_metrics: true,
+                reconnect_on_any_timeout: false,
+                ..Default::default()
+            },
+        );
+        let metrics = crate::metrics::sql_pool_metrics(&instance.name);
+        let pause = |seconds: f64, timeout| {
+            let args = (seconds,).to_tuple_buffer().map(Into::into);
+            pool.call_with_args(&instance.raft_id, "test_pause", args, timeout)
+        };
+        fiber::block_on(pause(0.0, Duration::from_secs(5))).unwrap();
+        // The next request is queued after the last response.
+        fiber::sleep(Duration::from_millis(10));
+        let reconnects = metrics.reconnects_total.get();
+
+        l.exec("test_pause_started = false").unwrap();
+        let abandoned = pause(2.0, Duration::from_millis(300));
+        let started = Instant::now_fiber();
+        while !l.eval::<bool>("return test_pause_started").unwrap() {
+            assert!(started.elapsed() < Duration::from_secs(1));
+            fiber::sleep(Duration::from_millis(10));
+        }
+        drop(abandoned);
+        l.exec("test_proxy_drop()").unwrap();
+        // Lets the client see the connection closed.
+        fiber::sleep(Duration::from_millis(50));
+        // In flight on a new connection past the deadline of the abandoned
+        // request, so no response comes after that one was queued.
+        fiber::block_on(pause(0.5, Duration::from_secs(5))).unwrap();
+
+        fiber::block_on(pause(0.0, Duration::from_secs(5))).unwrap();
+        assert_eq!(metrics.reconnects_total.get(), reconnects + 1);
+    }
+
+    /// A sent request whose caller has given up ends once its response comes,
+    /// though the worker has looked at it before that and there was nothing
+    /// to wake the worker for since.
+    #[::tarantool::test]
+    fn abandoned_sent_call_ends_on_late_response() {
+        let (node, instance) = refusing_peer();
+        let l = tarantool::lua_state();
+        l.exec(
+            r#"
+            rawset(_G, 'test_nap_started', false)
+            rawset(_G, 'test_nap', function(seconds)
+                test_nap_started = true
+                require('fiber').sleep(seconds)
+            end)
+            box.schema.func.create('test_nap', {if_not_exists = true})
+            test_proxy_listen()
+            "#,
+        )
+        .unwrap();
+        let pool = ConnectionPool::new(
+            node.storage.clone(),
+            WorkerOptions {
+                sql_metrics: true,
+                ..Default::default()
+            },
+        );
+        let metrics = crate::metrics::sql_pool_metrics(&instance.name);
+        let nap = |seconds: f64, timeout| {
+            let args = (seconds,).to_tuple_buffer().map(Into::into);
+            pool.call_with_args(&instance.raft_id, "test_nap", args, timeout)
+        };
+
+        let abandoned = nap(0.2, Duration::from_secs(5));
+        let started = Instant::now_fiber();
+        while !l.eval::<bool>("return test_nap_started").unwrap() {
+            assert!(started.elapsed() < Duration::from_secs(1));
+            fiber::sleep(Duration::from_millis(10));
+        }
+        drop(abandoned);
+        // Makes the worker look at its requests, and fails unsent, so that no
+        // response comes for it.
+        let err = fiber::block_on(nap(0.0, Duration::ZERO)).unwrap_err();
+        assert!(err.to_string().contains("timeout"), "{err}");
+        assert_eq!(metrics.requests_in_flight.get(), 1);
+
+        while metrics.requests_in_flight.get() != 0 && started.elapsed() < Duration::from_secs(2) {
+            fiber::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(metrics.requests_in_flight.get(), 0);
+    }
+
     /// A request of `call_with_args` whose future is dropped while it waits
     /// for the connection, e.g. as its query failed on another replicaset or
     /// its fiber was cancelled, is never sent: it may be a DML, and the client
@@ -1551,6 +2075,160 @@ mod tests {
         let mut calls: Vec<String> = l.eval("return test_calls").unwrap();
         calls.sort();
         assert_eq!(calls, ["awaited", "forgotten"]);
+    }
+
+    /// A request of `call_with_args` whose future is dropped while its
+    /// connection is up but not yet authenticated is not sent either: the TCP
+    /// connection of a peer whose tx thread is busy, or of a frozen one, is
+    /// accepted by the kernel long before the peer greets.
+    #[::tarantool::test]
+    fn abandoned_call_is_not_sent_before_handshake() {
+        let (node, instance) = refusing_peer();
+        let l = tarantool::lua_state();
+        l.exec(
+            r#"
+            rawset(_G, 'test_calls', {})
+            function test_record_call(name)
+                table.insert(test_calls, name)
+                return true
+            end
+            box.schema.func.create('test_record_call', {if_not_exists = true})
+            "#,
+        )
+        .unwrap();
+
+        let interval = Duration::from_millis(50);
+        let pool = ConnectionPool::new(
+            node.storage.clone(),
+            WorkerOptions {
+                connect_retry_interval: Some(interval),
+                sql_metrics: true,
+                ..Default::default()
+            },
+        );
+        let metrics = crate::metrics::sql_pool_metrics(&instance.name);
+        let timeout = Duration::from_secs(5);
+        let call = |name: &str| {
+            let args = (name,).to_tuple_buffer().map(Into::into);
+            pool.call_with_args(&instance.raft_id, "test_record_call", args, timeout)
+        };
+        let wait_for = |what: &str, done: &dyn Fn() -> bool| {
+            let deadline = Instant::now_fiber().saturating_add(Duration::from_secs(1));
+            while !done() && Instant::now_fiber() < deadline {
+                fiber::sleep(interval / 5);
+            }
+            assert!(done(), "{what}");
+        };
+
+        l.exec("test_proxy_listen_silent()").unwrap();
+        let abandoned = call("abandoned");
+        wait_for("the peer holds the connection", &|| {
+            let held: u32 = l.eval("return test_proxy_held()").unwrap();
+            held == 1
+        });
+        // Let the worker take the request as far as it goes without the
+        // greeting.
+        fiber::sleep(interval * 2);
+        assert_eq!(metrics.requests_in_flight.get(), 1);
+        drop(abandoned);
+
+        l.exec("test_proxy_release()").unwrap();
+        let response = fiber::block_on(call("awaited")).unwrap();
+        assert_eq!(response.decode::<(bool,)>().unwrap(), (true,));
+        wait_for("no requests in flight", &|| {
+            metrics.requests_in_flight.get() == 0
+        });
+
+        let calls: Vec<String> = l.eval("return test_calls").unwrap();
+        assert_eq!(calls, ["awaited"]);
+    }
+
+    /// A request that the worker gets to only after its deadline is not sent:
+    /// the peer would execute it, while the caller is told it timed out.
+    #[::tarantool::test]
+    fn expired_call_is_not_sent() {
+        let (node, instance) = refusing_peer();
+        let l = tarantool::lua_state();
+        l.exec(
+            r#"
+            rawset(_G, 'test_calls', {})
+            function test_record_call(name, delay)
+                if delay ~= nil then
+                    require('fiber').sleep(delay)
+                end
+                table.insert(test_calls, name)
+                return true
+            end
+            box.schema.func.create('test_record_call', {if_not_exists = true})
+            test_proxy_listen()
+            "#,
+        )
+        .unwrap();
+
+        let pool = ConnectionPool::new(
+            node.storage.clone(),
+            WorkerOptions {
+                connect_retry_interval: Some(Duration::from_millis(50)),
+                ..Default::default()
+            },
+        );
+        let call = |name: &str, delay: Option<f64>, timeout| {
+            let args = (name, delay).to_tuple_buffer().map(Into::into);
+            pool.call_with_args(&instance.raft_id, "test_record_call", args, timeout)
+        };
+        let timeout = Duration::from_secs(5);
+
+        // The late request finds the connection ready, so only the deadline
+        // can stop it.
+        fiber::block_on(call("warm", None, timeout)).unwrap();
+        // Keeps the connection open after the late request times out, as the
+        // other requests in flight do: the pool would close an idle one, and
+        // the late request with it, before it was written.
+        let slow = call("slow", Some(0.2), timeout);
+        let err = fiber::block_on(call("late", None, Duration::ZERO)).unwrap_err();
+        assert!(err.to_string().contains("timeout"), "{err}");
+        fiber::block_on(slow).unwrap();
+
+        let calls: Vec<String> = l.eval("return test_calls").unwrap();
+        assert_eq!(calls, ["warm", "slow"]);
+    }
+
+    /// A handshake the peer refuses, here for a wrong password, fails the
+    /// request at once instead of being retried till the deadline: the peer
+    /// would refuse it again, and log a failed authentication every time.
+    #[::tarantool::test]
+    fn refused_handshake_is_not_retried() {
+        use crate::schema::PICO_SERVICE_USER_NAME;
+        use ::tarantool::error::BoxError;
+
+        let listen = test_util::listen_address();
+        let (host, port) = listen.rsplit_once(':').unwrap();
+        let mut config = relay_connection_config();
+        config.creds = Some((PICO_SERVICE_USER_NAME.into(), "wrong password".into()));
+        let client = ReconnClient::with_config(host.into(), port.parse().unwrap(), config);
+
+        let started = Instant::now_fiber();
+        let deadline = started.saturating_add(Duration::from_secs(5));
+        let interval = Duration::from_millis(50);
+        let wait = wait_connected(&client, interval, deadline, || None::<()>);
+        let res = fiber::block_on(wait);
+        assert!(
+            matches!(
+                &res,
+                Err(ClientError::ConnectionClosed(e))
+                    if matches!(**e, ::tarantool::error::Error::Remote(_))
+            ),
+            "{:?}",
+            res.map(|_| ())
+        );
+        assert!(started.elapsed() < Duration::from_secs(1));
+
+        // A restarting instance refuses to authenticate until it is loaded.
+        let error = |code| ::tarantool::error::Error::Remote(BoxError::new(code, ""));
+        assert!(may_connect_later(&error(TarantoolErrorCode::Loading)));
+        assert!(!may_connect_later(&error(
+            TarantoolErrorCode::PasswordMismatch
+        )));
     }
 
     /// With `reconnect_on_any_timeout: false`, a request that times out while
