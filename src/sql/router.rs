@@ -499,11 +499,12 @@ impl Router for RouterRuntime {
 
     fn materialize_motion(
         &self,
+        vshard: &Self::VshardImplementor,
         plan: &mut sql::executor::ir::ExecutionPlan,
         motion_node_id: &NodeId,
         buckets: &sql::ir::bucket::Buckets,
     ) -> Result<sql::executor::vtable::VirtualTable, SbroadError> {
-        materialize_motion(self, plan, *motion_node_id, buckets)
+        materialize_motion(self, vshard, plan, *motion_node_id, buckets)
     }
 
     fn get_vshard_object_by_tier(
@@ -519,10 +520,11 @@ impl Router for RouterRuntime {
 
     fn materialize_values(
         &self,
+        vshard: &Self::VshardImplementor,
         exec_plan: &mut ExecutionPlan,
         values_id: NodeId,
     ) -> Result<VirtualTable, SbroadError> {
-        materialize_values(self, exec_plan, values_id)
+        materialize_values(self, vshard, exec_plan, values_id)
     }
 
     fn is_audit_enabled(&self, plan: &Plan) -> Result<bool, SbroadError> {

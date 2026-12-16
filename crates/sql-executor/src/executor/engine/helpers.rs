@@ -1245,26 +1245,26 @@ fn generate_insert_pattern_for_block(
 }
 
 /// A helper function to dispatch the execution plan from the router to the storages.
+/// `vshard` is the vshard object of the tier of the plan.
 ///
 /// # Errors
 /// - Internal errors during the execution.
 pub fn dispatch_impl<'p>(
-    coordinator: &impl Router,
+    vshard: &impl Vshard,
     plan: &mut ExecutionPlan,
     top_id: NodeId,
     buckets: &Buckets,
     port: &mut impl Port<'p>,
 ) -> Result<(), SbroadError> {
-    let tier_runtime = coordinator.get_vshard_object_by_tier(plan.get_ir_plan().tier.as_ref())?;
     plan.prepare_bucket_filter_for_dispatch(top_id, buckets)?;
-    let dispatch_result = dispatch_routed(plan, top_id, buckets, &tier_runtime, port);
+    let dispatch_result = dispatch_routed(plan, top_id, buckets, vshard, port);
     plan.clear_bucket_filter();
     dispatch_result
 }
 
 /// Dispatches an anonymous block of `plan` to the replicasets of `buckets`.
 pub fn dispatch_block<'p>(
-    coordinator: &impl Router,
+    vshard: &impl Vshard,
     plan: &ExecutionPlan,
     block: AnonymousBlock,
     buckets: &Buckets,
@@ -1317,7 +1317,6 @@ pub fn dispatch_block<'p>(
     let vdbe_max_steps = plan.get_ir_plan().effective_options.sql_vdbe_opcode_max as _;
     let table_versions = (*plan.get_ir_plan().table_version_map).clone();
     let index_versions = (*plan.get_ir_plan().index_version_map).clone();
-    let tier_runtime = coordinator.get_vshard_object_by_tier(plan.get_ir_plan().tier.as_ref())?;
     let exec_block = BlockExecData {
         statements,
         params,
@@ -1326,7 +1325,7 @@ pub fn dispatch_block<'p>(
         vdbe_max_steps,
         returns_rows: !block.return_columns.is_empty(),
     };
-    tier_runtime.exec_block_on_buckets(
+    vshard.exec_block_on_buckets(
         block.return_columns.len(),
         exec_block,
         buckets,
@@ -1409,6 +1408,7 @@ pub fn vtable_columns(plan: &Plan, top_id: NodeId) -> Result<Vec<Column>, Sbroad
 /// - Passed node is not Values.
 pub fn materialize_values(
     runtime: &impl Router,
+    vshard: &impl Vshard,
     exec_plan: &mut ExecutionPlan,
     values_id: NodeId,
 ) -> Result<VirtualTable, SbroadError> {
@@ -1441,7 +1441,7 @@ pub fn materialize_values(
 
     let mut port = runtime.new_port();
     exec_plan.set_plan_id(values_id)?;
-    dispatch_impl(runtime, exec_plan, values_id, &Buckets::Any, &mut port)?;
+    dispatch_impl(vshard, exec_plan, values_id, &Buckets::Any, &mut port)?;
 
     let mut vtable = VirtualTable::with_columns(columns);
     let scheduler_opts = runtime.get_scheduler_options();
@@ -1525,6 +1525,7 @@ fn unify_vtable_types(vtable: &mut VirtualTable) -> Result<(), SbroadError> {
 /// - query is dml
 pub fn materialize_motion(
     runtime: &impl Router,
+    vshard: &impl Vshard,
     plan: &mut ExecutionPlan,
     motion_node_id: NodeId,
     buckets: &Buckets,
@@ -1551,7 +1552,7 @@ pub fn materialize_motion(
 
     let mut port = runtime.new_port();
     // Dispatch the motion subtree.
-    dispatch_impl(runtime, plan, top_id, buckets, &mut port)?;
+    dispatch_impl(vshard, plan, top_id, buckets, &mut port)?;
 
     if !plan.get_ir_plan().is_dml_on_global_table()? {
         // Mark motion node's child subtree as already materialized.
@@ -1730,7 +1731,7 @@ pub fn port_write_dml_response<'p>(port: &mut impl Port<'p>, changed: u64) {
 }
 
 /// Writes the result of a subtree that has no rows: a DML changes 0 rows.
-pub fn empty_plan_write_for_top<'p>(
+fn empty_plan_write_for_top<'p>(
     port: &mut impl Port<'p>,
     plan: &ExecutionPlan,
     top_id: NodeId,

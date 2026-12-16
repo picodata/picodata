@@ -6,7 +6,7 @@ use crate::ir::bucket::{BucketSet, Buckets, UnboundKeyPart};
 
 fn key(value: i64) -> BucketProof {
     StaticResolver
-        .buckets_from_values(&[&Value::from(value)], None)
+        .buckets_from_values(&[&Value::from(value)])
         .unwrap()
 }
 
@@ -16,7 +16,7 @@ fn nonempty(proof: &BucketProof) -> bool {
 
 fn param(index: u16) -> BucketProof {
     StaticResolver
-        .buckets_from_unbound_key(&[UnboundKeyPart::Param(index)], None)
+        .buckets_from_unbound_key(&[UnboundKeyPart::Param(index)])
         .unwrap()
 }
 

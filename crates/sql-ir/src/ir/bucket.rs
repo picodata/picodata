@@ -15,7 +15,7 @@ use crate::ir::value::{value_to_decimal_or_error, Trivalent, Value};
 use crate::ir::{Plan, Positions};
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
-use smol_str::{format_smolstr, SmolStr};
+use smol_str::format_smolstr;
 
 pub mod facts_route;
 mod proof;
@@ -420,7 +420,6 @@ const MAX_HASHED_KEYS: usize = 8;
 pub fn conjunct_key_buckets<'p, R: BucketsResolver>(
     resolver: &R,
     values: &[&'p Value],
-    tier: Option<&SmolStr>,
     hashed: Option<&RefCell<HashedKeys<'p, R::Buckets>>>,
     acc: &mut Option<R::Buckets>,
 ) -> Result<(), SbroadError> {
@@ -439,7 +438,7 @@ pub fn conjunct_key_buckets<'p, R: BucketsResolver>(
             return Ok(());
         }
     }
-    let buckets = resolver.buckets_from_values(values, tier)?;
+    let buckets = resolver.buckets_from_values(values)?;
     match hashed.filter(|hashed| hashed.borrow().len() < MAX_HASHED_KEYS) {
         Some(hashed) => {
             narrow(acc, &buckets);
@@ -470,18 +469,13 @@ pub trait BucketsResolver {
     /// `None` means that buckets cannot be determined.
     fn buckets_from_motion(&self, motion_id: NodeId) -> Result<Option<Self::Buckets>, SbroadError>;
 
-    fn buckets_from_values(
-        &self,
-        values: &[&Value],
-        tier: Option<&SmolStr>,
-    ) -> Result<Self::Buckets, SbroadError>;
+    fn buckets_from_values(&self, values: &[&Value]) -> Result<Self::Buckets, SbroadError>;
 
     /// Buckets of a sharding key fixed by constants and unbound parameters:
     /// at most one.
     fn buckets_from_unbound_key(
         &self,
         _parts: &[UnboundKeyPart<'_>],
-        _tier: Option<&SmolStr>,
     ) -> Result<Self::Buckets, SbroadError> {
         Ok(Self::Buckets::new_at_most_one())
     }
@@ -490,11 +484,7 @@ pub trait BucketsResolver {
     ///
     /// The result must never hold more than one bucket. The planner counts on
     /// such a predicate to drop the reduce stage.
-    fn buckets_from_bucket_id(
-        &self,
-        value: &Value,
-        tier: Option<&SmolStr>,
-    ) -> Result<Self::Buckets, SbroadError>;
+    fn buckets_from_bucket_id(&self, value: &Value) -> Result<Self::Buckets, SbroadError>;
 }
 
 /// Whether `l = r` is provably not `TRUE`: `NULL` on either side, or two values
@@ -589,7 +579,6 @@ impl Plan {
         left: &[NodeId],
         right: &[NodeId],
         resolver: &R,
-        tier: Option<&SmolStr>,
         buckets: &mut Option<R::Buckets>,
     ) -> Result<(), SbroadError> {
         if left.len() != right.len() {
@@ -615,7 +604,7 @@ impl Plan {
                 }
 
                 let value_buckets = match value {
-                    Some(value) => resolver.buckets_from_bucket_id(value, tier)?,
+                    Some(value) => resolver.buckets_from_bucket_id(value)?,
                     // The binding has not yet occurred.
                     None => R::Buckets::new_at_most_one(),
                 };
@@ -671,7 +660,7 @@ impl Plan {
             return Ok(Some(R::Buckets::new_empty()));
         }
         let mut buckets = None;
-        conjunct_key_buckets(resolver, &[value], self.tier.as_ref(), hashed, &mut buckets)?;
+        conjunct_key_buckets(resolver, &[value], hashed, &mut buckets)?;
         Ok(buckets)
     }
 
@@ -725,7 +714,6 @@ impl Plan {
         hashed: Option<&RefCell<HashedKeys<'p, R::Buckets>>>,
     ) -> Result<Option<R::Buckets>, SbroadError> {
         let mut buckets = None;
-        let tier = self.tier.as_ref();
 
         // As a conjunct, `x IS TRUE` holds exactly when `x` does, and
         // `x IS FALSE` exactly when `x = false`.
@@ -753,7 +741,7 @@ impl Plan {
             if is_sharding_key {
                 // A value of this call: not kept in `hashed`.
                 let value = Value::Boolean(*op == Unary::IsTrue);
-                let values_buckets = resolver.buckets_from_values(&[&value], tier)?;
+                let values_buckets = resolver.buckets_from_values(&[&value])?;
                 conjunct_into(&mut buckets, values_buckets);
             }
             return Ok(buckets);
@@ -834,7 +822,6 @@ impl Plan {
     ) -> Result<Option<R::Buckets>, SbroadError> {
         // Conjunction of everything collected for this expression.
         let mut buckets = None;
-        let tier = self.tier.as_ref();
 
         // The expression is a conjunct of a DNF chain, so a `FALSE` or `NULL`
         // comparison of constants rejects every row of the chain.
@@ -846,7 +833,6 @@ impl Plan {
             Self::row_ids(left, &left_id),
             Self::row_ids(right, &right_id),
             resolver,
-            tier,
             &mut buckets,
         )?;
 
@@ -985,11 +971,11 @@ impl Plan {
                         .collect();
                     match values {
                         None => {
-                            let key_buckets = resolver.buckets_from_unbound_key(&parts, tier)?;
+                            let key_buckets = resolver.buckets_from_unbound_key(&parts)?;
                             conjunct_into(&mut buckets, key_buckets);
                         }
                         Some(values) if !values.is_empty() => {
-                            conjunct_key_buckets(resolver, &values, tier, hashed, &mut buckets)?;
+                            conjunct_key_buckets(resolver, &values, hashed, &mut buckets)?;
                         }
                         Some(_) => {}
                     }

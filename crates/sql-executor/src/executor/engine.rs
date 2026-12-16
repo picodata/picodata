@@ -314,6 +314,7 @@ pub trait Router: QueryCache {
     /// - internal executor errors
     fn materialize_motion(
         &self,
+        vshard: &Self::VshardImplementor,
         plan: &mut ExecutionPlan,
         motion_node_id: &NodeId,
         buckets: &Buckets,
@@ -340,6 +341,7 @@ pub trait Router: QueryCache {
     /// - Values of inconsistent types met.
     fn materialize_values(
         &self,
+        vshard: &Self::VshardImplementor,
         exec_plan: &mut ExecutionPlan,
         values_id: NodeId,
     ) -> Result<VirtualTable, SbroadError>;

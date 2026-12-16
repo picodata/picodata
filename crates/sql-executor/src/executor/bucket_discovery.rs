@@ -1,6 +1,6 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
-use smol_str::{format_smolstr, SmolStr, ToSmolStr};
+use smol_str::{format_smolstr, ToSmolStr};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -26,9 +26,11 @@ use crate::ir::value::Value;
 use crate::ir::{Plan, PlanKind};
 
 struct ExecutorBucketsResolver<'p, C: Router> {
-    coordinator: &'p C,
     exec_plan: &'p ExecutionPlan,
     motion_buckets: &'p MotionBucketsCache,
+    /// The vshard object of the tier of the plan: all the tables of a plan
+    /// are in one tier.
+    vshard: &'p C::VshardImplementor,
 }
 
 /// The distinct buckets of the motions that one bucket discovery reads. A
@@ -48,27 +50,13 @@ impl<C: Router> BucketsResolver for ExecutorBucketsResolver<'_, C> {
         }
     }
 
-    fn buckets_from_values(
-        &self,
-        values: &[&Value],
-        tier: Option<&SmolStr>,
-    ) -> Result<Buckets, SbroadError> {
-        let bucket = self
-            .coordinator
-            .get_vshard_object_by_tier(tier)?
-            .determine_bucket_id(values)?;
+    fn buckets_from_values(&self, values: &[&Value]) -> Result<Buckets, SbroadError> {
+        let bucket = self.vshard.determine_bucket_id(values)?;
         Ok(Buckets::new_single(bucket))
     }
 
-    fn buckets_from_bucket_id(
-        &self,
-        value: &Value,
-        tier: Option<&SmolStr>,
-    ) -> Result<Buckets, SbroadError> {
-        let bucket_count = self
-            .coordinator
-            .get_vshard_object_by_tier(tier)?
-            .bucket_count();
+    fn buckets_from_bucket_id(&self, value: &Value) -> Result<Buckets, SbroadError> {
+        let bucket_count = self.vshard.bucket_count();
 
         let buckets = match value_to_bucket_id(value) {
             Some(id) if (1..=bucket_count).contains(&id) => Buckets::new_single(id),
@@ -114,9 +102,7 @@ where
             }
         }
 
-        let tier = self.exec_plan.get_ir_plan().tier.as_ref();
-        let vshard_object = self.get_coordinator().get_vshard_object_by_tier(tier)?;
-        let bucket_id = vshard_object.determine_bucket_id(&values)?;
+        let bucket_id = self.vshard.determine_bucket_id(&values)?;
 
         Ok(Some(bucket_id))
     }
@@ -306,10 +292,10 @@ where
             top_id,
         );
         let motion_buckets = MotionBucketsCache::default();
-        let resolver = ExecutorBucketsResolver {
-            coordinator: self.coordinator,
+        let resolver = ExecutorBucketsResolver::<T> {
             exec_plan: &self.exec_plan,
             motion_buckets: &motion_buckets,
+            vshard: &self.vshard,
         };
         // Few nodes wait for their parent at once, so the stack seldom leaves
         // the native stack.

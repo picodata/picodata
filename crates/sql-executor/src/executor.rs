@@ -125,12 +125,15 @@ struct ExecutionContext {
 
 /// Query to execute.
 #[derive(Debug)]
-pub struct ExecutingQuery<'a, C> {
+pub struct ExecutingQuery<'a, C: Router> {
     /// Execution plan
     pub(crate) exec_plan: ExecutionPlan,
     /// Coordinator runtime
     coordinator: &'a C,
     exec_ctx: ExecutionContext,
+    /// The vshard object of the tier of the plan: all the tables of a plan
+    /// are in one tier.
+    vshard: C::VshardImplementor,
 }
 
 impl<'a, C> ExecutingQuery<'a, C>
@@ -152,10 +155,12 @@ where
     /// A plan with other holders is cloned on the first mutation.
     pub fn from_shared_plan(runtime: &'a C, mut plan: Rc<Plan>) -> Result<Self, SbroadError> {
         Rc::make_mut(&mut plan).update_current_user(C::get_user_name)?;
+        let vshard = runtime.get_vshard_object_by_tier(plan.tier.as_ref())?;
         Ok(Self {
             exec_plan: ExecutionPlan::from_shared_plan(plan),
             coordinator: runtime,
             exec_ctx: ExecutionContext::default(),
+            vshard,
         })
     }
 
@@ -201,11 +206,7 @@ where
         mut port: Option<&mut impl Port<'p>>,
         vtab_count: &mut usize,
     ) -> Result<(), SbroadError> {
-        let tier = self.exec_plan.get_ir_plan().tier.as_ref();
         let coordinator = self.coordinator;
-        // all tables from one tier, so we can use corresponding vshard object
-        let vshard = coordinator.get_vshard_object_by_tier(tier)?;
-
         for slice in slices.slices() {
             // TODO: make it work in parallel
             for motion_id in slice.positions() {
@@ -229,12 +230,16 @@ where
 
                             if matches!(motion_child, Relational::Values { .. }) {
                                 *vtab_count += 1;
-                                let virtual_table = coordinator.materialize_values(&mut self.exec_plan, motion_child_id)?;
+                                let virtual_table = coordinator.materialize_values(
+                                    &self.vshard,
+                                    &mut self.exec_plan,
+                                    motion_child_id,
+                                )?;
 
                                 self.exec_plan.set_motion_vtable(
                                     motion_id,
                                     virtual_table,
-                                    &vshard,
+                                    &self.vshard,
                                 )?;
                                 self.get_mut_exec_plan()
                                     .mark_motion_subtree_unlinked(*motion_id)?;
@@ -266,8 +271,12 @@ where
                 let buckets = self.bucket_discovery(top_id)?;
                 self.enforce_forward_option(&buckets)?;
 
-                let mut virtual_table =
-                    coordinator.materialize_motion(&mut self.exec_plan, motion_id, &buckets)?;
+                let mut virtual_table = coordinator.materialize_motion(
+                    &self.vshard,
+                    &mut self.exec_plan,
+                    motion_id,
+                    &buckets,
+                )?;
 
                 if self.exec_plan.get_ir_plan().is_raw_explain() {
                     // Take the tuples from the virtual table and encode them into
@@ -282,7 +291,7 @@ where
                 }
 
                 self.exec_plan
-                    .set_motion_vtable(motion_id, virtual_table, &vshard)?;
+                    .set_motion_vtable(motion_id, virtual_table, &self.vshard)?;
             }
         }
 
@@ -383,7 +392,7 @@ where
             self.enforce_forward_option(&buckets)?;
 
             return dispatch_block(
-                self.coordinator,
+                &self.vshard,
                 &self.exec_plan,
                 block,
                 &buckets,
@@ -421,19 +430,14 @@ where
         }
 
         let query_num = self.exec_plan.get_vtables().len();
-        dispatch_impl(
-            self.coordinator,
-            &mut self.exec_plan,
-            top_id,
-            &buckets,
-            port,
-        )
-        .map_err(|err| match err.kind() {
-            SbroadErrorInner::ExecutionError(msg) | SbroadErrorInner::VdbeError(msg) => {
-                SbroadError::TaggedExecutionError(query_num + 1, msg.clone())
-            }
-            _ => err,
-        })?;
+        dispatch_impl(&self.vshard, &mut self.exec_plan, top_id, &buckets, port).map_err(
+            |err| match err.kind() {
+                SbroadErrorInner::ExecutionError(msg) | SbroadErrorInner::VdbeError(msg) => {
+                    SbroadError::TaggedExecutionError(query_num + 1, msg.clone())
+                }
+                _ => err,
+            },
+        )?;
 
         Ok(())
     }

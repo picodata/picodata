@@ -847,7 +847,7 @@ impl Plan {
                     continue;
                 };
                 let (parts, route): (Vec<_>, Vec<_>) = pins.into_iter().unzip();
-                let key_buckets = StaticResolver.buckets_from_unbound_key(&parts, None)?;
+                let key_buckets = StaticResolver.buckets_from_unbound_key(&parts)?;
                 buckets = buckets.conjunct(&key_buckets);
                 if let Some(rel_id) = route_host {
                     cache.facts_proof.add_route(rel_id, FactsRoute::Key(route));
@@ -872,9 +872,7 @@ impl Plan {
                 continue;
             };
             let id_buckets = match part {
-                UnboundKeyPart::Value(value) => {
-                    StaticResolver.buckets_from_bucket_id(value, None)?
-                }
+                UnboundKeyPart::Value(value) => StaticResolver.buckets_from_bucket_id(value)?,
                 UnboundKeyPart::Param(index) => BucketProof::from_bucket_id_param(index),
                 UnboundKeyPart::CurrentUser => BucketProof::new_at_most_one(),
             };

@@ -1551,6 +1551,7 @@ impl Router for RouterRuntimeMock {
 
     fn materialize_motion(
         &self,
+        _vshard: &Self::VshardImplementor,
         plan: &mut ExecutionPlan,
         motion_node_id: &NodeId,
         _buckets: &Buckets,
@@ -1568,6 +1569,7 @@ impl Router for RouterRuntimeMock {
 
     fn materialize_values(
         &self,
+        _vshard: &Self::VshardImplementor,
         _exec_plan: &mut ExecutionPlan,
         values_id: NodeId,
     ) -> Result<VirtualTable, SbroadError> {

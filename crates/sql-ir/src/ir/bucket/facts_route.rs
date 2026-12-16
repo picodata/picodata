@@ -204,7 +204,6 @@ impl Plan {
         let Some(routes) = self.facts_proof.routes.get(&rel_id) else {
             return Ok(walk);
         };
-        let tier = self.tier.as_ref();
         let mut result = Some(walk);
         for route in routes {
             let buckets = match route {
@@ -231,7 +230,7 @@ impl Plan {
                 FactsRoute::BucketId(part) => match self.bound_value(part)? {
                     Value::Null => R::Buckets::new_empty(),
                     _ if !hash_keys => continue,
-                    value => resolver.buckets_from_bucket_id(value, tier)?,
+                    value => resolver.buckets_from_bucket_id(value)?,
                 },
                 FactsRoute::Key(parts) => {
                     // Every part is read, past a NULL too: each checks its type.
@@ -247,7 +246,7 @@ impl Plan {
                     } else if !hash_keys {
                         continue;
                     } else {
-                        conjunct_key_buckets(resolver, &values, tier, Some(hashed), &mut result)?;
+                        conjunct_key_buckets(resolver, &values, Some(hashed), &mut result)?;
                         continue;
                     }
                 }

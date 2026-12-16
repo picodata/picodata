@@ -2,7 +2,6 @@
 
 use std::collections::HashSet;
 
-use smol_str::SmolStr;
 use tarantool::msgpack;
 
 use super::{value_to_bucket_id, BucketAlgebra, BucketsResolver, UnboundKeyPart};
@@ -226,11 +225,7 @@ impl BucketsResolver for StaticResolver {
         Ok(None)
     }
 
-    fn buckets_from_values(
-        &self,
-        values: &[&Value],
-        _: Option<&SmolStr>,
-    ) -> Result<BucketProof, SbroadError> {
+    fn buckets_from_values(&self, values: &[&Value]) -> Result<BucketProof, SbroadError> {
         Ok(BucketProof::Filtered {
             upper: 1,
             nonempty: true,
@@ -241,7 +236,6 @@ impl BucketsResolver for StaticResolver {
     fn buckets_from_unbound_key(
         &self,
         parts: &[UnboundKeyPart<'_>],
-        _: Option<&SmolStr>,
     ) -> Result<BucketProof, SbroadError> {
         // `$1` may bind to `NULL`, which selects nothing.
         Ok(BucketProof::Filtered {
@@ -251,11 +245,7 @@ impl BucketsResolver for StaticResolver {
         })
     }
 
-    fn buckets_from_bucket_id(
-        &self,
-        value: &Value,
-        _: Option<&SmolStr>,
-    ) -> Result<BucketProof, SbroadError> {
+    fn buckets_from_bucket_id(&self, value: &Value) -> Result<BucketProof, SbroadError> {
         Ok(match value_to_bucket_id(value) {
             // Keyed, so that `bucket_id = 42` in every branch of an OR stays one bucket.
             Some(id) if id >= 1 => BucketProof::Filtered {

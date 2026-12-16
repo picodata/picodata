@@ -128,7 +128,6 @@ fn null_against_non_constant() {
 #[test]
 fn key_buckets_share_equal_values_of_one_type() {
     use super::{conjunct_key_buckets, Buckets, BucketsResolver, HashedKeys, MAX_HASHED_KEYS};
-    use smol_str::SmolStr;
     use std::cell::{Cell, RefCell};
 
     struct Counting(Cell<usize>);
@@ -140,21 +139,13 @@ fn key_buckets_share_equal_values_of_one_type() {
         ) -> Result<Option<Buckets>, crate::errors::SbroadError> {
             Ok(None)
         }
-        fn buckets_from_values(
-            &self,
-            _: &[&Value],
-            _: Option<&SmolStr>,
-        ) -> Result<Buckets, crate::errors::SbroadError> {
+        fn buckets_from_values(&self, _: &[&Value]) -> Result<Buckets, crate::errors::SbroadError> {
             self.0.set(self.0.get() + 1);
             Ok(Buckets::new_filtered(
                 [self.0.get() as u64].into_iter().collect(),
             ))
         }
-        fn buckets_from_bucket_id(
-            &self,
-            _: &Value,
-            _: Option<&SmolStr>,
-        ) -> Result<Buckets, crate::errors::SbroadError> {
+        fn buckets_from_bucket_id(&self, _: &Value) -> Result<Buckets, crate::errors::SbroadError> {
             unreachable!()
         }
     }
@@ -166,7 +157,7 @@ fn key_buckets_share_equal_values_of_one_type() {
         hashed: Option<&RefCell<HashedKeys<'p, Buckets>>>,
     ) -> Buckets {
         let mut acc = None;
-        conjunct_key_buckets(resolver, key, None, hashed, &mut acc).unwrap();
+        conjunct_key_buckets(resolver, key, hashed, &mut acc).unwrap();
         acc.unwrap()
     }
 
@@ -233,10 +224,10 @@ fn key_buckets_share_equal_values_of_one_type() {
     let before = resolver.0.get();
     let wider = || Some(Buckets::new_filtered([1, 1000].into_iter().collect()));
     let (mut kept, mut fresh) = (wider(), wider());
-    conjunct_key_buckets(&resolver, &[&one], None, Some(&hashed), &mut kept).unwrap();
+    conjunct_key_buckets(&resolver, &[&one], Some(&hashed), &mut kept).unwrap();
     assert_eq!(before, resolver.0.get());
     assert_eq!(kept, Some(Buckets::new_filtered([1].into_iter().collect())));
-    conjunct_key_buckets(&resolver, &[&dec_one], None, Some(&hashed), &mut fresh).unwrap();
+    conjunct_key_buckets(&resolver, &[&dec_one], Some(&hashed), &mut fresh).unwrap();
     assert_eq!(fresh, Some(Buckets::new_empty()));
     // The cache stops growing at its limit, so that a key is not compared
     // with all the others. The first keys fill it up, the second round finds

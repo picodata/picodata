@@ -73,11 +73,11 @@ pub struct BlockExplainData {
     pub bucket_count: u64,
 }
 
-pub struct ExplainExecutingQuery<'a, C> {
+pub struct ExplainExecutingQuery<'a, C: Router> {
     inner: ExecutingQuery<'a, C>,
 }
 
-impl<'a, C> From<ExecutingQuery<'a, C>> for ExplainExecutingQuery<'a, C> {
+impl<'a, C: Router> From<ExecutingQuery<'a, C>> for ExplainExecutingQuery<'a, C> {
     fn from(value: ExecutingQuery<'a, C>) -> Self {
         ExplainExecutingQuery { inner: value }
     }

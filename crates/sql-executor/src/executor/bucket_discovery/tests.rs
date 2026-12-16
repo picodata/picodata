@@ -2539,7 +2539,6 @@ mod shared_key_cache {
     use crate::ir::Plan;
     use crate::utils::MutexLike;
     use pretty_assertions::assert_eq;
-    use smol_str::SmolStr;
     use sql_frontend::frontend::sql::transform_into_plan;
     use std::cell::{Cell, RefCell};
 
@@ -2552,19 +2551,11 @@ mod shared_key_cache {
         ) -> Result<Option<Buckets>, crate::errors::SbroadError> {
             Ok(None)
         }
-        fn buckets_from_values(
-            &self,
-            _: &[&Value],
-            _: Option<&SmolStr>,
-        ) -> Result<Buckets, crate::errors::SbroadError> {
+        fn buckets_from_values(&self, _: &[&Value]) -> Result<Buckets, crate::errors::SbroadError> {
             self.0.set(self.0.get() + 1);
             Ok(Buckets::new_filtered(collection![1]))
         }
-        fn buckets_from_bucket_id(
-            &self,
-            _: &Value,
-            _: Option<&SmolStr>,
-        ) -> Result<Buckets, crate::errors::SbroadError> {
+        fn buckets_from_bucket_id(&self, _: &Value) -> Result<Buckets, crate::errors::SbroadError> {
             Ok(Buckets::new_filtered(collection![1]))
         }
     }
