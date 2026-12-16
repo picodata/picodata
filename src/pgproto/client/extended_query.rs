@@ -63,7 +63,7 @@ pub fn process_execute_message(
     backend: &mut Backend,
     execute: Execute,
 ) -> PgResult<()> {
-    match backend.execute(execute.name, execute.max_rows as i64)? {
+    match backend.execute(execute.name.as_deref(), execute.max_rows as i64)? {
         ExecuteResult::AclOrDdl { tag } => {
             stream.write_message_noflush(messages::command_complete(&tag))?;
         }

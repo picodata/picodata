@@ -68,7 +68,6 @@ protobuf = { version = "3", features = ["bytes", "with-bytes"] }
 raft = { version = "0.7", git = "https://git.picodata.io/core/raft-rs.git", branch = "picodata-master", default-features = false }
 rand = { workspace = true }
 regex = { workspace = true }
-replace_with = "0.1.8"
 rmp = { workspace = true }
 rmp-serde = { workspace = true }
 rmpv = { workspace = true, features = ["with-serde"] }

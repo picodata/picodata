@@ -24,6 +24,7 @@ use sql::{
 };
 use std::iter::zip;
 use std::rc::Rc;
+use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy)]
 pub enum QueryType {
@@ -501,23 +502,25 @@ impl StatementDescribe {
 #[derive(Debug, Clone)]
 pub struct PortalDescribe {
     pub describe: Rc<Describe>,
-    pub output_format: Vec<FieldFormat>,
+    /// The columns with the formats from Bind, in the form the row encoder
+    /// wants. Shared with the rows that the portal sends.
+    pub row_info: Arc<Vec<FieldInfo>>,
 }
 
 impl PortalDescribe {
-    pub fn new(describe: Rc<Describe>, output_format: Vec<FieldFormat>) -> Self {
+    /// `output_format` gives a format for each column.
+    pub fn new(describe: Rc<Describe>, output_format: impl Iterator<Item = FieldFormat>) -> Self {
+        let row_info = zip(&describe.metadata, output_format)
+            .map(|(col, format)| {
+                FieldInfo::new(col.name.clone(), None, None, col.ty.clone(), format)
+            })
+            .collect();
         Self {
             describe,
-            output_format,
+            row_info: Arc::new(row_info),
         }
     }
 
-    pub fn metadata(&self) -> &[MetadataColumn] {
-        &self.describe.metadata
-    }
-}
-
-impl PortalDescribe {
     pub fn row_description(&self) -> Option<RowDescription> {
         match self.query_type() {
             QueryType::Acl
@@ -527,28 +530,17 @@ impl PortalDescribe {
             | QueryType::Tcl
             | QueryType::Empty => None,
             QueryType::Dql | QueryType::Explain | QueryType::Backup => {
-                let metadata = &self.describe.metadata;
-                let output_format = &self.output_format;
-                let row_description = zip(metadata, output_format)
-                    .map(|(col, format)| {
-                        field_description(col.name.clone(), col.ty.clone(), *format)
+                let row_description = self
+                    .row_info
+                    .iter()
+                    .map(|field| {
+                        let name = field.name().to_owned();
+                        field_description(name, field.datatype().clone(), field.format())
                     })
                     .collect();
                 Some(RowDescription::new(row_description))
             }
         }
-    }
-
-    /// Same as [`PortalDescribe::row_description`], but in the form the row
-    /// encoder wants. Bind gives a format per column (see
-    /// `prepare_encoding_format`), so each column has an entry.
-    pub fn row_info(&self) -> Vec<FieldInfo> {
-        let metadata = &self.describe.metadata;
-        zip(metadata, self.output_format.iter().copied())
-            .map(|(col, format)| {
-                FieldInfo::new(col.name.clone(), None, None, col.ty.clone(), format)
-            })
-            .collect()
     }
 
     pub fn query_type(&self) -> QueryType {

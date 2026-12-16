@@ -16,7 +16,6 @@ use crate::{
     traft::node,
 };
 use ahash::AHashMap;
-use pgwire::api::results::FieldInfo;
 use postgres_types::{Oid, Type as PgType};
 use prometheus::IntCounter;
 use smol_str::{format_smolstr, SmolStr};
@@ -24,7 +23,7 @@ use sql::errors::SbroadError;
 use sql::ir::types::{DerivedType, NestedType, UnrestrictedType as SbroadType};
 use sql_protocol::iterators::ExplainIter;
 use std::{
-    cell::{Cell, RefCell},
+    cell::Cell,
     collections::hash_map::Entry,
     io::Cursor,
     rc::Rc,
@@ -156,6 +155,11 @@ impl<S> PgStorage<S> {
         self.map.get(name)
     }
 
+    #[inline(always)]
+    fn get_mut(&mut self, name: &str) -> Option<&mut S> {
+        self.map.get_mut(name)
+    }
+
     fn remove(&mut self, name: &str) -> Option<S> {
         self.update(|map| map.remove(name))
     }
@@ -205,10 +209,15 @@ impl ClientStorage {
             .ok_or_else(|| PgError::other(format!("Couldn't find statement '{name}'.")))
     }
 
-    pub fn portal(&self, name: &str) -> PgResult<Portal> {
+    pub fn portal(&self, name: &str) -> PgResult<&Portal> {
         self.portals
             .get(name)
-            .cloned()
+            .ok_or_else(|| PgError::other(format!("Couldn't find portal '{name}'.")))
+    }
+
+    pub fn portal_mut(&mut self, name: &str) -> PgResult<&mut Portal> {
+        self.portals
+            .get_mut(name)
             .ok_or_else(|| PgError::other(format!("Couldn't find portal '{name}'.")))
     }
 
@@ -609,31 +618,106 @@ pub static PGPROTO_PORTALS_CLOSED_TOTAL: LazyLock<IntCounter> = LazyLock::new(||
     .unwrap()
 });
 
-struct PortalInner {
+pub struct Portal {
     name: Key,
     statement: Statement,
     describe: PortalDescribe,
-    row_info: Arc<Vec<FieldInfo>>,
-    state: RefCell<PortalState>,
+    state: PortalState,
 }
 
-impl Drop for PortalInner {
+impl Drop for Portal {
     fn drop(&mut self) {
         PGPROTO_PORTALS_CLOSED_TOTAL.inc();
         tlog!(
             Debug,
             "dropped portal {:?} in state {}",
             self.name,
-            self.state.borrow()
+            self.state
         );
     }
 }
 
-impl PortalInner {
+impl Portal {
+    pub fn new(
+        name: Key,
+        statement: Statement,
+        output_format: impl Iterator<Item = FieldFormat>,
+        bound_statement: sql::BoundStatement,
+    ) -> PgResult<Self> {
+        let stmt_describe = statement.describe();
+        let describe = PortalDescribe::new(stmt_describe.describe.clone(), output_format);
+        let portal = Self {
+            name,
+            statement,
+            describe,
+            state: PortalState::NotStarted(bound_statement),
+        };
+
+        PGPROTO_PORTALS_OPENED_TOTAL.inc();
+        tlog!(Debug, "created new portal {:?}", portal.name);
+
+        Ok(portal)
+    }
+
+    #[inline(always)]
+    pub fn describe(&self) -> &PortalDescribe {
+        &self.describe
+    }
+
+    #[inline(always)]
+    pub fn contains_statement(&self, statement: &Statement) -> bool {
+        Statement::ptr_eq(&self.statement, statement)
+    }
+
+    #[inline(always)]
+    pub fn statement(&self) -> &Statement {
+        &self.statement
+    }
+
+    pub fn execute(&mut self, runtime: &RouterRuntime, max_rows: usize) -> PgResult<ExecuteResult> {
+        // Run the state machine until a step gives a result. A step that
+        // fails or panics leaves the portal in the `Errored` state.
+        loop {
+            let state = std::mem::replace(&mut self.state, PortalState::Errored);
+            let (result, state) = match state {
+                PortalState::NotStarted(bound_statement) => {
+                    (None, self.start(runtime, bound_statement)?)
+                }
+                PortalState::ResultReady(result) => (Some(result), PortalState::Done),
+                PortalState::StreamingRows(mut stored_rows) => {
+                    let batch = stored_rows.split_off_front(max_rows);
+                    let row_count = batch.len();
+                    let rows = Rows::new(batch, Arc::clone(&self.describe.row_info));
+                    if stored_rows.is_empty() {
+                        let tag = self.describe.command_tag();
+                        let result = ExecuteResult::FinishedDql {
+                            rows,
+                            row_count,
+                            tag,
+                        };
+                        (Some(result), PortalState::Done)
+                    } else {
+                        let result = ExecuteResult::SuspendedDql { rows };
+                        (Some(result), PortalState::StreamingRows(stored_rows))
+                    }
+                }
+                state => {
+                    return Err(PgError::other(format!(
+                        "Can't execute portal in state {state}",
+                    )))
+                }
+            };
+            self.state = state;
+            if let Some(result) = result {
+                return Ok(result);
+            }
+        }
+    }
+
     fn start(
         &self,
         router: &RouterRuntime,
-        statement: sql::BoundStatement,
+        bound_statement: sql::BoundStatement,
     ) -> PgResult<PortalState> {
         // An empty query has nothing to execute: do not dispatch it.
         if let QueryType::Empty = self.describe.query_type() {
@@ -650,7 +734,7 @@ impl PortalInner {
 
         if let QueryType::Dml = self.describe.query_type() {
             if let Some(query) = self.statement.prepared_statement().query_for_audit() {
-                audit::policy::log_dml_for_user(query, statement.params_for_audit());
+                audit::policy::log_dml_for_user(query, bound_statement.params_for_audit());
             }
         }
         if let Some(query) = self.statement.prepared_statement().query_for_logging() {
@@ -659,7 +743,14 @@ impl PortalInner {
         }
 
         let port = PinnedPort::fill(|port| {
-            dispatch_bound_statement(router, statement, None, None, port, ResultMetadata::Skip)?;
+            dispatch_bound_statement(
+                router,
+                bound_statement,
+                None,
+                None,
+                port,
+                ResultMetadata::Skip,
+            )?;
             Ok(())
         })?;
 
@@ -682,7 +773,7 @@ impl PortalInner {
             QueryType::Explain => PortalState::StreamingRows(RowSource::explain(ExplainIter::new(
                 port.port_c().iter(),
             ))),
-            // Backend::execute_portal deallocates the statements.
+            // Backend::execute deallocates the statements.
             QueryType::Deallocate => {
                 let tag = self.describe.command_tag();
                 PortalState::ResultReady(ExecuteResult::AclOrDdl { tag })
@@ -691,117 +782,6 @@ impl PortalInner {
         };
 
         Ok(state)
-    }
-
-    fn execute(&self, runtime: &RouterRuntime, max_rows: usize) -> PgResult<ExecuteResult> {
-        let mut state = self.state.borrow_mut();
-
-        /// A helper that allows to run the [`PortalState`] state machine, with a step taking the ownership of the current state.
-        ///
-        /// The function `f` defines the step function of the state machine.
-        /// It receives the current state by value and returns a tuple of a return value and a new state.
-        ///
-        /// If `f` returns [`Err`] or panics, `dest` will be replaced with [`PortalState::Errored`]
-        pub fn step_portal<R, F: FnOnce(PortalState) -> PgResult<(R, PortalState)>>(
-            dest: &mut PortalState,
-            f: F,
-        ) -> PgResult<R> {
-            replace_with::replace_with_and_return(
-                dest,
-                || PortalState::Errored,
-                |state| match f(state) {
-                    Ok((result, new_state)) => (Ok(result), new_state),
-                    Err(err) => (Err(err), PortalState::Errored),
-                },
-            )
-        }
-
-        loop {
-            // run the state machine until a return value is produced as a `Some`
-            let result = step_portal(&mut state, |state| match state {
-                PortalState::NotStarted(bound_statement) => {
-                    Ok((None, self.start(runtime, bound_statement)?))
-                }
-                PortalState::ResultReady(result) => Ok((Some(result), PortalState::Done)),
-                PortalState::StreamingRows(mut stored_rows) => {
-                    let batch = stored_rows.split_off_front(max_rows);
-                    let row_count = batch.len();
-                    let rows = Rows::new(batch, Arc::clone(&self.row_info));
-
-                    Ok(if stored_rows.is_empty() {
-                        (
-                            Some(ExecuteResult::FinishedDql {
-                                rows,
-                                row_count,
-                                tag: self.describe.command_tag(),
-                            }),
-                            PortalState::Done,
-                        )
-                    } else {
-                        (
-                            Some(ExecuteResult::SuspendedDql { rows }),
-                            PortalState::StreamingRows(stored_rows),
-                        )
-                    })
-                }
-                _ => Err(PgError::other(format!(
-                    "Can't execute portal in state {state}",
-                ))),
-            })?;
-
-            if let Some(result) = result {
-                break Ok(result);
-            }
-        }
-    }
-}
-
-#[derive(Clone)]
-pub struct Portal(Rc<PortalInner>);
-
-impl Portal {
-    pub fn new(
-        name: Key,
-        statement: Statement,
-        output_format: Vec<FieldFormat>,
-        bound_statement: sql::BoundStatement,
-    ) -> PgResult<Self> {
-        let stmt_describe = statement.describe();
-        let describe = PortalDescribe::new(stmt_describe.describe.clone(), output_format);
-        let row_info = Arc::new(describe.row_info());
-        let state = PortalState::NotStarted(bound_statement).into();
-        let inner = PortalInner {
-            name,
-            statement,
-            describe,
-            row_info,
-            state,
-        };
-
-        PGPROTO_PORTALS_OPENED_TOTAL.inc();
-        tlog!(Debug, "created new portal {:?}", inner.name);
-
-        Ok(Self(inner.into()))
-    }
-
-    #[inline(always)]
-    pub fn describe(&self) -> &PortalDescribe {
-        &self.0.describe
-    }
-
-    #[inline(always)]
-    pub fn contains_statement(&self, statement: &Statement) -> bool {
-        Statement::ptr_eq(&self.0.statement, statement)
-    }
-
-    #[inline(always)]
-    pub fn statement(&self) -> &Statement {
-        &self.0.statement
-    }
-
-    #[inline(always)]
-    pub fn execute(&self, runtime: &RouterRuntime, max_rows: usize) -> PgResult<ExecuteResult> {
-        self.0.execute(runtime, max_rows)
     }
 }
 

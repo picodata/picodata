@@ -38,7 +38,7 @@ fn decode_parameter(bytes: Option<&[u8]>, oid: Oid, format: FieldFormat) -> PgRe
 fn decode_parameters(
     params: Vec<Option<Bytes>>,
     param_oids: &[Oid],
-    formats: &[FieldFormat],
+    formats: impl Iterator<Item = FieldFormat>,
     statement: &str,
 ) -> PgResult<Vec<SbroadValue>> {
     if params.len() != param_oids.len() {
@@ -53,7 +53,7 @@ fn decode_parameters(
     let iter = params.into_iter().enumerate().zip(param_oids).zip(formats);
     let res: PgResult<Vec<_>> = iter
         .map(|(((param_idx, bytes), oid), format)| {
-            decode_parameter(bytes.as_deref(), *oid, *format)
+            decode_parameter(bytes.as_deref(), *oid, format)
                 .map_err(|e| e.cannot_bind_param(param_idx + 1))
         })
         .collect();
@@ -64,23 +64,26 @@ fn decode_parameters(
 /// Map any encoding format to per-column or per-parameter format just like pg does it in
 /// [exec_bind_message](https://github.com/postgres/postgres/blob/5c7038d70bb9c4d28a80b0a2051f73fafab5af3f/src/backend/tcop/postgres.c#L1840-L1845)
 /// or [PortalSetResultFormat](https://github.com/postgres/postgres/blob/5c7038d70bb9c4d28a80b0a2051f73fafab5af3f/src/backend/tcop/pquery.c#L623).
-fn prepare_encoding_format(formats: &[RawFormat], n: usize) -> PgResult<Vec<FieldFormat>> {
-    if formats.len() == n {
-        // format specified for each column
-        Ok(formats.iter().copied().map(FieldFormat::from).collect())
-    } else if formats.len() == 1 {
-        // single format specified, use it for each column
-        Ok(vec![FieldFormat::from(formats[0]); n])
-    } else if formats.is_empty() {
-        // no format specified, use the default for each column
-        Ok(vec![FieldFormat::Text; n])
-    } else {
-        Err(PgError::ProtocolViolation(format_smolstr!(
+///
+/// The codes give a format for each of the `n` items, one format for all of
+/// them, or none for the text format.
+fn encoding_formats(
+    formats: &[RawFormat],
+    n: usize,
+) -> PgResult<impl Iterator<Item = FieldFormat> + '_> {
+    if formats.len() > 1 && formats.len() != n {
+        return Err(PgError::ProtocolViolation(format_smolstr!(
             "got {} format codes for {} items",
             formats.len(),
             n
-        )))
+        )));
     }
+    Ok((0..n).map(|i| {
+        formats
+            .get(i)
+            .or_else(|| formats.first())
+            .map_or(FieldFormat::Text, |format| FieldFormat::from(*format))
+    }))
 }
 
 /// Return true if the query has only semicolons and whitespace, so that
@@ -156,15 +159,14 @@ impl Backend {
 
     fn simple_query_unnamed(&mut self, sql: &str) -> PgResult<ExecuteResult> {
         let statement = self.parse(None, sql, vec![])?;
-        let portal = self.bind_encoded(
+        self.bind_encoded(
             statement,
-            "",
             String::new(),
             vec![],
             &[],
             &[FieldFormat::Text as RawFormat],
         )?;
-        self.execute_portal(portal, -1)
+        self.execute(None, -1)
     }
 
     /// This function is similar to `simple_query`, but the query can be parameterized.
@@ -181,13 +183,13 @@ impl Backend {
     ) -> PgResult<ExecuteResult> {
         let statement = self.parse(None, sql, vec![])?;
         let ncolumns = statement.describe().ncolumns();
-        let portal = self.bind_statement(
+        self.bind_statement(
             statement,
             String::new(),
             params,
-            vec![FieldFormat::Text; ncolumns],
+            std::iter::repeat_n(FieldFormat::Text, ncolumns),
         )?;
-        self.execute_portal(portal, -1)
+        self.execute(None, -1)
     }
 
     fn close_unnamed(&mut self) {
@@ -285,12 +287,10 @@ impl Backend {
         params: Vec<Option<Bytes>>,
         params_format: &[RawFormat],
         result_format: &[RawFormat],
-    ) -> PgResult<Portal> {
-        let statement_name = statement.unwrap_or_default();
-        let statement = self.storage.statement(&statement_name)?;
+    ) -> PgResult<()> {
+        let statement = self.storage.statement(&statement.unwrap_or_default())?;
         self.bind_encoded(
             statement,
-            &statement_name,
             portal.unwrap_or_default(),
             params,
             params_format,
@@ -301,17 +301,20 @@ impl Backend {
     fn bind_encoded(
         &mut self,
         statement: Statement,
-        statement_name: &str,
         portal: String,
         params: Vec<Option<Bytes>>,
         params_format: &[RawFormat],
         result_format: &[RawFormat],
-    ) -> PgResult<Portal> {
+    ) -> PgResult<()> {
         let describe = statement.describe();
-        let params_format = prepare_encoding_format(params_format, params.len())?;
-        let result_format = prepare_encoding_format(result_format, describe.ncolumns())?;
-        let params =
-            decode_parameters(params, &describe.param_oids, &params_format, statement_name)?;
+        let params_format = encoding_formats(params_format, params.len())?;
+        let result_format = encoding_formats(result_format, describe.ncolumns())?;
+        let params = decode_parameters(
+            params,
+            &describe.param_oids,
+            params_format,
+            statement.name(),
+        )?;
 
         self.bind_statement(statement, portal, params, result_format)
     }
@@ -321,8 +324,8 @@ impl Backend {
         statement: Statement,
         portal: String,
         params: Vec<SbroadValue>,
-        result_format: Vec<FieldFormat>,
-    ) -> PgResult<Portal> {
+        result_format: impl Iterator<Item = FieldFormat>,
+    ) -> PgResult<()> {
         let statement = if self.params.statement_invalidation_enabled() {
             statement.ensure_valid()?;
             statement
@@ -344,29 +347,24 @@ impl Backend {
             .prepared_statement()
             .bind(params, effective_options)?;
 
-        let name = portal.into();
+        let name: Key = portal.into();
         let portal = Portal::new(Key::clone(&name), statement, result_format, bound_statement)?;
-        self.storage.put_portal(name, portal.clone())?;
-        Ok(portal)
+        self.storage.put_portal(name, portal)
     }
 
     /// Handler for an Execute message.
     ///
     /// Take a portal from the storage and retrieve at most max_rows rows from it. In case of
     /// non-dql queries max_rows is ignored and result with no rows is returned.
-    pub fn execute(&mut self, portal: Option<String>, max_rows: i64) -> PgResult<ExecuteResult> {
-        let portal = self.storage.portal(portal.as_deref().unwrap_or_default())?;
-        self.execute_portal(portal, max_rows)
-    }
-
-    fn execute_portal(&mut self, portal: Portal, max_rows: i64) -> PgResult<ExecuteResult> {
+    pub fn execute(&mut self, portal: Option<&str>, max_rows: i64) -> PgResult<ExecuteResult> {
         let router = RouterRuntime::new();
         let max_rows = if max_rows <= 0 { i64::MAX } else { max_rows };
+        let portal = self.storage.portal_mut(portal.unwrap_or_default())?;
         let result = portal.execute(&router, max_rows as usize)?;
-        // Not inside the portal: DEALLOCATE can close this portal, and the
-        // portal must not get a mutable borrow of the storage that holds it.
+        // Not inside the portal: DEALLOCATE can close this portal.
         if let QueryType::Deallocate = portal.describe().query_type() {
-            self.deallocate(portal.statement())?;
+            let statement = portal.statement().clone();
+            self.deallocate(&statement)?;
         }
         Ok(result)
     }
