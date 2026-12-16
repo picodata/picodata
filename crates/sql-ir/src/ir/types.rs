@@ -12,7 +12,6 @@ use tarantool::space::{FieldType as SpaceFieldType, TypedArray};
 use tarantool::tuple::FieldType;
 
 use crate::errors::{Entity, SbroadError};
-use std::collections::HashSet;
 
 #[derive(Debug, Clone, Copy, Hash, PartialEq, Eq, Serialize, Deserialize)]
 pub enum NestedType {
@@ -786,7 +785,6 @@ pub fn calculate_unified_types(
         }
     };
 
-    let mut nullable_column_indices = HashSet::new();
     let fix_type = |current_type_unified: &mut DerivedType, given_type: &UnrestrictedType| {
         if let Some(current_type_unified) = current_type_unified.get_mut() {
             if get_types_less(given_type).contains(current_type_unified) {
@@ -807,6 +805,7 @@ pub fn calculate_unified_types(
 
     let first = types.next().unwrap();
     let mut unified_types: Vec<DerivedType> = vec![DerivedType::unknown(); first.len()];
+    let mut nullable = vec![false; first.len()];
     let types = std::iter::once(first).chain(types);
 
     for type_tuple in types {
@@ -817,17 +816,12 @@ pub fn calculate_unified_types(
             if let Some(ty) = ty.get() {
                 fix_type(current_type_unified, ty)?;
             } else {
-                nullable_column_indices.insert(i);
+                nullable[i] = true;
             }
         }
     }
 
-    let res = unified_types
-        .into_iter()
-        .enumerate()
-        .map(|(i, t)| (nullable_column_indices.contains(&i), t))
-        .collect();
-    Ok(res)
+    Ok(nullable.into_iter().zip(unified_types).collect())
 }
 
 impl From<UnrestrictedType> for TypeSystemType {
