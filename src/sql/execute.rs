@@ -5,6 +5,8 @@ use crate::preemption::scheduler_options;
 use crate::schema;
 use crate::sql::explain::ExplainQuery;
 use crate::sql::lock::{lock_temp_table, try_lock_temp_table, TempTableLease};
+use crate::sql::port::PicoPortOwned;
+use crate::sql::proc_query_metadata;
 use crate::sql::router::{
     get_index_version_by_pk, get_table_name_and_version, get_table_version_by_id, VersionMap,
 };
@@ -12,7 +14,6 @@ use crate::sql::storage::{
     CachedStmtRef, ExpandedLocalExecutionInfo, ExpandedPlanInfo, FullDeleteInfo,
     LocalExecutionInfo, PlanInfo, StorageRuntime,
 };
-use crate::sql::{proc_query_metadata, PicoPortC};
 use crate::tlog;
 use crate::traft::node;
 use ahash::HashMapExt;
@@ -60,7 +61,6 @@ use std::collections::HashMap;
 use std::io::{Cursor, Write};
 use std::time::Duration;
 use tarantool::error::{Error, TarantoolErrorCode};
-use tarantool::ffi::sql::Port as TarantoolPort;
 use tarantool::fiber;
 use tarantool::index::{FieldType, IndexOptions, IndexType, Part};
 use tarantool::msgpack::{self, Encode};
@@ -859,26 +859,29 @@ fn table_create(name: &str, pk_name: &str, meta: &VTableMetadata) -> Result<(), 
     table_create_impl(name, pk_name, fields, key)
 }
 
-/// Helper function to materialize a virtual table on storage.
-fn build_virtual_table_from_port<'a>(
-    runtime: &StorageRuntime,
-    column_types: &[ColumnType],
-    builder: &TupleBuilderPattern,
-    tuples: impl Iterator<Item = &'a [u8]>,
+/// Runs `fill` and reads the rows it writes into a virtual table with the
+/// columns of `column_types`.
+fn materialize_with_dql(
+    column_types: impl IntoIterator<Item = ColumnType>,
+    fill: impl FnOnce(&mut PicoPortOwned) -> Result<(), SbroadError>,
 ) -> Result<VirtualTable, SbroadError> {
-    let mut vcolumns = Vec::with_capacity(column_types.len());
-    for (i, column_type) in column_types.iter().copied().enumerate() {
-        vcolumns.push(Column {
+    let mut port = PicoPortOwned::new();
+    fill(&mut port)?;
+
+    let vcolumns = column_types
+        .into_iter()
+        .enumerate()
+        .map(|(i, column_type)| Column {
             name: vtable_indexed_column_name(i),
             r#type: column_type.into(),
             role: ColumnRole::User,
             is_nullable: false,
-        });
-    }
+        })
+        .collect();
     let mut vtable = VirtualTable::with_columns(vcolumns);
     let scheduler_opts = scheduler_options();
     let mut ys = Scheduler::new(&scheduler_opts);
-    for tuple in tuples {
+    for tuple in port.iter() {
         ys.maybe_yield(&scheduler_opts)
             .map_err(|e| SbroadError::Other(e.to_smolstr()))?;
         vtable.write_all(tuple).map_err(|e| {
@@ -890,36 +893,36 @@ fn build_virtual_table_from_port<'a>(
             )
         })?;
     }
-
-    for elem in builder.iter() {
-        let TupleBuilderCommand::CalculateBucketId(motion_key) = elem else {
-            continue;
-        };
-
-        if motion_key.targets.is_empty() {
-            continue;
-        }
-
-        vtable.reshard(motion_key, runtime)?;
-        break;
-    }
-
     Ok(vtable)
 }
 
-pub(crate) fn materialize_with_dql<F>(
+/// Runs the DQL part of a local DML and reads its rows into a virtual table.
+pub(crate) fn materialize_from_plan(
     runtime: &StorageRuntime,
-    column_types: &[ColumnType],
+    columns: &[Column],
+    dql: &DqlProtocol,
+) -> Result<VirtualTable, SbroadError> {
+    let column_types = columns.iter().map(|column| column.r#type.into());
+    materialize_with_dql(column_types, |port| {
+        dql_execute_locally_from_plan(runtime, dql, port)
+    })
+}
+
+/// Gives each row of a virtual table that an INSERT reads on the storage
+/// the bucket of its sharding key in the target table.
+pub(crate) fn reshard_for_insert(
+    runtime: &StorageRuntime,
+    vtable: &mut VirtualTable,
     builder: &TupleBuilderPattern,
-    fill: F,
-) -> Result<VirtualTable, SbroadError>
-where
-    F: for<'p> FnOnce(&mut PicoPortC<'p>) -> Result<(), SbroadError>,
-{
-    let mut port = TarantoolPort::new_port_c();
-    let mut pico_port = PicoPortC::from(unsafe { port.as_mut_port_c() });
-    fill(&mut pico_port)?;
-    build_virtual_table_from_port(runtime, column_types, builder, pico_port.iter())
+) -> Result<(), SbroadError> {
+    let motion_key = builder.iter().find_map(|command| match command {
+        TupleBuilderCommand::CalculateBucketId(key) if !key.targets.is_empty() => Some(key),
+        _ => None,
+    });
+    if let Some(motion_key) = motion_key {
+        vtable.reshard(motion_key, runtime)?;
+    }
+    Ok(())
 }
 
 fn ensure_target_space(table_id: u32, version: u64) -> Result<Space, SbroadError> {
@@ -1048,13 +1051,7 @@ pub(crate) fn materialized_update_from_plan(
     dql: &DqlProtocol,
 ) -> Result<u64, SbroadError> {
     let space = ensure_target_space(table_id, version)?;
-    let column_types = columns
-        .iter()
-        .map(|column| column.r#type.into())
-        .collect::<Vec<_>>();
-    let vtable = materialize_with_dql(runtime, &column_types, builder, |pico_port| {
-        dql_execute_locally_from_plan(runtime, dql, pico_port)
-    })?;
+    let vtable = materialize_from_plan(runtime, columns, dql)?;
     local_update_impl(&space, builder, &vtable)
 }
 
@@ -1192,13 +1189,7 @@ pub(crate) fn filtered_delete_from_plan(
     dql: &DqlProtocol,
 ) -> Result<u64, SbroadError> {
     let space = ensure_target_space(table_id, version)?;
-    let column_types = columns
-        .iter()
-        .map(|column| column.r#type.into())
-        .collect::<Vec<_>>();
-    let vtable = materialize_with_dql(runtime, &column_types, builder, |pico_port| {
-        dql_execute_locally_from_plan(runtime, dql, pico_port)
-    })?;
+    let vtable = materialize_from_plan(runtime, columns, dql)?;
     filtered_delete_impl(&space, builder, &vtable)
 }
 
@@ -1297,8 +1288,8 @@ fn materialize_local_dml(
         SbroadError::DispatchError(format_smolstr!("failed to decode tuple builder: {e}"))
     })?;
     let column_types = column_types.collect::<Result<Vec<_>, _>>()?;
-    let vtable = materialize_with_dql(runtime, &column_types, &builder, |pico_port| {
-        dql_execute(runtime, request_id, dql, pico_port, timeout)
+    let vtable = materialize_with_dql(column_types, |port| {
+        dql_execute(runtime, request_id, dql, port, timeout)
     })?;
     Ok((builder, vtable))
 }
@@ -1312,7 +1303,7 @@ fn materialized_insert_from_proto<'p>(
     timeout: Duration,
 ) -> Result<(), SbroadError> {
     let packet = DecodedInsertMaterializedPacket::decode(raw)?;
-    let (builder, vtable) = materialize_local_dml(
+    let (builder, mut vtable) = materialize_local_dml(
         runtime,
         request_id,
         packet.column_types,
@@ -1320,6 +1311,7 @@ fn materialized_insert_from_proto<'p>(
         packet.dql,
         timeout,
     )?;
+    reshard_for_insert(runtime, &mut vtable, &builder)?;
     let row_count = tuple_insert_impl(space, packet.conflict_policy, &builder, &vtable)?;
     port_write_execute_dml(port, row_count);
 

@@ -1,6 +1,6 @@
 use super::execute::{
-    dql_execute_locally_from_plan, filtered_delete_from_plan, full_delete, materialize_with_dql,
-    materialized_update_from_plan, shared_update_from_plan, tuple_insert_from_plan,
+    filtered_delete_from_plan, full_delete, materialize_from_plan, materialized_update_from_plan,
+    reshard_for_insert, shared_update_from_plan, tuple_insert_from_plan,
 };
 use super::global_txn;
 use super::port::PicoPortOwned;
@@ -370,13 +370,8 @@ impl DmlRequest {
                 pattern,
                 plan,
             } => {
-                let column_types = types
-                    .iter()
-                    .map(|column| column.r#type.into())
-                    .collect::<Vec<_>>();
-                let vtable = materialize_with_dql(runtime, &column_types, &pattern, |pico_port| {
-                    dql_execute_locally_from_plan(runtime, &plan, pico_port)
-                })?;
+                let mut vtable = materialize_from_plan(runtime, &types, &plan)?;
+                reshard_for_insert(runtime, &mut vtable, &pattern)?;
                 tuple_insert_from_plan(
                     core.space_id,
                     core.space_version,
