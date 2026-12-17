@@ -113,6 +113,11 @@
 - Comparing and hashing `datetime::Datetime` no longer panic in a debug build
   near the year -9999, e.g. `1970-01-01T00:00:00-12:00` compared with
   `-9999-01-01T00:00:00Z`.
+- `network::client::tcp::TcpStream::{connect_async, connect_timeout_async}`
+  close the socket when the connection is not established in time, or the
+  future is dropped before it is. Before, the socket was left open, so
+  `network::client::Client` leaked a file descriptor on every connection
+  attempt to a host that does not answer, e.g. one that is down.
 
 ### Fixed (picodata)
 
