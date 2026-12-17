@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg
+   width="552"
+   height="231"
+   viewBox="0 0 552 231"
+   version="1.1"
+   xmlns="http://www.w3.org/2000/svg"
+   font-family="HelveticaNeueCyr, sans-serif"
+   font-size="15"
+   fill="#000000">
+  <!-- Участники -->
+  <g stroke="#000000" stroke-width="1.5">
+    <rect x="16" y="14" width="112" height="36" fill="#ffffff" />
+    <rect x="424" y="14" width="112" height="36" fill="#ffffff" />
+  </g>
+  <text x="72" y="37.5" text-anchor="middle" font-size="16">Клиент</text>
+  <text x="480" y="37.5" text-anchor="middle" font-size="16">Picodata</text>
+
+  <!-- Линии жизни -->
+  <path
+     d="M72 50V217 M480 50V217"
+     fill="none" stroke="#808080" stroke-dasharray="5 4" />
+
+  <!-- Parse(query): клиент -> Picodata -->
+  <path d="M72 94H469" stroke="#000000" stroke-width="1.5" />
+  <path d="M480 94L468 89V99Z" />
+  <text x="276" y="86" text-anchor="middle">Parse(query)</text>
+
+  <!-- NoticeResponse: Picodata -> клиент -->
+  <path d="M480 142H83" stroke="#000000" stroke-width="1.5" />
+  <path d="M72 142L84 137V147Z" />
+  <text x="276" y="134" text-anchor="middle">NoticeResponse (метаданные распределения)</text>
+
+  <!-- ParseComplete: Picodata -> клиент -->
+  <path d="M480 190H83" stroke="#000000" stroke-width="1.5" />
+  <path d="M72 190L84 185V195Z" />
+  <text x="276" y="182" text-anchor="middle">ParseComplete</text>
+</svg>
