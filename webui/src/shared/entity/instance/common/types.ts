@@ -96,10 +96,34 @@ export type InstanceNodeType = InstanceType & {
   type: NodeType.Instance;
 };
 
+export type InstancePluginConfig = Record<
+  string,
+  {
+    service: Record<
+      string,
+      {
+        listener: {
+          enabled: boolean | null;
+          listen?: string;
+          advertise?: string;
+          tls?: {
+            enabled?: boolean;
+            cert_file?: string;
+            key_file?: string;
+            ca_file?: string;
+            password_file?: string;
+          };
+        };
+      }
+    >;
+  }
+>;
+
 export type FullInstance = {
   audit?: string | null;
   log?: InstanceLog;
   replication?: Record<number, InstanceReplication>;
+  plugin?: InstancePluginConfig;
   vinyl?: InstanceVinyl;
   memtx?: InstanceMemtx;
   adminSocket?: string;

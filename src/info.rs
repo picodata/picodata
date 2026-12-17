@@ -1,4 +1,4 @@
-use crate::config::PicodataConfig;
+use crate::config::{PicodataConfig, PluginConfig};
 use crate::http_server::HealthStatus;
 use crate::instance::InstanceName;
 use crate::instance::State;
@@ -1078,6 +1078,8 @@ pub struct InstanceDetails {
     pub memtx: MemtxDetails,
     pub vinyl: VinylDetails,
     pub replication: HashMap<u64, ReplicationDetails>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin: Option<HashMap<String, PluginConfig>>,
 }
 
 impl tarantool::tuple::Encode for InstanceDetails {}
@@ -1140,6 +1142,7 @@ pub fn impl_proc_instance_details() -> Result<InstanceDetails, Error> {
             timeout: vinyl.timeout,
         },
         replication,
+        plugin: instance.plugin.clone(),
     })
 }
 

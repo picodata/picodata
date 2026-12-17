@@ -1,5 +1,6 @@
 use super::auth::auth_middleware;
 use super::{as_admin, ApiError, ApiResult, DEFAULT_TIMEOUT};
+use crate::config::PluginConfig;
 use crate::instance::StateVariant;
 use crate::traft::{self, node};
 use serde::Serialize;
@@ -35,6 +36,8 @@ pub(crate) struct InstanceResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     vinyl: Option<crate::info::VinylDetails>,
     replication: HashMap<u64, crate::info::ReplicationDetails>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    plugin: Option<HashMap<String, PluginConfig>>,
 }
 
 fn http_api_instance_detail(uuid: String) -> ApiResult<InstanceResponse> {
@@ -54,9 +57,7 @@ fn http_api_instance_detail(uuid: String) -> ApiResult<InstanceResponse> {
     // drop before yield point to avoid NoYieldRef crashes
     drop(topology);
 
-    let is_local = uuid == my_uuid;
-
-    let info = if is_local {
+    let info = if uuid == my_uuid {
         crate::info::impl_proc_instance_details()?
     } else {
         let future = async {
@@ -91,6 +92,7 @@ fn http_api_instance_detail(uuid: String) -> ApiResult<InstanceResponse> {
         memtx: info.memtx,
         vinyl: info.vinyl.into_option(),
         replication: info.replication,
+        plugin: info.plugin,
     })
 }
 

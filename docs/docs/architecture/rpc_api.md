@@ -476,6 +476,8 @@ fn proc_instance_details() -> InstanceDetails
             - `idle`: (optional MP_FLOAT)
             - `vclock`: (optional MP_MAP) вектор часов реплики
             - `lag`: (optional MP_FLOAT)
+    - `plugin`: (optional MP_MAP) конфигурация плагинов текущего инстанса.
+      Ключи — имена плагинов, значения — настройки их сервисов из `instance.plugin`.
 
 ### .proc_instance_info {: #proc_instance_info }
 

@@ -1604,6 +1604,7 @@ def test_instance_detail_api(instance: Instance, auth_token: Optional[str]):
     assert body["targetState"] == instance_info["target_state"]["variant"]
     assert body["tier"] == instance_info["tier"]
     assert body["picodataVersion"] == instance_info["picodata_version"]
+    assert "plugin" not in body
 
     # Config fields must be non-empty strings
     assert body["instanceDir"]
@@ -1722,3 +1723,43 @@ def test_plugin_listener_addresses_api(cluster: Cluster):
         "test_plugin.listenerservice": advertise,
         "test_plugin.listenonlyservice": listen_only,
     }
+
+
+def test_instance_detail_api_plugin_config(cluster: Cluster, tmp_path: Path):
+    listen = f"{cluster.base_host}:{cluster.port_distributor.get()}"
+    listen_only = f"{cluster.base_host}:{cluster.port_distributor.get()}"
+    advertise = "plugin.example.com:9777"
+    tls = {
+        "enabled": False,
+        "cert_file": str(tmp_path / "server.crt"),
+        "key_file": str(tmp_path / "server.key"),
+        "ca_file": str(tmp_path / "ca.crt"),
+        "password_file": str(tmp_path / "key-password"),
+    }
+    services: dict[str, dict[str, dict[str, object]]] = {
+        "listenerservice": {"listener": {"enabled": True, "listen": listen, "advertise": advertise}},
+        "listenonlyservice": {"listener": {"listen": listen_only}},
+        "disabledservice": {"listener": {"enabled": False, "tls": tls}},
+    }
+    instance_config = {"plugin": {"test_plugin": {"service": services}}}
+    leader = cluster.add_instance()
+    set_jwt_enabled(leader, False)
+    cluster.set_config_file(
+        config={
+            "cluster": {"name": cluster.name, "tier": {"default": {}}},
+            "instance": instance_config,
+        },
+    )
+    second = cluster.add_instance()
+    second_uuid = second.uuid()
+
+    expected_services = {
+        **services,
+        "listenonlyservice": {"listener": {"enabled": None, "listen": listen_only}},
+    }
+    for source in (second, leader):
+        with get_unauthorized(f"http://{source.http_listen}/api/v1/instance/{second_uuid}") as response:
+            assert json.load(response)["plugin"] == {"test_plugin": {"service": expected_services}}
+
+    with get_unauthorized(f"http://{second.http_listen}/api/v1/instance/{leader.uuid()}") as response:
+        assert "plugin" not in json.load(response)
