@@ -5,7 +5,7 @@
   raft log entries and the commit/apply indexes are written but not fsynced, so
   an acknowledgement does not guarantee the entry is on the disk; in the `sync`
   mode the transaction which persists the raft log entries is durable too, so
-  an acknowledgement of an entry means it is on the disk.
+  an acknowledgement of an entry means it is on the disk ([!4160]).
 
 ----
 
