@@ -5,6 +5,88 @@ per-MR fragments in `release_notes/unreleased/` at release
 time. See `doc/dev/generating-changelog.md` for the release
 flow.
 
+## [26.2.2] - 2026-12-18
+
+### Features
+
+#### auth
+
+- When a client certificate is presented in pgproto, require the user from the
+  startup packet to match certificate Common Name -- truncated at the first
+  `@`. The check runs after the auth exchange, so a mismatch is
+  indistinguishable from a bad password. It applies to every auth method, which
+  is what turns a password login into a second factor. Also adds support for
+  the `cert` auth method, which allows a user to disable password login in
+  favor of certificate auth only ([!3688](https://git.picodata.io/core/picodata/-/merge_requests/3688)).
+
+#### replication
+
+- Topology changes, the raft term, the vote and the raft snapshots are now
+  synced to disk durably: a topology change committed just before an abrupt
+  shutdown of a quorum (for example, an `expel` or a membership change) can no
+  longer be lost or reverted, and a node no longer risks granting the same vote
+  twice after a crash ([!4160](https://git.picodata.io/core/picodata/-/merge_requests/4160)).
+
+- Added the `raft_wal_mode` ALTER SYSTEM parameter, which controls whether the
+  rest of the raft state is synced durably too. In the default `write` mode the
+  raft log entries and the commit/apply indexes are written but not fsynced, so
+  an acknowledgement does not guarantee the entry is on the disk; in the `sync`
+  mode the transaction which persists the raft log entries is durable too, so
+  an acknowledgement of an entry means it is on the disk ([!4160](https://git.picodata.io/core/picodata/-/merge_requests/4160)).
+
+#### webui
+
+- Added an info popup to the memory usage indicator on replicaset and tier
+  cards, explaining how the percentage is calculated and why it can
+  include memory not yet returned by the allocator or change after an
+  instance restart ([!3655](https://git.picodata.io/core/picodata/-/merge_requests/3655))
+
+### Bug fixes
+
+#### config
+
+- Fixed a tier's configured `wal_mode` not being applied to `box.cfg` on a
+  clean deployment: `_pico_db_config` and `pico.config()` reported the
+  configured mode (e.g. `fsync`) while Tarantool started with `write`
+  ([!3650](https://git.picodata.io/core/picodata/-/merge_requests/3650)).
+
+#### http
+
+- Errors caught by the HTTP handler wrappers are now logged ([!4114](https://git.picodata.io/core/picodata/-/merge_requests/4114)).
+
+#### plugin
+
+- Fixed an instance abort when a plugin called the CAS API under a user
+  with no access to the internal `_raft_*` system spaces: the plugin CAS
+  route did not elevate to admin, so the raft index read failed with
+  AccessDenied and the error was unwrapped into a panic ([!4108](https://git.picodata.io/core/picodata/-/merge_requests/4108)). The
+  route now elevates to admin, like `pico.cas` and `pico.batch_cas` do.
+- The CAS entry points elevate with a fiber-local user switch instead of
+  a session-wide one: while a CAS or DDL request of a connection is in
+  progress, other requests of the same connection no longer run with the
+  elevated credentials ([!4108](https://git.picodata.io/core/picodata/-/merge_requests/4108)).
+
+#### sql
+
+- Fixed `ALTER SYSTEM` commands not being processed as governor queue
+  operations ([!4160](https://git.picodata.io/core/picodata/-/merge_requests/4160)).
+
+#### webui
+
+- Display the audit log configuration in the Log section of the instance pop-up card ([!3640](https://git.picodata.io/core/picodata/-/merge_requests/3640))
+
+- Picodata version information in the instance pop-up card was moved from the "State" section
+  to the main information section ([!3606](https://git.picodata.io/core/picodata/-/merge_requests/3606)).
+
+- The tiers/replicasets/instances table adapts to the screen width: the
+  hardcoded 1440px minimum is gone, columns are rebalanced so cells are no
+  longer truncated, long captions shrink to an ellipsis with a tooltip, and
+  the content scrolls horizontally instead of being clipped ([!3699](https://git.picodata.io/core/picodata/-/merge_requests/3699)).
+
+- The instance state labels use the translation consistent with the 26.x
+  documentation, instead of the literal transliteration carried over from
+  the 25.x docs ([!3679](https://git.picodata.io/core/picodata/-/merge_requests/3679)).
+
 ## [26.2.1] - 2026-08-31
 
 ### Bug fixes

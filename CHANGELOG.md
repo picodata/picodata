@@ -8,6 +8,124 @@ with the `YY.MINOR.MICRO` scheme.
 
 <img src="https://img.shields.io/badge/calver-YY.MINOR.MICRO-22bfda.svg">
 
+## [26.2.2] - 2026-12-17
+
+### Features
+* **(auth)** allow certificate-only authentication for pgproto in [!3688](https://git.picodata.io/core/picodata/-/merge_requests/3688)
+* **(docs)** search with Typesense, built-in search as fallback in [!4000](https://git.picodata.io/core/picodata/-/merge_requests/4000)
+* **(docs)** preview glossary terms on hover in [!4014](https://git.picodata.io/core/picodata/-/merge_requests/4014)
+* **(tarantool-module)** make with_su() a fiber-local user switch in [!4162](https://git.picodata.io/core/picodata/-/merge_requests/4162)
+* **(webui)** update logo in [!3608](https://git.picodata.io/core/picodata/-/merge_requests/3608)
+* **(webui)** display audit log parameters in [!3640](https://git.picodata.io/core/picodata/-/merge_requests/3640)
+* **(webui)** add info popup for the memory usage indicator in [!3655](https://git.picodata.io/core/picodata/-/merge_requests/3655)
+* fsync the WAL for the raft vote and the term in [!4160](https://git.picodata.io/core/picodata/-/merge_requests/4160)
+* persist topology changes durably in [!4160](https://git.picodata.io/core/picodata/-/merge_requests/4160)
+* new ALTER SYSTEM parameter raft_wal_mode in [!4160](https://git.picodata.io/core/picodata/-/merge_requests/4160)
+
+### Bug fixes
+* **(audit)** attribute access denials to the effective user in [!4162](https://git.picodata.io/core/picodata/-/merge_requests/4162)
+* **(build)** do not panic in build.rs if cmake outputs invalid UTF-8 in [!3795](https://git.picodata.io/core/picodata/-/merge_requests/3795)
+* **(cas)** elevate CAS paths with the fiber-local with_su() in [!4162](https://git.picodata.io/core/picodata/-/merge_requests/4162)
+* **(ci)** cap ASan Python workers to requested CPUs in [!4090](https://git.picodata.io/core/picodata/-/merge_requests/4090)
+* **(ci)** make get_tags.py actually deepen the pinned commits in [!4084](https://git.picodata.io/core/picodata/-/merge_requests/4084)
+* **(config)** properly apply `tier.wal_mode` to `box.cfg` in [!3650](https://git.picodata.io/core/picodata/-/merge_requests/3650)
+* **(docs)** cap the search query at 200 characters in [!4046](https://git.picodata.io/core/picodata/-/merge_requests/4046)
+* **(http)** add logs for errors catched with handler wrappers in [!4114](https://git.picodata.io/core/picodata/-/merge_requests/4114)
+* **(session)** do not expect guarded user to always exist at `tarantool::session::su` in [!3651](https://git.picodata.io/core/picodata/-/merge_requests/3651)
+* **(sql)** make the per-user access checks use the fiber-local su in [!4162](https://git.picodata.io/core/picodata/-/merge_requests/4162)
+* **(su)** elevate the remaining paths with the fiber-local with_su() in [!4162](https://git.picodata.io/core/picodata/-/merge_requests/4162)
+* **(tarantool-module)** don't block tokio runtime in cbus Sender::drop in [!4084](https://git.picodata.io/core/picodata/-/merge_requests/4084)
+* **(tarantool-module)** recheck disconnect in cbus TaskWaker::wait in [!4084](https://git.picodata.io/core/picodata/-/merge_requests/4084)
+* **(tarantool-module)** drop cord waker under lock in cbus std Sender::send in [!4084](https://git.picodata.io/core/picodata/-/merge_requests/4084)
+* **(upgrade)** create stored proc `proc_replication_promote` in [!3645](https://git.picodata.io/core/picodata/-/merge_requests/3645)
+* **(upgrade)** add missing upgrade operations in [!3667](https://git.picodata.io/core/picodata/-/merge_requests/3667)
+* **(webui)** move picodata version to main information in [!3606](https://git.picodata.io/core/picodata/-/merge_requests/3606)
+* **(webui)** use the correct translation of state in [!3679](https://git.picodata.io/core/picodata/-/merge_requests/3679)
+* **(webui)** make tiers/replicasets/instances layout adapt to screen width in [!3699](https://git.picodata.io/core/picodata/-/merge_requests/3699)
+* ALTER SYSTEM commands used to not work as governor queue operations in [!4160](https://git.picodata.io/core/picodata/-/merge_requests/4160)
+* install release binaries pinned equal to the project version in [!4160](https://git.picodata.io/core/picodata/-/merge_requests/4160)
+* resume catalog upgrades across release lines by version order in [!4160](https://git.picodata.io/core/picodata/-/merge_requests/4160)
+
+### Documentation
+* **(k8s)** Kubernetes Operator deployment guide, v0.13.0, per-pod LoadBalancer VIP, MetalLB/Cilium BGP in [!3852](https://git.picodata.io/core/picodata/-/merge_requests/3852)
+* **(k8s)** install charts from the Nexus helm repository; note Helm 4 upgrade in [!3852](https://git.picodata.io/core/picodata/-/merge_requests/3852)
+* **(sirin)** update plugin documentation for 2.0.0 release
+* **(sirin)** refine plugin documentation for 2.0.0 release
+* quickly fixes formatting for CREATE INDEX description
+* update Argus description
+* add 'create_index' to the list of audit events
+* update the list of supported Linux distros
+* update Radix 1.1.1 documentation
+* fix authentication translation in ldap.md
+* document shard-aware routing in glossary
+* fix config examples and whatnot for pgproto + mTLS in [!3688](https://git.picodata.io/core/picodata/-/merge_requests/3688)
+* document cert auth method in syntax diagrams and mTLS overview in [!3688](https://git.picodata.io/core/picodata/-/merge_requests/3688)
+* update Ansible-galaxy command
+* introduce configurable PDF docs generator
+* update Silver documentation
+* update 'picodata restore' description
+* split Radix user guide into sections
+* update top menu
+* describe certified Radix versions
+* update Radix docs for versions 1.1.2 and 1.0.8
+* fix loading of Javascript parts for Mkdocs
+* improve settings.md usability
+* update Argus plugin documentation for 3.0.0 release
+* add offset to unhide headings
+* add network optimization tips
+* improve visibility of password requirements
+* fix list view in backup.md
+* update Ouroboros 2.1.0 documentation
+* add more details on using HINT for CREATE_INDEX
+* fix password file description
+* fix typos and grammar mistakes
+* update for Radix 1.2.0 documentation
+* fix typo in settings.md
+* update build from source tutorial
+* update DML and DQL description
+* re-arrange common options description
+* update for Radix 1.3.0
+* quick fix for vector sets description
+* update Argus documentation
+* update Pipfile to restore compatibility with newer Python
+* fix instance naming description
+* add release notes for the raft durability changes in [!4160](https://git.picodata.io/core/picodata/-/merge_requests/4160)
+* add release notes fragments for 26.2.2
+
+### Testing
+* **(tarantool-module)** fix flaky sync channel lock tests in [!4084](https://git.picodata.io/core/picodata/-/merge_requests/4084)
+* regenerate the expired HTTPS test certificate in [!4124](https://git.picodata.io/core/picodata/-/merge_requests/4124)
+* stop test_global_dml_contention_load from timing out on CI in [!4135](https://git.picodata.io/core/picodata/-/merge_requests/4135)
+* call wait_until_buckets_balanced in Cluster.deploy in [!4135](https://git.picodata.io/core/picodata/-/merge_requests/4135)
+* add a timeout parameter for Instance.wait_until_instance_has_this_many_active_buckets in [!4135](https://git.picodata.io/core/picodata/-/merge_requests/4135)
+* move sub-threshold bucket leftovers in wait_until_buckets_balanced in [!4135](https://git.picodata.io/core/picodata/-/merge_requests/4135)
+* add the runner class for the raft_wal_mode snapshot in [!4160](https://git.picodata.io/core/picodata/-/merge_requests/4160)
+* cover the raft_wal_mode upgrade paths with release binaries in [!4160](https://git.picodata.io/core/picodata/-/merge_requests/4160)
+
+### Miscellaneous Tasks
+* **(audit)** add a note on bincode's status in picodata in [!4025](https://git.picodata.io/core/picodata/-/merge_requests/4025)
+* **(audit)** ignore unsafe-libyaml being unmaintained in [!4025](https://git.picodata.io/core/picodata/-/merge_requests/4025)
+* **(bump)** bump tarantool-sys in [!3795](https://git.picodata.io/core/picodata/-/merge_requests/3795)
+* **(tarantool)** bump tarantool-sys to add box_session_su_fiber() in [!4162](https://git.picodata.io/core/picodata/-/merge_requests/4162)
+* move to uv from poetry in [!3633](https://git.picodata.io/core/picodata/-/merge_requests/3633)
+* introduce automatic URL versioning for Mkdocs
+* fix indents in navigation.css
+* bump picodata-pike to 5.8.0 in [!4025](https://git.picodata.io/core/picodata/-/merge_requests/4025)
+* bump ctutils to 0.4.6 in [!4025](https://git.picodata.io/core/picodata/-/merge_requests/4025)
+* bump tokio to 1.54.1 in [!4025](https://git.picodata.io/core/picodata/-/merge_requests/4025)
+* bump url to 2.5.9 in [!4025](https://git.picodata.io/core/picodata/-/merge_requests/4025)
+* bump rustix to 1.1.6 in [!4084](https://git.picodata.io/core/picodata/-/merge_requests/4084)
+* bump serde_json to 1.0.157 in [!4135](https://git.picodata.io/core/picodata/-/merge_requests/4135)
+
+### Build
+* **(audit)** suppress unmaintained chrono issue in [!4025](https://git.picodata.io/core/picodata/-/merge_requests/4025)
+* fix check-pycopin job caused drivers/pycopin failed pipelines in [!3622](https://git.picodata.io/core/picodata/-/merge_requests/3622)
+* rebuild the docs image when the docs dependencies change in [!4014](https://git.picodata.io/core/picodata/-/merge_requests/4014)
+* don't download redundant artifacts in test jobs in [!4088](https://git.picodata.io/core/picodata/-/merge_requests/4088)
+* upload only the files test jobs need from build-linux dev in [!4088](https://git.picodata.io/core/picodata/-/merge_requests/4088)
+* take rolling binaries from the cache, not an artifact in [!4088](https://git.picodata.io/core/picodata/-/merge_requests/4088)
+* limit tarantool-module macOS test jobs to 20 minutes in [!4084](https://git.picodata.io/core/picodata/-/merge_requests/4084)
+
 ## [26.2.1] - 2026-08-31
 
 ### Bug fixes
