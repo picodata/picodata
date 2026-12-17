@@ -11,8 +11,8 @@ use crate::util::Uppercase;
 use crate::{has_states, tlog};
 use futures::future::join_all;
 use serde::{Deserialize, Serialize};
-use smol_str::SmolStr;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use smol_str::{format_smolstr, SmolStr};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use tarantool::fiber;
 
 /// Response from instances:
@@ -26,11 +26,12 @@ struct InstanceDataResponse {
     mem_used: u64,
 }
 
-#[derive(Clone, Default)]
+#[derive(Default)]
 struct InstanceAddresses {
     iproto: SmolStr,
     pgproto: SmolStr,
     http: SmolStr,
+    plugin_addresses: BTreeMap<SmolStr, SmolStr>,
 }
 
 /// Memory info struct for server responces
@@ -71,6 +72,8 @@ struct InstanceInfo {
     name: InstanceName,
     binary_address: SmolStr,
     pg_address: SmolStr,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    plugin_addresses: BTreeMap<SmolStr, SmolStr>,
 }
 
 // From the Lua version:
@@ -213,15 +216,6 @@ fn get_peer_addresses(
     let mut peer_addresses = HashMap::<u64, InstanceAddresses>::new();
     for peer in storage.peer_addresses.iter()? {
         let peer = peer?;
-        if !matches!(
-            peer.connection_type,
-            ConnectionType::System(SystemConnectionType::Iproto)
-                | ConnectionType::System(SystemConnectionType::Pgproto)
-                | ConnectionType::System(SystemConnectionType::Http)
-        ) {
-            continue;
-        }
-
         if !targets.contains_key(&peer.raft_id) {
             continue;
         }
@@ -237,7 +231,10 @@ fn get_peer_addresses(
             ConnectionType::System(SystemConnectionType::Http) => {
                 addrs.http = peer.address;
             }
-            ConnectionType::Plugin { .. } => {}
+            ConnectionType::Plugin { plugin, service } => {
+                let key = format_smolstr!("{plugin}.{service}");
+                addrs.plugin_addresses.insert(key, peer.address);
+            }
         };
     }
     Ok(peer_addresses)
@@ -322,17 +319,13 @@ fn get_replicasets_info(
 
     // RPC only to leaders for memory info
     let instances_props = fiber::block_on(get_instances_data(&node.pool, &instances, &leaders));
-    // Addresses from storage (http, iproto, pgproto)
-    let addresses = get_peer_addresses(storage, &replicasets, &instances, only_leaders)?;
+    let mut addresses = get_peer_addresses(storage, &replicasets, &instances, only_leaders)?;
 
     let mut res: HashMap<ReplicasetName, ReplicasetInfo> =
         HashMap::with_capacity(replicasets.len());
 
     for instance in instances {
-        let addrs = addresses
-            .get(&instance.raft_id)
-            .cloned()
-            .unwrap_or_default();
+        let instance_addrs = addresses.remove(&instance.raft_id).unwrap_or_default();
 
         let replicaset_name = instance.replicaset_name;
         let mut is_leader = false;
@@ -360,7 +353,7 @@ fn get_replicasets_info(
 
         let instance_info = InstanceInfo {
             uuid: instance.uuid.clone(),
-            http_address: addrs.http,
+            http_address: instance_addrs.http,
             version: instance.picodata_version.clone(),
             failure_domain: instance.failure_domain.data,
             is_leader,
@@ -369,8 +362,9 @@ fn get_replicasets_info(
             current_state: instance.current_state.variant,
             target_state: instance.target_state.variant,
             name: instance.name.clone(),
-            binary_address: addrs.iproto,
-            pg_address: addrs.pgproto,
+            binary_address: instance_addrs.iproto,
+            pg_address: instance_addrs.pgproto,
+            plugin_addresses: instance_addrs.plugin_addresses,
         };
 
         let replicaset_info = res

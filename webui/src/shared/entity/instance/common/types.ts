@@ -80,6 +80,8 @@ export type ServerInstanceType = {
   pgAddress: string;
   binaryAddress: string;
   httpAddress?: string;
+  /** Effective listener addresses keyed by `plugin.service`. */
+  pluginAddresses?: Record<string, string>;
   isRaftLeader?: boolean;
   isVoter?: boolean;
   uuid: string;

@@ -1683,3 +1683,42 @@ def test_instance_detail_api_rpc(cluster: Cluster):
 
     # Replication info from i2's box.info
     assert isinstance(body["replication"], dict)
+
+
+def test_plugin_listener_addresses_api(cluster: Cluster):
+    listen = f"{cluster.base_host}:{cluster.port_distributor.get()}"
+    listen_only = f"{cluster.base_host}:{cluster.port_distributor.get()}"
+    advertise = "plugin.example.com:9777"
+    services = {
+        "listenerservice": {"listener": {"enabled": True, "listen": listen, "advertise": advertise}},
+        "listenonlyservice": {"listener": {"listen": listen_only}},
+        "disabledservice": {"listener": {"enabled": False, "advertise": "plugin.example.com:9778"}},
+    }
+    leader = cluster.add_instance()
+    set_jwt_enabled(leader, False)
+    cluster.set_config_file(
+        config={
+            "cluster": {"name": cluster.name, "tier": {"default": {}}},
+            "instance": {"plugin": {"test_plugin": {"service": services}}},
+        },
+    )
+    second = cluster.add_instance()
+
+    with get_unauthorized(f"http://{leader.http_listen}/api/v1/tiers") as response:
+        [tier] = json.load(response)
+
+    def instance_by_uuid(tier, uuid):
+        return next(
+            instance
+            for replicaset in tier["replicasets"]
+            for instance in replicaset["instances"]
+            if instance["uuid"] == uuid
+        )
+
+    leader_info = instance_by_uuid(tier, leader.uuid())
+    second_info = instance_by_uuid(tier, second.uuid())
+    assert "pluginAddresses" not in leader_info
+    assert second_info["pluginAddresses"] == {
+        "test_plugin.listenerservice": advertise,
+        "test_plugin.listenonlyservice": listen_only,
+    }
