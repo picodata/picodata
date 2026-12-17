@@ -38,6 +38,16 @@
 
 # Change Log
 
+# [?.?.?] Unreleased
+
+### Fixed
+
+- `network::client::tcp::TcpStream::{connect_async, connect_timeout_async}`
+  close the socket when the connection is not established in time, or the
+  future is dropped before it is. Before, the socket was left open, so
+  `network::client::Client` leaked a file descriptor on every connection
+  attempt to a host that does not answer, e.g. one that is down.
+
 # [12.0.0] Dec 14 2026
 
 ### Added

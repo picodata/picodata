@@ -263,12 +263,12 @@ impl TcpStream {
     async fn connect_single_async(addr_info: AddrInfo<'_>) -> io::Result<Self> {
         // SAFETY: safe cause addr_info which is passed bound with it's SockAddr lifetime
         let fd = unsafe { connect_socket(&addr_info)? };
-        // Cause we're inside FnMut we can't use AutoCloseFd
-        let raw_fd = fd.into_raw_fd();
+        // `fd` stays owned by this future until the connection is established,
+        // so the socket is closed both on error and when the future is dropped
+        // before completion, e.g. by a timeout.
+        let raw_fd = fd.as_raw_fd();
         let f = future::poll_fn(|cx| {
             if let Err(e) = check_socket_error(&raw_fd) {
-                // SAFETY: this fd is still valid and was not closed.
-                unsafe { AutoCloseFd::from_raw_fd(raw_fd) };
                 return Poll::Ready(Err(e));
             }
             // We use getpeername to check the connection state.
@@ -280,7 +280,7 @@ impl TcpStream {
             // SAFERY: pointers and valid within thi ffi call so it's safe.
             let rc = unsafe { libc::getpeername(raw_fd, dummy.as_mut_ptr(), &mut dummy_size) };
             if rc == 0 {
-                return Poll::Ready(Ok(Self::from(raw_fd)));
+                return Poll::Ready(Ok(()));
             }
             // SAFETY: safe as long as this future is executed by `fiber::block_on` async executor.
             unsafe {
@@ -289,7 +289,8 @@ impl TcpStream {
             Poll::Pending
         });
 
-        f.await
+        f.await?;
+        Ok(Self::from(fd))
     }
 
     #[inline(always)]
@@ -848,6 +849,71 @@ mod tests {
             .unwrap(),
             Error::Timeout
         ));
+    }
+
+    /// Returns the number of sockets open in this process.
+    fn open_socket_count() -> usize {
+        // `/dev/fd` lists the descriptors of the calling process on both Linux
+        // and macOS. `DirEntry::metadata` would describe the link, not the
+        // descriptor, so ask `fstat`.
+        std::fs::read_dir("/dev/fd")
+            .unwrap()
+            .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok())
+            .filter(|&fd: &RawFd| {
+                let mut stat = MaybeUninit::<libc::stat>::uninit();
+                // SAFETY: `stat` has room for the result. A descriptor closed
+                // since it was listed fails `fstat` and is not counted.
+                unsafe {
+                    libc::fstat(fd, stat.as_mut_ptr()) == 0
+                        && stat.assume_init().st_mode & libc::S_IFMT == libc::S_IFSOCK
+                }
+            })
+            .count()
+    }
+
+    #[crate::test(tarantool = "crate")]
+    fn timed_out_connect_closes_socket() {
+        // A listener with a full accept queue: the kernel drops the SYN of any
+        // further connection to it, so a connect hangs until the timeout, as
+        // it does to a host that is down.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        // Listening again on a listening socket changes its backlog. Not to 0:
+        // macOS takes it for the default.
+        // SAFETY: the descriptor stays open while `listener` lives.
+        cvt(unsafe { libc::listen(listener.as_raw_fd(), 1) }).unwrap();
+        let mut queued = vec![];
+        loop {
+            match TcpStream::connect_timeout("127.0.0.1", port, Duration::from_millis(100)) {
+                Ok(stream) => queued.push(stream),
+                Err(Error::Timeout) => break,
+                Err(e) => panic!("failed to fill the accept queue: {e}"),
+            }
+            assert!(queued.len() < 16, "the accept queue is never full");
+        }
+
+        let attempts = 10;
+        let limit = Duration::from_millis(20);
+        let socket_count = open_socket_count();
+        for i in 0..attempts {
+            if i % 2 == 0 {
+                // The connect gives up at its own deadline.
+                let res =
+                    fiber::block_on(TcpStream::connect_timeout_async("127.0.0.1", port, limit));
+                assert!(matches!(res, Err(Error::Timeout)), "{res:?}");
+            } else {
+                // The caller drops the connect at its own deadline, as a
+                // connection pool does when a request expires first.
+                let res =
+                    fiber::block_on(TcpStream::connect_async("127.0.0.1", port).timeout(limit));
+                assert!(matches!(res, Err(timeout::Error::Expired)), "{res:?}");
+            }
+        }
+        // Not `assert_eq`: other threads of tarantool open and close sockets
+        // meanwhile, which made a test with an exact count flaky (d0ccd61c6).
+        // A leak leaves a socket per attempt.
+        let leaked = open_socket_count().saturating_sub(socket_count);
+        assert!(leaked < attempts / 2, "{leaked} sockets leaked");
     }
 
     #[crate::test(tarantool = "crate")]
