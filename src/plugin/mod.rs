@@ -453,7 +453,7 @@ pub enum PluginAsyncEvent {
     },
     /// Plugin removed at instance.
     PluginDisabled {
-        name: SmolStr,
+        ident: PluginIdentifier,
     },
     RaftLeaderChanged,
 }
