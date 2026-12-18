@@ -244,6 +244,7 @@ nav:
               - plugins/s3r/concepts/placement_groups.md
               - plugins/s3r/concepts/site_replication.md
               - plugins/s3r/concepts/tenants.md
+              - plugins/s3r/concepts/access_model.md
               - plugins/s3r/concepts/formation.md
               - plugins/s3r/concepts/background.md
           - Установка:

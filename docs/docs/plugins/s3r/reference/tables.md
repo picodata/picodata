@@ -98,7 +98,7 @@
 | `tenant_id` | малое постоянное число; входит в имена таблиц и в заголовки [фрагментов](glossary.md#chunk), поэтому переименование тенанта эти данные не меняет |
 | `name` | уникальное имя, которое задаёт администратор |
 | `fqdn` | FQDN, по которому отвечает тенант (см. [Адресация тенанта](../concepts/tenants.md#tenant_addressing)), или `NULL`. Хранится только доменное имя в нижнем регистре: значение со схемой, портом или путём, IP-адрес и `localhost` отклоняются с ответом `400` |
-| `cert_chain`, `cert_key`, `mtls_ca` | материал TLS (см. [Сертификат тенанта и выбор по SNI](../admin/tls.md#tenant_cert_and_sni)) |
+| `cert_chain`, `cert_key`, `mtls_ca`, `mtls_active` | материал TLS и признак проверки клиентского сертификата (см. [Сертификат тенанта и выбор по SNI](../admin/tls.md#tenant_cert_and_sni)) |
 | `state` | одно из значений `new`, `active`, `draining`, `dropped` (см. [Состояния тенанта](../admin/tenants.md#tenant_states)) |
 | `default_cors` | правила CORS, с которыми создаются новые бакеты тенанта, в формате JSON, или `NULL` (см. [Правила CORS тенанта по умолчанию](../admin/tenants.md#default_cors)) |
 | `appliance` | поля описания оборудования (см. [ниже](#hardware_description_columns)) |
