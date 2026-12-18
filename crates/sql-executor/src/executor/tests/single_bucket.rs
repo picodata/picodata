@@ -201,8 +201,7 @@ fn colocated_subquery_with_empty_input() {
     let mut query = ExecutingQuery::from_text_and_params(&coordinator, sql, params).unwrap();
     let mut port = PortMocked::new();
     query.dispatch(&mut port).unwrap();
-    let names: Vec<_> = port.decode_metadata().into_iter().map(|c| c.name).collect();
-    assert_eq!(names, ["a", "b"]);
+    assert!(port.decode().is_empty(), "no bucket, nothing is dispatched");
 }
 
 pub(super) const LEFT_JOIN_PRESERVED_SIDE: &str = "SELECT count(*) FROM (\

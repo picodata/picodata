@@ -2,7 +2,6 @@ use crate::errors::{Entity, SbroadError};
 use crate::executor::engine::helpers::{TupleBuilderCommand, TupleBuilderPattern};
 use crate::executor::engine::KeyBuf;
 use crate::executor::engine::Sharding;
-use crate::executor::result::metadata_type_name;
 use crate::ir::helpers::RepeatableState;
 use crate::ir::node::NodeId;
 use crate::ir::relation::{Column, ColumnRole};
@@ -10,7 +9,7 @@ use crate::ir::transformation::redistribution::{ColumnPosition, MotionKey, Targe
 use crate::ir::types::DerivedType;
 use crate::ir::value::{EncodedValue, Value};
 use ahash::AHashSet;
-use rmp::encode::{write_array_len, write_map_len, write_str, write_uint};
+use rmp::encode::{write_array_len, write_uint};
 use rustc_hash::FxHashMap;
 use smol_str::{format_smolstr, SmolStr};
 use sql_protocol::dql_encoder::MsgpackEncode;
@@ -605,34 +604,12 @@ impl VirtualTable {
         self.tuples.dedup_by(|a, b| dedup_cmp(a, b).is_eq());
     }
 
-    pub fn dump_mp<'alias, 'port>(
-        &self,
-        aliases: impl Iterator<Item = &'alias str>,
-        port: &mut impl Port<'port>,
-        with_metadata: bool,
-    ) -> IoResult<()> {
-        if with_metadata {
-            let mut meta_mp: Vec<u8> = Vec::new();
-            let Ok(len) = u32::try_from(self.columns.len()) else {
-                return Err(IoError::other("too many columns in vtable"));
-            };
-            write_array_len(&mut meta_mp, len)?;
-            for (col, alias) in self.columns.iter().zip(aliases) {
-                write_map_len(&mut meta_mp, 2)?;
-                write_str(&mut meta_mp, "name")?;
-                write_str(&mut meta_mp, alias)?;
-                write_str(&mut meta_mp, "type")?;
-                write_str(&mut meta_mp, &metadata_type_name(col.r#type))?;
-            }
-            port.add_mp(meta_mp.as_slice());
-        }
-
+    /// Writes the rows to `port`.
+    pub fn dump_mp<'port>(&self, port: &mut impl Port<'port>) {
         for tuple in &self.tuples {
             let mp = msgpack::encode(tuple);
             port.add_mp(mp.as_slice());
         }
-
-        Ok(())
     }
 
     pub(crate) fn add_mp_unchecked(&mut self, mp: &[u8]) -> IoResult<()> {

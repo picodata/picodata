@@ -10,7 +10,6 @@ use crate::traft::node;
 use serde::{Deserialize, Serialize};
 use sql::backend::sql::tree::{OrderedSyntaxNodes, SyntaxPlan};
 use sql::errors::{Entity, SbroadError};
-use sql::executor::engine::helpers::port_write_metadata_for_top;
 use sql::executor::engine::helpers::{
     set_block_pattern_cache_hooks, table_name, BlockPatternCacheHooks,
 };
@@ -634,7 +633,6 @@ impl StorageRuntime {
         ex_plan: &ExecutionPlan,
         top_id: NodeId,
         buckets: &Buckets,
-        write_metadata: bool,
         port: &mut impl Port<'p>,
     ) -> Result<(), SbroadError> {
         let plan = ex_plan.get_ir_plan();
@@ -649,8 +647,6 @@ impl StorageRuntime {
                 "DML queries are not supported on arbitrary nodes".into(),
             ));
         }
-
-        port_write_metadata_for_top(port, ex_plan, top_id, write_metadata)?;
 
         let plan_id = ex_plan.get_plan_id()?;
         let vtables = ex_plan.subtree_vtables(top_id, plan_id)?;

@@ -9,6 +9,7 @@ use crate::{
     },
     ir::{
         node::{
+            block::Block,
             expression::{Expression, MutExpression},
             AnonymousBlock, BlockEntries, BlockStatement, Cast,
         },
@@ -43,7 +44,7 @@ use crate::{
     errors::{Action, Entity, SbroadError},
     executor::{
         ir::ExecutionPlan,
-        result::{metadata_type_name, MetadataColumn},
+        result::metadata_type_name,
         vtable::{calculate_unified_types, VTableTuple, VirtualTable},
     },
     ir::{
@@ -1257,7 +1258,6 @@ pub fn dispatch_impl<'p>(
     plan: &mut ExecutionPlan,
     top_id: NodeId,
     buckets: &Buckets,
-    write_metadata: bool,
     port: &mut impl Port<'p>,
 ) -> Result<(), SbroadError> {
     let tier = {
@@ -1268,8 +1268,7 @@ pub fn dispatch_impl<'p>(
     };
     let tier_runtime = coordinator.get_vshard_object_by_tier(tier.as_ref())?;
     plan.prepare_bucket_filter_for_dispatch(top_id, buckets)?;
-    let dispatch_result =
-        dispatch_routed(plan, top_id, buckets, &tier_runtime, write_metadata, port);
+    let dispatch_result = dispatch_routed(plan, top_id, buckets, &tier_runtime, port);
     plan.clear_bucket_filter();
     dispatch_result
 }
@@ -1281,7 +1280,6 @@ pub fn dispatch_block<'p>(
     block: AnonymousBlock,
     buckets: &Buckets,
     global_txn_tables: Option<&[SpaceId]>,
-    write_metadata: bool,
     port: &mut impl Port<'p>,
 ) -> Result<(), SbroadError> {
     let tier = {
@@ -1292,12 +1290,6 @@ pub fn dispatch_block<'p>(
     };
 
     let request_id = RequestIdText::new(plan.get_request_id());
-
-    let metadata = block
-        .return_columns
-        .iter()
-        .map(|(name, ty)| MetadataColumn::new(name.clone(), *ty))
-        .collect();
 
     let cache_key = block_pattern_key(plan, &block.statements)?;
     let cached = BLOCK_PATTERN_CACHE
@@ -1353,8 +1345,7 @@ pub fn dispatch_block<'p>(
         returns_rows: !block.return_columns.is_empty(),
     };
     tier_runtime.exec_block_on_buckets(
-        metadata,
-        write_metadata,
+        block.return_columns.len(),
         exec_block,
         buckets,
         request_id.as_str(),
@@ -1371,7 +1362,6 @@ fn dispatch_routed<'p>(
     top_id: NodeId,
     buckets: &Buckets,
     runtime: &impl Vshard,
-    write_metadata: bool,
     port: &mut impl Port<'p>,
 ) -> Result<(), SbroadError> {
     if plan.get_ir_plan().is_raw_explain() {
@@ -1387,28 +1377,28 @@ fn dispatch_routed<'p>(
         } else {
             top_id
         };
-        return runtime.exec_ir_on_any_node(plan, top_id, buckets, write_metadata, port);
+        return runtime.exec_ir_on_any_node(plan, top_id, buckets, port);
     }
     if has_zero_limit_clause(plan, top_id)? {
-        return empty_plan_write_for_top(port, plan, top_id, write_metadata);
+        return empty_plan_write_for_top(port, plan, top_id);
     }
     match buckets {
-        Buckets::Any => runtime.exec_ir_on_any_node(plan, top_id, buckets, write_metadata, port),
+        Buckets::Any => runtime.exec_ir_on_any_node(plan, top_id, buckets, port),
         // No bucket matches, so no row exists anywhere in the cluster.
         Buckets::Filtered(BucketSet::Exact(bucket_ids)) if bucket_ids.is_empty() => {
             if plan
                 .subtree_dispatch_flags_at(top_id)?
                 .emits_row_from_empty_input
             {
-                runtime.exec_ir_on_any_node(plan, top_id, buckets, write_metadata, port)
+                runtime.exec_ir_on_any_node(plan, top_id, buckets, port)
             } else {
-                empty_plan_write_for_top(port, plan, top_id, write_metadata)
+                empty_plan_write_for_top(port, plan, top_id)
             }
         }
         Buckets::All | Buckets::Filtered(_) => {
             let flags = plan.subtree_dispatch_flags_at(top_id)?;
             let custom = flags.has_segmented_tables || flags.has_global_read_flag;
-            runtime.exec_ir_on_buckets(plan, top_id, buckets, custom, write_metadata, port)
+            runtime.exec_ir_on_buckets(plan, top_id, buckets, custom, port)
         }
     }
 }
@@ -1469,16 +1459,7 @@ pub fn materialize_values(
 
     let mut port = runtime.new_port();
     exec_plan.set_plan_id(values_id)?;
-    // The rows are read from the port into a virtual table with known
-    // columns, so the port gets no metadata.
-    dispatch_impl(
-        runtime,
-        exec_plan,
-        values_id,
-        &Buckets::Any,
-        false,
-        &mut port,
-    )?;
+    dispatch_impl(runtime, exec_plan, values_id, &Buckets::Any, &mut port)?;
 
     let mut vtable = VirtualTable::with_columns(columns);
     let scheduler_opts = runtime.get_scheduler_options();
@@ -1588,7 +1569,7 @@ pub fn materialize_motion(
 
     let mut port = runtime.new_port();
     // Dispatch the motion subtree.
-    dispatch_impl(runtime, plan, top_id, buckets, false, &mut port)?;
+    dispatch_impl(runtime, plan, top_id, buckets, &mut port)?;
 
     if !plan.get_ir_plan().is_dml_on_global_table()? {
         // Mark motion node's child subtree as already materialized.
@@ -1757,27 +1738,34 @@ pub fn build_delete_args<'t>(
     Ok(delete_tuple)
 }
 
-/// Writes the column metadata of the DQL subtree `top_id` to `port` if
-/// `write_metadata` is set.
-pub fn port_write_metadata_for_top<'p>(
+/// Writes the column metadata of the result of `ex_plan` to `port`: the
+/// columns of a DQL top or the return columns of an anonymous block. Other
+/// statements have no columns.
+pub fn port_write_result_metadata<'p>(
     port: &mut impl Port<'p>,
     ex_plan: &ExecutionPlan,
-    top_id: NodeId,
-    write_metadata: bool,
 ) -> Result<(), SbroadError> {
-    if !write_metadata {
-        return Ok(());
-    }
     let ir = ex_plan.get_ir_plan();
+    let top_id = ir.get_top()?;
     // `write_metadata` walks the columns twice and the column types are
     // derived lazily, so keep them in a buffer. The buffer is on the stack
     // for up to eight columns, the names borrow from the plan and the type
     // names are inline, so a usual query writes its metadata without an
     // allocation.
     let mut metadata: SmallVec<[(Cow<'_, str>, SmolStr); 8]> = SmallVec::new();
-    for column in ir.columns_of(top_id)? {
-        let column = column?;
-        metadata.push((column.name, metadata_type_name(column.r#type)));
+    match ir.get_node(top_id)? {
+        Node::Block(Block::Anonymous(block)) => {
+            for (name, ty) in &block.return_columns {
+                metadata.push((Cow::Borrowed(name.as_str()), metadata_type_name(*ty)));
+            }
+        }
+        Node::Relational(rel) if !rel.is_dml() => {
+            for column in ir.columns_of(top_id)? {
+                let column = column?;
+                metadata.push((column.name, metadata_type_name(column.r#type)));
+            }
+        }
+        _ => return Ok(()),
     }
     encode::write_metadata(
         port,
@@ -1799,15 +1787,14 @@ pub fn port_write_dml_response<'p>(port: &mut impl Port<'p>, changed: u64) {
     port.add_mp(&mp[..mp.len() - free]);
 }
 
+/// Writes the result of a subtree that has no rows: a DML changes 0 rows.
 pub fn empty_plan_write_for_top<'p>(
     port: &mut impl Port<'p>,
     plan: &ExecutionPlan,
     top_id: NodeId,
-    write_metadata: bool,
 ) -> Result<(), SbroadError> {
     if plan.get_ir_plan().get_relation_node(top_id)?.is_dml() {
         port_write_dml_response(port, 0);
-        return Ok(());
     }
-    port_write_metadata_for_top(port, plan, top_id, write_metadata)
+    Ok(())
 }

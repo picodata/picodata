@@ -283,9 +283,6 @@ fn dispatch_bound_statement_impl<'p>(
     metadata: ResultMetadata,
 ) -> traft::Result<()> {
     let mut query = ExecutingQuery::from_bound_statement(runtime, statement)?;
-    if metadata == ResultMetadata::Skip {
-        query.skip_result_metadata();
-    }
     if query.is_empty() {
         port.set_type(PortType::DispatchDml);
         port_write_dml_response(port, 0);
@@ -295,8 +292,14 @@ fn dispatch_bound_statement_impl<'p>(
 
     if query.is_explain() {
         port.set_type(PortType::DispatchExplain);
-    } else if kind.intersects(PlanKind::DQL | PlanKind::BACKUP | PlanKind::TXN_BLOCK) {
+    } else if kind.intersects(PlanKind::BACKUP) {
+        // BACKUP writes its own metadata.
         port.set_type(PortType::DispatchDql);
+    } else if kind.intersects(PlanKind::DQL | PlanKind::TXN_BLOCK) {
+        port.set_type(PortType::DispatchDql);
+        if metadata == ResultMetadata::Write {
+            query.write_result_metadata(port)?;
+        }
     } else if !kind.intersects(PlanKind::CALL) {
         port.set_type(PortType::DispatchDml);
     }

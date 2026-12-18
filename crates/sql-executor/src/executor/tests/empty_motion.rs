@@ -48,9 +48,8 @@ fn empty_motion1_test() {
     let mut port = PortMocked::new();
     query.dispatch(&mut port).unwrap();
     // The empty Segment motions empty the joins: no bucket, so nothing is
-    // dispatched and the port gets only the column metadata.
-    let names: Vec<_> = port.decode_metadata().into_iter().map(|c| c.name).collect();
-    assert_eq!(names, ["a", "b"]);
+    // dispatched.
+    assert!(port.decode().is_empty());
 }
 
 #[test]

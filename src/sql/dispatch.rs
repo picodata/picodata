@@ -20,12 +20,11 @@ use crate::util::MpValueAsJson;
 use crate::vshard;
 use rmp::decode::{read_array_len, read_bool, read_int};
 use smol_str::{format_smolstr, SmolStr, ToSmolStr};
-use sql::errors::{Action, Entity, SbroadError};
+use sql::errors::{Entity, SbroadError};
 use sql::executor::engine::helpers::vshard::{prepare_rs_to_ir_map, prepare_single_rs_ir_plan};
 use sql::executor::engine::helpers::{
     init_delete_tuple_builder, init_insert_tuple_builder, init_local_update_tuple_builder,
-    init_sharded_update_tuple_builder, port_write_dml_response, port_write_metadata_for_top,
-    vtable_columns,
+    init_sharded_update_tuple_builder, port_write_dml_response, vtable_columns,
 };
 use sql::executor::engine::protocol::{
     build_dql_protocol_for_top, DeleteCoreData, DqlProtocol, ExecutionCacheMissData,
@@ -34,7 +33,6 @@ use sql::executor::engine::protocol::{
 };
 use sql::executor::engine::BlockExecData;
 use sql::executor::ir::{ExecutionPlan, QueryType};
-use sql::executor::result::MetadataColumn;
 use sql::executor::vtable::VirtualTable;
 use sql::executor::Port;
 use sql::ir::bucket::Buckets;
@@ -49,7 +47,6 @@ use sql_protocol::block::write_block_packet;
 use sql_protocol::decode::{execute_read_response, SqlExecute, TupleIter};
 use sql_protocol::dml::delete::DeleteFullPacket;
 use sql_protocol::dql_encoder::{DQLOptions, MsgpackEncode};
-use sql_protocol::encode::write_metadata;
 use std::borrow::Cow;
 use std::cell::{Cell, LazyCell};
 use std::collections::hash_map::Entry;
@@ -421,7 +418,6 @@ impl DmlRequest {
 type RsBuckets = Vec<(String, Vec<u64>)>;
 
 /// Dispatches a statement to the replicasets of `buckets`, or runs it locally.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn plan_dispatch<'p>(
     port: &mut impl Port<'p>,
     bucket_count: u64,
@@ -430,7 +426,6 @@ pub(crate) fn plan_dispatch<'p>(
     top_id: NodeId,
     buckets: &Buckets,
     custom: bool,
-    write_metadata: bool,
 ) -> SqlResult<()> {
     let deadline = Instant::now_fiber().saturating_add(DEFAULT_QUERY_TIMEOUT);
     // The subtree of a motion is DQL also under a DML top.
@@ -463,15 +458,7 @@ pub(crate) fn plan_dispatch<'p>(
             _ => Cow::Borrowed(ex_plan),
         };
         let timeout = deadline.duration_since(Instant::now_fiber());
-        return execute_locally(
-            port,
-            local_plan,
-            top_id,
-            buckets,
-            write_metadata,
-            timeout,
-            &query_type,
-        );
+        return execute_locally(port, local_plan, top_id, buckets, timeout, &query_type);
     }
 
     let mut groups = match groups {
@@ -495,9 +482,6 @@ pub(crate) fn plan_dispatch<'p>(
         QueryType::DQL => {
             let row_len = row_len(ex_plan, top_id)?;
             let max_rows = ex_plan.get_sql_motion_row_max();
-            // All custom plans must return the same metadata,
-            // so we can use the original plan to write it to the port.
-            port_write_metadata_for_top(port, ex_plan, top_id, write_metadata)?;
             // For read_preference = 'replica' | 'any', we follow an optimistic scenario.
             // Plan will be routed to RO replica, so references from vshard will not help.
             let do_two_step = groups.len() != 1 && read_preference == ReadPreference::Leader;
@@ -711,7 +695,6 @@ fn execute_locally<'p>(
     ex_plan: Cow<ExecutionPlan>,
     top_id: NodeId,
     buckets: &Buckets,
-    write_metadata: bool,
     timeout: Duration,
     query_type: &QueryType,
 ) -> SqlResult<()> {
@@ -719,13 +702,7 @@ fn execute_locally<'p>(
     let (kind, res) = match query_type {
         QueryType::DQL => {
             let res = with_local_bucket_ref(timeout, || {
-                StorageRuntime::new().exec_ir_on_any_node(
-                    &ex_plan,
-                    top_id,
-                    buckets,
-                    write_metadata,
-                    port,
-                )
+                StorageRuntime::new().exec_ir_on_any_node(&ex_plan, top_id, buckets, port)
             });
             ("dql", res)
         }
@@ -747,8 +724,7 @@ fn execute_locally<'p>(
 
 pub(crate) fn block_dispatch<'p>(
     port: &mut impl Port<'p>,
-    metadata: Vec<MetadataColumn>,
-    write_metadata: bool,
+    columns: usize,
     block: BlockExecData,
     buckets: &Buckets,
     request_id: &str,
@@ -763,17 +739,10 @@ pub(crate) fn block_dispatch<'p>(
     if let Some(tables) = global_txn_tables {
         // The block writes to global tables: dry-run it locally and commit
         // the captured effects through CAS.
-        return global_txn::execute_global_txn_block(
-            port,
-            &metadata,
-            write_metadata,
-            block,
-            tables,
-            deadline,
-        );
+        return global_txn::execute_global_txn_block(port, block, tables, deadline);
     }
     if let Buckets::Any = buckets {
-        return execute_block_locally_for_dispatch(port, &metadata, write_metadata, block);
+        return StorageRuntime::new().execute_block(&block, port);
     }
     let Some(bucket_ids) = buckets.exact_ids()? else {
         return Err(SbroadError::other(
@@ -784,13 +753,9 @@ pub(crate) fn block_dispatch<'p>(
     let timeout = deadline.duration_since(Instant::now_fiber());
     if runs_locally(Some(&groups), tier, ReadPreference::Leader)? {
         return with_local_bucket_ref(timeout, || {
-            execute_block_locally_for_dispatch(port, &metadata, write_metadata, block)
+            StorageRuntime::new().execute_block(&block, port)
         });
     }
-    if write_metadata {
-        port_write_block_metadata(port, &metadata)?;
-    }
-    let columns = metadata.len();
     let data = rmp_serde::encode::to_vec(&block).map_err(|e| {
         SbroadError::DispatchError(format_smolstr!(
             "failed to encode block mesasge payload: {e}"
@@ -815,40 +780,6 @@ pub(crate) fn block_dispatch<'p>(
         timeout,
         |rs, tuples| port_write_tuples(port, tuples, 0, &mut row_count, columns as _, rs),
     )?;
-    Ok(())
-}
-
-fn execute_block_locally_for_dispatch<'p>(
-    port: &mut impl Port<'p>,
-    metadata: &[MetadataColumn],
-    write_metadata: bool,
-    block: BlockExecData,
-) -> SqlResult<()> {
-    let runtime = StorageRuntime::new();
-    if write_metadata {
-        port_write_block_metadata(port, metadata)?;
-    }
-    runtime.execute_block(&block, port)
-}
-
-pub(crate) fn port_write_block_metadata<'p>(
-    port: &mut impl Port<'p>,
-    metadata: &[MetadataColumn],
-) -> SqlResult<()> {
-    write_metadata(
-        port,
-        metadata
-            .iter()
-            .map(|c| (c.name.as_str(), c.r#type.as_str())),
-        metadata.len() as _,
-    )
-    .map_err(|e| {
-        SbroadError::FailedTo(
-            Action::Serialize,
-            Some(Entity::Metadata),
-            format_smolstr!("{e:?}"),
-        )
-    })?;
     Ok(())
 }
 

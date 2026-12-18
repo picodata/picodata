@@ -26,7 +26,6 @@ use std::rc::Rc;
 use smol_str::format_smolstr;
 use sql::errors::SbroadError;
 use sql::executor::engine::BlockExecData;
-use sql::executor::result::MetadataColumn;
 use sql::executor::vdbe::{ExecutionInsight, SharedStmt, SqlError};
 use sql::executor::{Port, PortType};
 use sql::ir::value::Value;
@@ -39,7 +38,6 @@ use crate::cas;
 use crate::config::DYNAMIC_CONFIG;
 use crate::metrics;
 use crate::schema::ADMIN_ID;
-use crate::sql::dispatch::port_write_block_metadata;
 use crate::sql::port::PicoPortOwned;
 use crate::sql::retry_global_cas;
 use crate::sql::storage::StorageRuntime;
@@ -61,8 +59,6 @@ type CapturedEffect = (SpaceId, Option<Tuple>, Option<Tuple>);
 /// Retries the whole block on retriable CAS errors until `deadline`.
 pub(crate) fn execute_global_txn_block<'p>(
     port: &mut impl Port<'p>,
-    metadata: &[MetadataColumn],
-    write_metadata: bool,
     block: BlockExecData,
     tables: &[SpaceId],
     deadline: Instant,
@@ -77,9 +73,6 @@ pub(crate) fn execute_global_txn_block<'p>(
     // The attempt has committed (or had nothing to commit): flush the
     // buffered response.
     port.set_type(PortType::DispatchDql);
-    if write_metadata {
-        port_write_block_metadata(port, metadata)?;
-    }
     for mp in &rows {
         port.add_mp(mp);
     }

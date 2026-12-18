@@ -23,7 +23,7 @@
 //! 5. Repeats step 3 till we are done with motion layers.
 //! 6. Executes the final IR top subtree and returns the final result to the user.
 use crate::errors::{Entity, SbroadError, SbroadErrorInner};
-use crate::executor::engine::helpers::{dispatch_block, dispatch_impl};
+use crate::executor::engine::helpers::{dispatch_block, dispatch_impl, port_write_result_metadata};
 use crate::executor::engine::Router;
 use crate::executor::ir::ExecutionPlan;
 use crate::executor::vdbe::ExecutionInsight;
@@ -129,8 +129,6 @@ pub struct ExecutingQuery<'a, C> {
     /// Coordinator runtime
     coordinator: &'a C,
     exec_ctx: ExecutionContext,
-    /// Whether the result port gets the metadata tuple before the rows.
-    write_metadata: bool,
 }
 
 impl<'a, C> ExecutingQuery<'a, C>
@@ -156,14 +154,17 @@ where
             exec_plan: ExecutionPlan::from_shared_plan(plan),
             coordinator: runtime,
             exec_ctx: ExecutionContext::default(),
-            write_metadata: true,
         })
     }
 
-    /// The result port gets the rows only, without the metadata tuple in
-    /// front of them. For a consumer that knows the columns from the describe.
-    pub fn skip_result_metadata(&mut self) {
-        self.write_metadata = false;
+    /// Writes the column metadata of the result to `port`. The dispatch
+    /// writes the rows only, so a consumer that reads the columns from the
+    /// port calls it before [`Self::dispatch`].
+    ///
+    /// # Errors
+    /// - Failed to encode the metadata.
+    pub fn write_result_metadata<'p>(&self, port: &mut impl Port<'p>) -> Result<(), SbroadError> {
+        port_write_result_metadata(port, &self.exec_plan)
     }
 
     /// Get the execution plan of the query.
@@ -377,7 +378,6 @@ where
                 block,
                 &buckets,
                 global_txn_tables.as_deref(),
-                self.write_metadata,
                 port,
             );
         }
@@ -388,7 +388,6 @@ where
         if ir_plan.get_relation_node(top_id)?.is_motion() {
             let err =
                 |s: &str| -> SbroadError { SbroadError::Invalid(Entity::Plan, Some(s.into())) };
-            let aliases = ir_plan.get_relational_aliases(top_id)?;
             let Some(mut ref_table) = self.exec_plan.get_mut_vtables().remove(&top_id) else {
                 return Err(err(&format!("no virtual table for motion id {top_id:?}")));
             };
@@ -398,15 +397,7 @@ where
 
             // `EXPLAIN (RAW)` reports the dispatch of the subtree, not its rows.
             if !self.exec_plan.get_ir_plan().is_raw_explain() {
-                table
-                    .dump_mp(
-                        aliases.iter().map(|s| s.as_str()),
-                        port,
-                        self.write_metadata,
-                    )
-                    .map_err(|e| {
-                        SbroadError::Invalid(Entity::VirtualTable, Some(format_smolstr!("{e}")))
-                    })?;
+                table.dump_mp(port);
             }
             return Ok(());
         }
@@ -425,7 +416,6 @@ where
             &mut self.exec_plan,
             top_id,
             &buckets,
-            self.write_metadata,
             port,
         )
         .map_err(|err| match err.kind() {

@@ -57,8 +57,6 @@ pub enum Entity {
     Index,
     /// tuple key definition
     KeyDef,
-    /// corresponds to metadata field of struct ProducerResult
-    Metadata,
     /// corresponds to enum MotionPolicy
     Motion,
     /// corresponds to enum MotionOpcode
@@ -178,7 +176,6 @@ impl fmt::Display for Entity {
             Entity::Histogram => "histogram".to_smolstr(),
             Entity::Index => "index".to_smolstr(),
             Entity::KeyDef => "key definition".to_smolstr(),
-            Entity::Metadata => "metadata".to_smolstr(),
             Entity::Motion => "motion".to_smolstr(),
             Entity::MotionOpcode => "motion opcode".to_smolstr(),
             Entity::MsgPack => "msgpack".to_smolstr(),

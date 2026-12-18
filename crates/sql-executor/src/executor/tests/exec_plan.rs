@@ -2414,25 +2414,24 @@ fn exec_plan_motion_input_of_an_empty_domain() {
 }
 
 #[test]
-fn empty_result_writes_metadata_unless_skipped() {
-    use crate::executor::engine::helpers::empty_plan_write_for_top;
+fn result_metadata_has_columns_of_dql_only() {
     use crate::executor::Port as _;
 
-    let plan = sql_to_optimized_ir(r#"select "id" from "test_space""#, vec![]);
-    let exec_plan = ExecutionPlan::new(plan);
-    let top_id = exec_plan.get_ir_plan().get_top().unwrap();
+    let coordinator = RouterRuntimeMock::new();
+    let write = |sql: &str| {
+        let query = ExecutingQuery::from_text_and_params(&coordinator, sql, vec![]).unwrap();
+        let mut port = PortMocked::new();
+        query.write_result_metadata(&mut port).unwrap();
+        port
+    };
 
-    let mut port = PortMocked::new();
-    empty_plan_write_for_top(&mut port, &exec_plan, top_id, true).unwrap();
-    assert_eq!(1, port.size(), "the metadata tuple of an empty result");
+    let port = write(r#"SELECT "id" FROM "test_space""#);
+    assert_eq!(1, port.size());
+    let names: Vec<_> = port.decode_metadata().into_iter().map(|c| c.name).collect();
+    assert_eq!(names, ["id"]);
 
-    let mut port = PortMocked::new();
-    empty_plan_write_for_top(&mut port, &exec_plan, top_id, false).unwrap();
-    assert_eq!(
-        0,
-        port.size(),
-        "no tuple when the consumer has the describe"
-    );
+    let port = write(r#"INSERT INTO "test_space" ("id", "FIRST_NAME") VALUES (1, 'a')"#);
+    assert_eq!(0, port.size(), "a DML has no columns");
 }
 
 /// A join whose `ON` gives a conjunct to its Motion input renders the kept

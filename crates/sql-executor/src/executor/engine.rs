@@ -29,7 +29,6 @@ use crate::ir::value::Value;
 use super::preemption::SchedulerOptions;
 use super::Port;
 
-use super::result::MetadataColumn;
 use crate::executor::vdbe::SharedStmt;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use tarantool::space::SpaceId;
@@ -477,9 +476,6 @@ pub trait Vshard: Sharding {
     /// part that one replicaset reads. `buckets` is never an empty exact set:
     /// `dispatch_routed` handles it before this call.
     ///
-    /// `write_metadata` tells whether the column metadata goes into `port`
-    /// before the rows.
-    ///
     /// # Errors
     /// - Execution errors
     fn exec_ir_on_buckets<'p>(
@@ -488,7 +484,6 @@ pub trait Vshard: Sharding {
         top_id: NodeId,
         buckets: &Buckets,
         custom: bool,
-        write_metadata: bool,
         port: &mut impl Port<'p>,
     ) -> Result<(), SbroadError>;
 
@@ -503,14 +498,12 @@ pub trait Vshard: Sharding {
         sub_plan: &ExecutionPlan,
         top_id: NodeId,
         buckets: &Buckets,
-        write_metadata: bool,
         port: &mut impl Port<'p>,
     ) -> Result<(), SbroadError>;
 
     /// `buckets` contains one bucket, or it is [`Buckets::Any`] if no statement
     /// sets the bucket. It is not possible to execute a block on more than one
-    /// bucket. `write_metadata` tells whether `metadata` goes into the port
-    /// before the rows.
+    /// bucket. `columns` is the number of columns in each returned row.
     ///
     /// `global_txn_tables` is `Some` for a block containing DML on global
     /// tables; such blocks are committed through the router's CAS-based path
@@ -520,8 +513,7 @@ pub trait Vshard: Sharding {
     #[allow(clippy::too_many_arguments)]
     fn exec_block_on_buckets<'p>(
         &self,
-        metadata: Vec<MetadataColumn>,
-        write_metadata: bool,
+        columns: usize,
         block: BlockExecData,
         buckets: &Buckets,
         request_id: &str,

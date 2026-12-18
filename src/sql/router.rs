@@ -63,7 +63,6 @@ use tarantool::tuple::{FieldType, KeyDef, KeyDefPart};
 use super::dispatch::plan_dispatch;
 use super::port::PicoPortOwned;
 use crate::sql::dispatch::block_dispatch;
-use sql::executor::result::MetadataColumn;
 
 pub type VersionMap = HashMap<u32, u64, RepeatableState>;
 
@@ -790,7 +789,6 @@ impl Vshard for Tier {
         top_id: NodeId,
         buckets: &Buckets,
         custom: bool,
-        write_metadata: bool,
         port: &mut impl Port<'p>,
     ) -> Result<(), SbroadError> {
         plan_dispatch(
@@ -801,7 +799,6 @@ impl Vshard for Tier {
             top_id,
             buckets,
             custom,
-            write_metadata,
         )
     }
 
@@ -810,16 +807,14 @@ impl Vshard for Tier {
         sub_plan: &ExecutionPlan,
         top_id: NodeId,
         buckets: &Buckets,
-        write_metadata: bool,
         port: &mut impl Port<'p>,
     ) -> Result<(), SbroadError> {
-        StorageRuntime::new().exec_ir_on_any_node(sub_plan, top_id, buckets, write_metadata, port)
+        StorageRuntime::new().exec_ir_on_any_node(sub_plan, top_id, buckets, port)
     }
 
     fn exec_block_on_buckets<'p>(
         &self,
-        metadata: Vec<MetadataColumn>,
-        write_metadata: bool,
+        columns: usize,
         block: BlockExecData,
         buckets: &Buckets,
         request_id: &str,
@@ -829,8 +824,7 @@ impl Vshard for Tier {
     ) -> Result<(), SbroadError> {
         block_dispatch(
             port,
-            metadata,
-            write_metadata,
+            columns,
             block,
             buckets,
             request_id,

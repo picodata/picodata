@@ -62,9 +62,9 @@ pub struct PortRows {
 }
 
 impl PortRows {
-    /// Rows of a DQL result. The port holds the tuples only: the dispatch was
-    /// asked to skip the metadata, since the client has the row description
-    /// from the describe.
+    /// Rows of a DQL result. The port holds the tuples only: pgproto does not
+    /// write the metadata, since the client has the row description from the
+    /// describe.
     fn new_dql(port: PinnedPort) -> Self {
         // SAFETY of the cursor: it is created from this very port, which can't
         // be mutated anymore, see `PinnedPort`. See `next_row`.
