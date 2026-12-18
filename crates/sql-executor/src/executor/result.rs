@@ -15,21 +15,6 @@ pub struct ConsumerResult {
     pub row_count: u64,
 }
 
-impl Default for ConsumerResult {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl ConsumerResult {
-    /// Create an empty result set for a query consuming tuples.
-    #[allow(dead_code)]
-    #[must_use]
-    pub fn new() -> Self {
-        ConsumerResult { row_count: 0 }
-    }
-}
-
 impl Serialize for ConsumerResult {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
