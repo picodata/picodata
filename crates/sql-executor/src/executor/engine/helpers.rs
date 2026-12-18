@@ -9,7 +9,6 @@ use crate::{
     },
     ir::{
         node::{
-            block::Block,
             expression::{Expression, MutExpression},
             AnonymousBlock, BlockEntries, BlockStatement, Cast,
         },
@@ -44,7 +43,6 @@ use crate::{
     errors::{Action, Entity, SbroadError},
     executor::{
         ir::ExecutionPlan,
-        result::metadata_type_name,
         vtable::{calculate_unified_types, VTableTuple, VirtualTable},
     },
     ir::{
@@ -56,9 +54,6 @@ use crate::{
     },
 };
 use rmp::encode::{write_pfix, write_uint};
-use smallvec::SmallVec;
-use sql_protocol::encode;
-use std::borrow::Cow;
 use std::io::Write;
 use tarantool::msgpack;
 use tarantool::msgpack::rmp;
@@ -1736,46 +1731,6 @@ pub fn build_delete_args<'t>(
         }
     }
     Ok(delete_tuple)
-}
-
-/// Writes the column metadata of the result of `ex_plan` to `port`: the
-/// columns of a DQL top or the return columns of an anonymous block. Other
-/// statements have no columns.
-pub fn port_write_result_metadata<'p>(
-    port: &mut impl Port<'p>,
-    ex_plan: &ExecutionPlan,
-) -> Result<(), SbroadError> {
-    let ir = ex_plan.get_ir_plan();
-    let top_id = ir.get_top()?;
-    // `write_metadata` walks the columns twice and the column types are
-    // derived lazily, so keep them in a buffer. The buffer is on the stack
-    // for up to eight columns, the names borrow from the plan and the type
-    // names are inline, so a usual query writes its metadata without an
-    // allocation.
-    let mut metadata: SmallVec<[(Cow<'_, str>, SmolStr); 8]> = SmallVec::new();
-    match ir.get_node(top_id)? {
-        Node::Block(Block::Anonymous(block)) => {
-            for (name, ty) in &block.return_columns {
-                metadata.push((Cow::Borrowed(name.as_str()), metadata_type_name(*ty)));
-            }
-        }
-        Node::Relational(rel) if !rel.is_dml() => {
-            for column in ir.columns_of(top_id)? {
-                let column = column?;
-                metadata.push((column.name, metadata_type_name(column.r#type)));
-            }
-        }
-        _ => return Ok(()),
-    }
-    encode::write_metadata(
-        port,
-        metadata
-            .iter()
-            .map(|(name, ty)| (name.as_ref(), ty.as_str())),
-        metadata.len() as u32,
-    )
-    .map_err(|e| SbroadError::DispatchError(format_smolstr!("{e}")))?;
-    Ok(())
 }
 
 /// Writes the number of rows that a DML changed to `port`.

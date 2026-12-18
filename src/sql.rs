@@ -54,8 +54,6 @@ use ::tarantool::tuple::{Decode, FunctionArgs, FunctionCtx, RawByteBuf, ToTupleB
 use ::tarantool::{msgpack, set_error};
 use chrono::Utc;
 use picodata_plugin::error_code::ErrorCode;
-use rmp::decode::{read_array_len, read_bin_len, read_str_len};
-use rmp::encode::{write_bin, write_str};
 use smol_str::{format_smolstr, SmolStr, ToSmolStr};
 use sql::errors::{Entity, SbroadError, SbroadErrorInner};
 use sql::executor::engine::helpers::{
@@ -102,12 +100,12 @@ use sql_protocol::decode::{
 use sql_protocol::encode::write_metadata;
 use std::cmp::max;
 use std::collections::BTreeMap;
+use std::convert::Infallible;
 use std::fmt::Display;
-use std::io::{Cursor, Error as IoError, Result as IoResult};
+use std::io::{Error as IoError, Result as IoResult};
 use std::ops::{ControlFlow, ControlFlow::Break, ControlFlow::Continue};
 use std::os::raw::c_int;
 use std::rc::Rc;
-use std::str::from_utf8_unchecked;
 use std::time::Duration;
 
 pub mod concurrency;
@@ -293,8 +291,13 @@ fn dispatch_bound_statement_impl<'p>(
     if query.is_explain() {
         port.set_type(PortType::DispatchExplain);
     } else if kind.intersects(PlanKind::BACKUP) {
-        // BACKUP writes its own metadata.
         port.set_type(PortType::DispatchDql);
+        if metadata == ResultMetadata::Write {
+            let mut mp = Vec::new();
+            let column = Ok::<_, Infallible>(("backup_dir_name", "string"));
+            let Ok(()) = write_metadata(&mut mp, [column].into_iter());
+            port.add_mp(&mp);
+        }
     } else if kind.intersects(PlanKind::DQL | PlanKind::TXN_BLOCK) {
         port.set_type(PortType::DispatchDql);
         if metadata == ResultMetadata::Write {
@@ -341,32 +344,14 @@ fn dispatch_bound_statement_impl<'p>(
 
         let ir_node = ir_plan_mut.replace_with_stub(top_id);
         let node = node::global()?;
-        let tuple =
+        let row =
             reenterable_schema_change_request(node, ir_node, override_deadline, governor_op_id)?;
-        let mp = tuple.data();
-        let mut cur = Cursor::new(mp);
-        let len = read_array_len(&mut cur).map_err(Error::other)?;
-        if len != 2 {
+        // A governor operation returns before the backup is done, with a DML
+        // result instead of the backup row.
+        if row.decode::<(String,)>().is_err() {
             return Err(Error::other("Backup returned invalid msgpack response."));
         }
-
-        // Extract metadata msgpack from the binary.
-        let meta_len = read_bin_len(&mut cur).map_err(Error::other)? as usize;
-        let pos = cur.position() as usize;
-        if metadata == ResultMetadata::Write {
-            let meta_mp = &mp[pos..pos + meta_len];
-            port.write_all(meta_mp).map_err(Error::other)?;
-        }
-        cur.set_position((pos + meta_len) as u64);
-
-        // Repack directory string into a single element array msgpack.
-        let dir_len = read_str_len(&mut cur).map_err(Error::other)? as usize;
-        let mut row_mp: Vec<u8> = b"\x91".to_vec();
-        let pos = cur.position() as usize;
-        let dir_bytes = &mp[pos..pos + dir_len];
-        let s = unsafe { from_utf8_unchecked(dir_bytes) };
-        write_str(&mut row_mp, s).map_err(Error::other)?;
-        port.write_all(row_mp.as_slice()).map_err(Error::other)?;
+        port.add_mp(row.data());
         Ok(())
     } else if kind.intersects(PlanKind::DDL | PlanKind::ACL) {
         let ir_plan = query.get_exec_plan().get_ir_plan();
@@ -3106,23 +3091,8 @@ fn schema_change_retry_loop(
                 ddl: OpDdl::Backup { timestamp },
                 ..
             } => {
-                // Append metadata and a row as a binary and string msgpack
-                // entries to reduce decoding when repack to the port:
-                // [binary metadata, string backup_dir_name]
-                let mut mp: Vec<u8> = b"\x92".to_vec();
-
-                // Pack metadata as binary.
-                let mut meta: Vec<u8> = Vec::new();
-                write_metadata(&mut meta, [("backup_dir_name", "string")].into_iter(), 1)
-                    .map_err(Error::other)?;
-                write_bin(&mut mp, meta.as_slice()).map_err(Error::other)?;
-                meta.clear();
-
-                // Pack backup_dir_name as string.
-                let backup_dir_name = get_backup_dir_name(timestamp);
-                write_str(&mut mp, &backup_dir_name).map_err(Error::other)?;
-
-                Tuple::try_from_slice(mp.as_slice())?
+                // The result row of BACKUP.
+                Tuple::new(&(get_backup_dir_name(timestamp),))?
             }
             _ => {
                 let res = ConsumerResult { row_count: 1 };

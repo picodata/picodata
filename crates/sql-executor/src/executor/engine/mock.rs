@@ -30,13 +30,13 @@ use serde::{Deserialize, Serialize};
 use sql_frontend::frontend::sql::{build_view_plan, check_view_query_lists_columns};
 use std::io::{Result as IoResult, Write};
 use std::rc::Rc;
+use tarantool::msgpack;
 use tarantool::space::SpaceId;
 use tarantool::time::Instant;
 
 use super::helpers::table_name;
 use super::helpers::vshard::prepare_rs_to_ir_map;
 use super::{get_builtin_functions, BlockExecData, Metadata, QueryCache};
-use crate::executor::result::MetadataColumn;
 use crate::executor::vdbe::{ExecutionInsight, SharedStmt, SqlError};
 
 pub const TEMPLATE: u64 = 0;
@@ -50,6 +50,14 @@ impl Default for PortMocked {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// A column of the result metadata in a port.
+#[derive(Debug, msgpack::Decode)]
+#[encode(as_map)]
+pub struct MetadataColumn {
+    pub name: SmolStr,
+    pub r#type: SmolStr,
 }
 
 impl PortMocked {
@@ -69,8 +77,8 @@ impl PortMocked {
         result
     }
 
-    /// Decodes the port that holds only the column metadata, as a dispatch
-    /// that sends nothing writes it.
+    /// Decodes the port that holds only the column metadata, as
+    /// [`ExecutingQuery::write_result_metadata`] writes it.
     pub fn decode_metadata(&self) -> Vec<MetadataColumn> {
         let [metadata] = self.tuples.as_slice() else {
             panic!(

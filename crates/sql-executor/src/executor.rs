@@ -23,7 +23,7 @@
 //! 5. Repeats step 3 till we are done with motion layers.
 //! 6. Executes the final IR top subtree and returns the final result to the user.
 use crate::errors::{Entity, SbroadError, SbroadErrorInner};
-use crate::executor::engine::helpers::{dispatch_block, dispatch_impl, port_write_result_metadata};
+use crate::executor::engine::helpers::{dispatch_block, dispatch_impl};
 use crate::executor::engine::Router;
 use crate::executor::ir::ExecutionPlan;
 use crate::executor::vdbe::ExecutionInsight;
@@ -36,11 +36,13 @@ use crate::ir::node::NodeId;
 use crate::ir::node::{AnonymousBlock, BlockEntries, StatementLocation};
 use crate::ir::options::Forward;
 use crate::ir::transformation::redistribution::MotionPolicy;
+use crate::ir::types::{DerivedType, NestedType, UnrestrictedType};
 use crate::ir::value::Value;
 use crate::ir::PlanKind;
 use crate::ir::{Plan, Slices};
-use smol_str::format_smolstr;
+use smol_str::{format_smolstr, SmolStr, ToSmolStr};
 use sql_ir::ir::bucket::BucketSet;
+use sql_protocol::encode;
 use std::io;
 use std::rc::Rc;
 use tarantool::msgpack;
@@ -157,14 +159,22 @@ where
         })
     }
 
-    /// Writes the column metadata of the result to `port`. The dispatch
-    /// writes the rows only, so a consumer that reads the columns from the
-    /// port calls it before [`Self::dispatch`].
+    /// Writes the column metadata of a DQL or an anonymous block result to
+    /// `port`. The dispatch writes the rows only, so a consumer that reads
+    /// the columns from the port calls it before [`Self::dispatch`].
     ///
     /// # Errors
     /// - Failed to encode the metadata.
     pub fn write_result_metadata<'p>(&self, port: &mut impl Port<'p>) -> Result<(), SbroadError> {
-        port_write_result_metadata(port, &self.exec_plan)
+        let columns = self
+            .exec_plan
+            .get_ir_plan()
+            .result_columns()?
+            .map(|column| column.map(|c| (c.name, metadata_type_name(c.r#type))));
+        let mut mp = Vec::new();
+        encode::write_metadata(&mut mp, columns)?;
+        port.add_mp(&mp);
+        Ok(())
     }
 
     /// Get the execution plan of the query.
@@ -498,3 +508,20 @@ where
 
 #[cfg(test)]
 pub mod tests;
+
+/// Name of type `ty` in result metadata.
+///
+/// Type names here are part of the iproto/Lua result format that client
+/// connectors consume, so `text` keeps its historical `string` spelling
+/// even though SQL itself prints the type as `text`.
+fn metadata_type_name(ty: DerivedType) -> SmolStr {
+    match ty.get() {
+        Some(UnrestrictedType::String) => SmolStr::new_static("string"),
+        Some(UnrestrictedType::Array(NestedType::Text)) => SmolStr::new_static("string[]"),
+        Some(t) => match t.static_name() {
+            Some(name) => SmolStr::new_static(name),
+            None => t.to_smolstr(),
+        },
+        None => SmolStr::new_static("unknown"),
+    }
+}

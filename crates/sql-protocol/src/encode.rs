@@ -1,5 +1,4 @@
 use crate::iterators::ExplainIter;
-use crate::msgpack::ByteCounter;
 use rmp::decode::read_int;
 use rmp::encode::{write_array_len, write_map_len, write_str, write_uint};
 use std::io::{Cursor, Error as IoError, Result as IoResult, Write};
@@ -88,42 +87,33 @@ pub fn dispatch_write_dql_response<'bytes>(
     Ok(())
 }
 
-/// Write metadata columns as a msgpack.
-pub fn write_metadata<'m>(
-    writer: &mut impl Write,
-    metadata: impl Iterator<Item = (&'m str, &'m str)> + Clone,
-    length: u32,
-) -> IoResult<()> {
-    fn dump<'m>(
-        mut writer: &mut impl Write,
-        metadata: impl Iterator<Item = (&'m str, &'m str)> + Clone,
-        length: u32,
-    ) -> IoResult<()> {
-        write_array_len(&mut writer, length)?;
-
-        // For each metadata column
-        for (column_name, column_type) in metadata {
-            // Map with 2 entries ("name" and "type")
-            write_map_len(&mut writer, 2)?;
-
-            // "name"
-            write_str(&mut writer, "name")?;
-            write_str(&mut writer, column_name)?;
-
-            // "type"
-            write_str(&mut writer, "type")?;
-            write_str(&mut writer, column_type)?;
-        }
-        Ok(())
+/// Writes the metadata columns, `(name, type)` pairs, to `buf` as one
+/// msgpack array. A port takes each msgpack in one write, so the caller
+/// adds `buf` to it as a whole.
+///
+/// # Errors
+/// - The first error of `columns`.
+pub fn write_metadata<N, T, E>(
+    buf: &mut Vec<u8>,
+    columns: impl ExactSizeIterator<Item = Result<(N, T), E>>,
+) -> Result<(), E>
+where
+    N: AsRef<str>,
+    T: AsRef<str>,
+{
+    const VEC_WRITE: &str = "a write to a Vec does not fail";
+    // About 32 bytes for each column with short names, so that a usual
+    // query allocates once.
+    buf.reserve(1 + 32 * columns.len());
+    write_array_len(buf, columns.len() as u32).expect(VEC_WRITE);
+    for column in columns {
+        let (name, ty) = column?;
+        write_map_len(buf, 2).expect(VEC_WRITE);
+        write_str(buf, "name").expect(VEC_WRITE);
+        write_str(buf, name.as_ref()).expect(VEC_WRITE);
+        write_str(buf, "type").expect(VEC_WRITE);
+        write_str(buf, ty.as_ref()).expect(VEC_WRITE);
     }
-    let mut bc = ByteCounter::default();
-    dump(&mut bc, metadata.clone(), length)
-        .map_err(|e| IoError::other(format!("Failed to count metadata bytes: {e}")))?;
-    let mut buf = Vec::with_capacity(bc.bytes());
-    dump(&mut buf, metadata, length)
-        .map_err(|e| IoError::other(format!("Failed to dump metadata: {e}")))?;
-
-    writer.write_all(&buf)?;
     Ok(())
 }
 
@@ -294,9 +284,11 @@ mod tests {
 
     #[test]
     fn test_write_metadata() {
+        use std::convert::Infallible;
+
         let metadata = [("id", "integer"), ("name", "text")];
         let mut buf = Vec::new();
-        write_metadata(&mut buf, metadata.iter().cloned(), 2).unwrap();
+        let Ok(()) = write_metadata(&mut buf, metadata.map(Ok::<_, Infallible>).into_iter());
         assert_eq!(
             buf.as_slice(),
             b"\x92\x82\xa4name\xa2id\xa4type\xa7integer\x82\xa4name\xa4name\xa4type\xa4text"

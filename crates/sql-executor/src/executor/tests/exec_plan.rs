@@ -2414,24 +2414,30 @@ fn exec_plan_motion_input_of_an_empty_domain() {
 }
 
 #[test]
-fn result_metadata_has_columns_of_dql_only() {
-    use crate::executor::Port as _;
-
+fn result_metadata_has_columns_of_top() {
     let coordinator = RouterRuntimeMock::new();
-    let write = |sql: &str| {
-        let query = ExecutingQuery::from_text_and_params(&coordinator, sql, vec![]).unwrap();
-        let mut port = PortMocked::new();
-        query.write_result_metadata(&mut port).unwrap();
-        port
-    };
-
-    let port = write(r#"SELECT "id" FROM "test_space""#);
-    assert_eq!(1, port.size());
+    let sql = r#"SELECT "id" FROM "test_space""#;
+    let query = ExecutingQuery::from_text_and_params(&coordinator, sql, vec![]).unwrap();
+    let mut port = PortMocked::new();
+    query.write_result_metadata(&mut port).unwrap();
     let names: Vec<_> = port.decode_metadata().into_iter().map(|c| c.name).collect();
     assert_eq!(names, ["id"]);
+}
 
-    let port = write(r#"INSERT INTO "test_space" ("id", "FIRST_NAME") VALUES (1, 'a')"#);
-    assert_eq!(0, port.size(), "a DML has no columns");
+#[test]
+fn metadata_type_keeps_string_spelling() {
+    use crate::executor::metadata_type_name;
+    use crate::ir::types::{DerivedType, NestedType, UnrestrictedType};
+
+    let of = metadata_type_name;
+
+    assert_eq!(of(DerivedType::new(UnrestrictedType::String)), "string");
+    assert_eq!(
+        of(DerivedType::new(UnrestrictedType::Array(NestedType::Text))),
+        "string[]"
+    );
+    assert_eq!(of(DerivedType::new(UnrestrictedType::Integer)), "int");
+    assert_eq!(of(DerivedType::unknown()), "unknown");
 }
 
 /// A join whose `ON` gives a conjunct to its Motion input renders the kept

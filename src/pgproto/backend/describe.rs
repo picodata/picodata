@@ -16,7 +16,7 @@ use sql::{
         node::{
             acl::Acl, block::Block, ddl::Ddl, discard::Discard, discard::DiscardCache,
             discard::DiscardDomain, plugin::Plugin, relational::Relational, tcl::Tcl,
-            AnonymousBlock, GrantPrivilege, Node, RevokePrivilege,
+            GrantPrivilege, Node, RevokePrivilege,
         },
         types::DerivedType,
         Plan,
@@ -340,24 +340,12 @@ fn pg_type_from_sbroad(sbroad: &DerivedType) -> Type {
 
 /// Get an output format from the dql query plan.
 fn dql_output_format(ir: &Plan) -> PgResult<Vec<MetadataColumn>> {
-    // Get metadata (column types) from the top node's output tuple.
-    let top_id = ir.get_top()?;
-    if ir.top_is(PlanKind::BLOCK)? {
-        let block = ir.get_block_node(top_id)?;
-        if let Block::Anonymous(AnonymousBlock { return_columns, .. }) = block {
-            let metadata = return_columns
-                .iter()
-                .map(|(name, ty)| MetadataColumn::new(name.to_string(), pg_type_from_sbroad(ty)))
-                .collect();
-            return Ok(metadata);
-        }
-    }
-    let columns = ir.columns_of(top_id)?;
+    let columns = ir.result_columns()?;
     let mut metadata = Vec::with_capacity(columns.len());
     for column in columns {
         let column = column?;
         let ty = pg_type_from_sbroad(&column.r#type);
-        metadata.push(MetadataColumn::new(column.name.to_string(), ty));
+        metadata.push(MetadataColumn::new(column.name.into_owned(), ty));
     }
     Ok(metadata)
 }

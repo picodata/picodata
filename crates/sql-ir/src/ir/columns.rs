@@ -14,10 +14,11 @@ use std::slice;
 use smol_str::{format_smolstr, SmolStr};
 
 use crate::errors::{Entity, SbroadError};
+use crate::ir::node::block::Block;
 use crate::ir::node::expression::Expression;
 use crate::ir::node::relational::Relational;
 use crate::ir::node::{
-    Alias, Delete, Except, GroupBy, Having, Insert, Intersect, Join, Limit, Motion, NodeId,
+    Alias, Delete, Except, GroupBy, Having, Insert, Intersect, Join, Limit, Motion, Node, NodeId,
     OrderBy, Projection, Reference, ReferenceTarget, ScalarFunction, ScanCte, ScanFunction,
     ScanRelation, ScanSubQuery, SelectWithoutScan, Selection, Union, UnionAll, Update, Values,
 };
@@ -148,6 +149,8 @@ pub enum Columns<'p> {
         left: Box<Columns<'p>>,
         right: Box<Columns<'p>>,
     },
+    /// The return columns of an anonymous block.
+    Block(slice::Iter<'p, (SmolStr, DerivedType)>),
     Empty,
 }
 
@@ -160,6 +163,7 @@ impl Columns<'_> {
             Columns::Function { call, next_pos } => call.result_len() - *next_pos,
             Columns::Chain { left, right } => left.remaining() + right.remaining(),
             Columns::Unify { left, .. } => left.remaining(),
+            Columns::Block(columns) => columns.len(),
             Columns::Empty => 0,
         }
     }
@@ -197,6 +201,13 @@ impl<'p> Iterator for Columns<'p> {
                 let left = left.next()?;
                 Some(unify_columns(left, right.next()))
             }
+            Columns::Block(columns) => columns.next().map(|(name, r#type)| {
+                Ok(ColumnMeta {
+                    name: Cow::Borrowed(name.as_str()),
+                    r#type: *r#type,
+                    is_system: false,
+                })
+            }),
             Columns::Empty => None,
         }
     }
@@ -325,6 +336,19 @@ impl Plan {
             ColumnsSource::Function { call } => Columns::Function { call, next_pos: 0 },
             ColumnsSource::Empty => Columns::Empty,
         })
+    }
+
+    /// The result columns of the plan: the return columns of an anonymous
+    /// block, or else the columns of the top.
+    ///
+    /// # Errors
+    /// - see [`Plan::columns_of`]
+    pub fn result_columns(&self) -> Result<Columns<'_>, SbroadError> {
+        let top_id = self.get_top()?;
+        if let Node::Block(Block::Anonymous(block)) = self.get_node(top_id)? {
+            return Ok(Columns::Block(block.return_columns.iter()));
+        }
+        self.columns_of(top_id)
     }
 
     /// Number of columns produced by the relational node `rel_id`.

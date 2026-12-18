@@ -258,7 +258,7 @@ pub fn stmt_execute<'p, 'b>(
     info: &impl PlanInfo,
     port: &mut impl Port<'p>,
 ) -> Result<ExecutionInsight, SbroadError> {
-    let has_metadata = port.size() == 1;
+    let rows_before = port.size();
     let vtables = info.vtables();
     let sql_motion_row_max = info.sql_motion_row_max();
     let mut tables_names = Vec::with_capacity(vtables.len());
@@ -298,15 +298,13 @@ pub fn stmt_execute<'p, 'b>(
     })
     .expect("failed to switch to admin user")?;
 
-    // We should check if we exceed the maximum number of rows.
-    if port.size() > 0 {
-        let current_rows = (port.size() - if has_metadata { 1 } else { 0 }) as u64; // exclude metadata tuple
-        if sql_motion_row_max > 0 && current_rows > sql_motion_row_max {
-            return Err(SbroadError::motion_row_max_exceeded(
-                sql_motion_row_max,
-                current_rows,
-            ));
-        }
+    // The port may hold the metadata or rows of an earlier statement.
+    let current_rows = (port.size() - rows_before) as u64;
+    if sql_motion_row_max > 0 && current_rows > sql_motion_row_max {
+        return Err(SbroadError::motion_row_max_exceeded(
+            sql_motion_row_max,
+            current_rows,
+        ));
     }
 
     Ok(res)
