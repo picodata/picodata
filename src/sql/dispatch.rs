@@ -4,7 +4,6 @@ use super::execute::{
 };
 use super::global_txn;
 use super::port::PicoPortOwned;
-use super::port_write_dml_response;
 use super::router::DEFAULT_QUERY_TIMEOUT;
 use super::storage::StorageRuntime;
 use crate::config::{DEFAULT_SQL_PREEMPTION, DYNAMIC_CONFIG};
@@ -25,7 +24,8 @@ use sql::errors::{Action, Entity, SbroadError};
 use sql::executor::engine::helpers::vshard::{prepare_rs_to_ir_map, prepare_single_rs_ir_plan};
 use sql::executor::engine::helpers::{
     init_delete_tuple_builder, init_insert_tuple_builder, init_local_update_tuple_builder,
-    init_sharded_update_tuple_builder, port_write_metadata_for_top, vtable_columns,
+    init_sharded_update_tuple_builder, port_write_dml_response, port_write_metadata_for_top,
+    vtable_columns,
 };
 use sql::executor::engine::protocol::{
     build_dql_protocol_for_top, DeleteCoreData, DqlProtocol, ExecutionCacheMissData,

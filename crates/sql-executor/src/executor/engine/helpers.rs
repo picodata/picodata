@@ -54,7 +54,7 @@ use crate::{
         Plan,
     },
 };
-use rmp::encode::write_pfix;
+use rmp::encode::{write_pfix, write_uint};
 use smallvec::SmallVec;
 use sql_protocol::encode;
 use std::borrow::Cow;
@@ -1790,18 +1790,24 @@ pub fn port_write_metadata_for_top<'p>(
     Ok(())
 }
 
+/// Writes the number of rows that a DML changed to `port`.
+pub fn port_write_dml_response<'p>(port: &mut impl Port<'p>, changed: u64) {
+    let mut mp = [0_u8; 9];
+    let mut wr = &mut mp[..];
+    write_uint(&mut wr, changed).expect("Failed to write DML response");
+    let free = wr.len();
+    port.add_mp(&mp[..mp.len() - free]);
+}
+
 pub fn empty_plan_write_for_top<'p>(
     port: &mut impl Port<'p>,
     plan: &ExecutionPlan,
     top_id: NodeId,
     write_metadata: bool,
 ) -> Result<(), SbroadError> {
-    let top = plan.get_ir_plan().get_relation_node(top_id)?;
-    match top.is_dml() {
-        true => {
-            port.add_mp(b"\xcc\x00".as_ref());
-        }
-        false => port_write_metadata_for_top(port, plan, top_id, write_metadata)?,
+    if plan.get_ir_plan().get_relation_node(top_id)?.is_dml() {
+        port_write_dml_response(port, 0);
+        return Ok(());
     }
-    Ok(())
+    port_write_metadata_for_top(port, plan, top_id, write_metadata)
 }

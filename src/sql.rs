@@ -55,12 +55,13 @@ use ::tarantool::{msgpack, set_error};
 use chrono::Utc;
 use picodata_plugin::error_code::ErrorCode;
 use rmp::decode::{read_array_len, read_bin_len, read_str_len};
-use rmp::encode::{write_bin, write_str, write_uint};
+use rmp::encode::{write_bin, write_str};
 use smol_str::{format_smolstr, SmolStr, ToSmolStr};
 use sql::errors::{Entity, SbroadError, SbroadErrorInner};
 use sql::executor::engine::helpers::{
     build_delete_args, build_insert_args, build_update_args, flush_block_pattern_cache,
     init_delete_tuple_builder, init_insert_tuple_builder, init_local_update_tuple_builder,
+    port_write_dml_response,
 };
 use sql::executor::engine::Router;
 use sql::executor::protocol::SchemaInfo;
@@ -260,16 +261,6 @@ fn check_routine_privileges(plan: &IrPlan) -> traft::Result<()> {
         PrivType::Execute,
     )?;
     Ok(())
-}
-
-pub(crate) fn port_write_dml_response<'p>(port: &mut impl Port<'p>, changed: u64) {
-    let mut mp = [0_u8; 9];
-    let pos = {
-        let mut wr = Cursor::new(&mut mp[..]);
-        let _ = write_uint(&mut wr, changed).expect("Failed to write DML response");
-        wr.position() as usize
-    };
-    port.add_mp(&mp[..pos]);
 }
 
 /// Whether the result port of a DQL gets the metadata tuple, the column
