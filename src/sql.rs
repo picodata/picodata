@@ -98,7 +98,6 @@ use sql_protocol::decode::{
     execute_args_split, query_meta_args_split, ExecuteArgs, ProtocolMessage, ProtocolMessageType,
     QueryMetaArgs,
 };
-use sql_protocol::dml::insert::ConflictPolicy;
 use sql_protocol::encode::write_metadata;
 use std::cmp::max;
 use std::collections::BTreeMap;
@@ -3516,7 +3515,6 @@ fn create_dml_ops(
             Relational::Insert(Insert {
                 conflict_strategy, ..
             }) => {
-                let _: ConflictPolicy = conflict_strategy.try_into()?;
                 *on_conflict = conflict_strategy.clone();
                 DmlKind::Insert
             }

@@ -51,19 +51,19 @@ pub fn transform_into_plan(
     param_types: &[DerivedType],
     metadata: &impl Metadata,
 ) -> Result<Plan, SbroadError> {
-    match crate::frontend::sql::ast_new::new_stub(query) {
-        Ok(ast) => {
-            if let Ok(analyzed) = ast.analyze(metadata, param_types) {
-                if let Ok(plan) = analyzed.translate() {
-                    return Ok(plan);
-                }
-            }
-        }
+    let new_plan = match crate::frontend::sql::ast_new::new_stub(query) {
+        Ok(ast) => ast
+            .analyze(metadata, param_types)
+            .ok()
+            .and_then(|analyzed| analyzed.translate().ok()),
         // The current parser would take a second budget for the same query.
         Err(e) if is_too_complex(&e) => return Err(e),
-        Err(_) => {}
-    }
-    transform_into_plan_old(query, param_types, metadata)
+        Err(_) => None,
+    };
+    let plan =
+        new_plan.map_or_else(|| transform_into_plan_old(query, param_types, metadata), Ok)?;
+    plan.check_top_conflict_strategy()?;
+    Ok(plan)
 }
 
 /// Checks that the query of the view `name` lists its columns: `*` and `t.*`

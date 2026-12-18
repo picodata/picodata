@@ -414,6 +414,29 @@ impl TryFrom<&ConflictStrategy> for ConflictPolicy {
     }
 }
 
+impl Plan {
+    /// Only a transactional block resolves a conflict with `DO UPDATE`. A
+    /// statement is checked once when it is parsed, so the executions of its
+    /// plan do not check it again. EXPLAIN shows the plan and does not run
+    /// it, so it is not checked.
+    ///
+    /// # Errors
+    /// - The top is an INSERT with `ON CONFLICT DO UPDATE`.
+    pub fn check_top_conflict_strategy(&self) -> Result<(), SbroadError> {
+        let Some(top_id) = self.top.filter(|_| !self.is_explain()) else {
+            return Ok(());
+        };
+        let top = self.get_node(top_id)?;
+        if let Node::Relational(Relational::Insert(Insert {
+            conflict_strategy, ..
+        })) = top
+        {
+            let _: ConflictPolicy = conflict_strategy.try_into()?;
+        }
+        Ok(())
+    }
+}
+
 /// Execution strategy for update node.
 ///
 /// Depending on whether some sharding column

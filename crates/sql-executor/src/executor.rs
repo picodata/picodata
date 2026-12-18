@@ -30,10 +30,10 @@ use crate::executor::vdbe::ExecutionInsight;
 use crate::ir::bucket::Buckets;
 use crate::ir::node::block::BlockOwned;
 use crate::ir::node::relational::Relational;
+use crate::ir::node::Motion;
 #[cfg(test)]
 use crate::ir::node::NodeId;
 use crate::ir::node::{AnonymousBlock, BlockEntries, StatementLocation};
-use crate::ir::node::{Insert, Motion};
 use crate::ir::options::Forward;
 use crate::ir::transformation::redistribution::MotionPolicy;
 use crate::ir::value::Value;
@@ -41,7 +41,6 @@ use crate::ir::PlanKind;
 use crate::ir::{Plan, Slices};
 use smol_str::format_smolstr;
 use sql_ir::ir::bucket::BucketSet;
-use sql_protocol::dml::insert::ConflictPolicy;
 use std::io;
 use std::rc::Rc;
 use tarantool::msgpack;
@@ -381,13 +380,6 @@ where
                 self.write_metadata,
                 port,
             );
-        }
-
-        if let Relational::Insert(Insert {
-            conflict_strategy, ..
-        }) = self.exec_plan.get_ir_plan().get_relation_node(top_id)?
-        {
-            let _: ConflictPolicy = conflict_strategy.try_into()?;
         }
 
         let slices = self.exec_plan.get_ir_plan().clone_slices();

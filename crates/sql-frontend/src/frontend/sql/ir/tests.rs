@@ -4106,14 +4106,14 @@ fn insert_conflict_do_update_errors() {
 fn insert_conflict_do_update_accepts_null_rhs() {
     let metadata = &RouterConfigurationMock::new();
     let cases = [
-        r#"insert into "t" values (1, 1, 1, 1)
+        r#"explain insert into "t" values (1, 1, 1, 1)
            on conflict ("a") do update set "c" = "c" + null"#,
-        r#"insert into "t" values (1, 1, 1, 1)
+        r#"explain insert into "t" values (1, 1, 1, 1)
            on conflict ("a") do update set "c" = "c" - null"#,
-        r#"insert into "hash_testing" values (1, 'p', true, 1)
+        r#"explain insert into "hash_testing" values (1, 'p', true, 1)
            on conflict ("identification_number", "product_code") do update set
                "product_units" = "product_units" and null"#,
-        r#"insert into "hash_testing" values (1, 'p', true, 1)
+        r#"explain insert into "hash_testing" values (1, 'p', true, 1)
            on conflict ("identification_number", "product_code") do update set
                "product_units" = "product_units" or null"#,
     ];
@@ -4131,7 +4131,7 @@ fn insert_conflict_do_update_signs() {
     let metadata = &RouterConfigurationMock::new();
     let update = |rhs: &str| {
         let query = format!(
-            r#"insert into "t" values (1, 1, 1, 1) on conflict ("a") do update set "c" = {rhs}"#
+            r#"explain insert into "t" values (1, 1, 1, 1) on conflict ("a") do update set "c" = {rhs}"#
         );
         let plan = transform_into_plan(&query, &[DerivedType::new(Type::Integer)], metadata)
             .unwrap_or_else(|err| panic!("{rhs}: {err}"));
