@@ -31,8 +31,8 @@
 | Действие | API управления | SQL и другие способы | Раздел |
 | --- | --- | --- | --- |
 | Установить и включить плагин | нет | `CREATE PLUGIN`, `ALTER PLUGIN ... MIGRATE TO`, `ALTER PLUGIN ... ENABLE` | [Пошаговая установка](../install/manual.md) |
-| Изменить параметр плагина | нет | `ALTER PLUGIN s3r 2.2.0 SET <сервис>.<параметр> = '...'` | [Конфигурация](configuration.md) |
-| Включить консоль и API управления | нет | `ALTER PLUGIN s3r 2.2.0 SET s3r_api.control_api = 'true'` | [Адрес и включение](management_api.md#api_control_address) |
+| Изменить параметр плагина | нет | `ALTER PLUGIN s3r 2.3.0 SET <сервис>.<параметр> = '...'` | [Конфигурация](configuration.md) |
+| Включить консоль и API управления | нет | `ALTER PLUGIN s3r 2.3.0 SET s3r_api.control_api = 'true'` | [Адрес и включение](management_api.md#api_control_address) |
 | Выбрать [схему избыточности](glossary.md#erasure_shape) | нет | `cluster.tier.<тир>.replication_factor` и `instance.failure_domain` в конфигурации Picodata, `s3r_storage.erasure`, [поддомены](glossary.md#sub_domain) дисков `hba=` | [Схема избыточности](../install/planning.md) |
 | Проверить [начальное формирование](glossary.md#formation) | `GET /v2/cluster/servers` | `/-/ready`, `SELECT state, step FROM s3r_cluster` | [Начальное формирование](../concepts/formation.md#initial_formation) |
 | Удалить плагин | нет | `ALTER PLUGIN ... DISABLE`, `DROP PLUGIN ... WITH DATA` | [Удаление](../install/upgrade_remove.md#plugin_removal) |

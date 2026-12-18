@@ -25,7 +25,7 @@
 1. Отключите плагин:
 
     ```sql
-    ALTER PLUGIN s3r 2.2.0 DISABLE;
+    ALTER PLUGIN s3r 2.3.0 DISABLE;
     ```
 
     Команда завершается, когда [инстансы](../reference/glossary.md#instance) применили запись об отключении.
@@ -47,7 +47,7 @@
 3. Удалите плагин вместе с данными:
 
     ```sql
-    DROP PLUGIN s3r 2.2.0 WITH DATA;
+    DROP PLUGIN s3r 2.3.0 WITH DATA;
     ```
 
 **Результат.** Таблицы плагина удалены. Файлы в директориях дисков

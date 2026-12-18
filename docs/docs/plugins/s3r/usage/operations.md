@@ -29,6 +29,13 @@
 `STREAMING-AWS4-HMAC-SHA256-PAYLOAD` (см.
 [Потоковая загрузка](objects.md#streaming_payload)).
 
+Запрос с подписью устаревшей схемы AWS Signature Version 2, в том числе форма с полем
+`AWSAccessKeyId` для загрузки из браузера, получает ответ `AccessDenied`. Заголовок
+`x-amz-*`, который не входит в подпись запроса, отклоняется с ошибкой
+`AccessDenied`, как в AWS S3; исключение составляет `x-amz-content-sha256`.
+Поэтому к заранее подписанной ссылке нельзя добавить, например, заголовок
+`x-amz-meta-*` или `x-amz-acl`, если его не подписали при создании ссылки.
+
 ## Адресация {: #address_format }
 
 Поддерживаются две формы адреса:
@@ -178,7 +185,7 @@ S3 API, журналирование доступа к бакету, уведо�
 | `PutBucketTagging` | да | |
 | `PutBucketVersioning` | да | `Enabled` и `Suspended` |
 | `PutBucketWebsite` | да | конфигурация сохраняется целиком; сайт не отдаётся |
-| `PutObject` | да | условная запись `If-Match` и `If-None-Match`, контрольные суммы SHA-256 и CRC64/NVME |
+| `PutObject` | да | условная запись `If-Match` и `If-None-Match`, контрольные суммы SHA-256 и CRC64/NVME; объект размером не больше 5 ГиБ, как в AWS S3, а больший загружается по частям (`CreateMultipartUpload`) |
 | `PutObjectAcl` | да | |
 | `PutObjectLegalHold` | да | |
 | `PutObjectLockConfiguration` | да | |
@@ -187,5 +194,5 @@ S3 API, журналирование доступа к бакету, уведо�
 | `PutPublicAccessBlock` | да | четыре флага, заменяются целиком |
 | `RestoreObject` | нет | архивного [класса хранения](../reference/glossary.md#storage_class) нет |
 | `SelectObjectContent` | нет | S3 Select не поддерживается |
-| `UploadPart` | да | контрольные суммы SHA-256 и CRC64/NVME |
+| `UploadPart` | да | контрольные суммы SHA-256 и CRC64/NVME; часть размером не больше 5 ГиБ, как в AWS S3 |
 | `UploadPartCopy` | да | в том числе `copy-source-range` |

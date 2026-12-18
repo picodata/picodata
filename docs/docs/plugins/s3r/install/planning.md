@@ -218,7 +218,7 @@ Picodata объединяет в репликасет только инстан�
 3. Схему избыточности яруса:
 
     ```sql
-    ALTER PLUGIN s3r 2.2.0 SET s3r_storage.erasure = '[{"k":2,"m":2}]';
+    ALTER PLUGIN s3r 2.3.0 SET s3r_storage.erasure = '[{"k":2,"m":2}]';
     ```
 
 ### Что получится {: #one_place_result }

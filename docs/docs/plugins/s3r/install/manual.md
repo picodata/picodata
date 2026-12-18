@@ -21,7 +21,7 @@ Ansible, а также тому, кто разбирает, почему уст�
 [инстанс](../reference/glossary.md#instance) Picodata с четырьмя дисками. Схема
 избыточности соответствует разделу
 [Пример: одна площадка](planning.md#one_place).
-Версия плагина в примерах `2.2.0`,
+Версия плагина в примерах `2.3.0`,
 [тир](../../../overview/glossary.md#tier) Picodata называется `default`.
 
 | Шаг | Где выполняется | Что делается |
@@ -62,10 +62,10 @@ rm /data/s3r/d0/probe
 параметром `instance.share_dir`:
 
 ```shell
-tar -xzf s3r_2.2.0-ubuntu_22.04.tar.gz -C /usr/share/picodata
+tar -xzf s3r_2.3.0-ubuntu_22.04.tar.gz -C /usr/share/picodata
 ```
 
-**Результат.** В директории `/usr/share/picodata/s3r/2.2.0/` появились
+**Результат.** В директории `/usr/share/picodata/s3r/2.3.0/` появились
 `libs3r.so`, `manifest.yaml` и `migrations/`. Имя директории должно совпадать с
 версией, указанной в командах SQL на [шаге 5](#plugin_enable).
 
@@ -233,28 +233,28 @@ S3R_DISKS=/data/s3r/d0:hba=a,/data/s3r/d1:hba=b,/data/s3r/d2:hba=c,/data/s3r/d3:
 пропустите, если диски заданы переменной `S3R_DISKS`.
 
 ```sql
-CREATE PLUGIN s3r 2.2.0;
+CREATE PLUGIN s3r 2.3.0;
 
-ALTER PLUGIN s3r 2.2.0 ADD SERVICE s3r_storage TO TIER default;
-ALTER PLUGIN s3r 2.2.0 ADD SERVICE s3r_meta TO TIER default;
-ALTER PLUGIN s3r 2.2.0 ADD SERVICE s3r_api TO TIER default;
+ALTER PLUGIN s3r 2.3.0 ADD SERVICE s3r_storage TO TIER default;
+ALTER PLUGIN s3r 2.3.0 ADD SERVICE s3r_meta TO TIER default;
+ALTER PLUGIN s3r 2.3.0 ADD SERVICE s3r_api TO TIER default;
 
-ALTER PLUGIN s3r 2.2.0 SET migration_context.storage_tier = 'default';
-ALTER PLUGIN s3r 2.2.0 SET migration_context.extent_size = '1GiB';
-ALTER PLUGIN s3r 2.2.0 SET migration_context.engine = 'memtx';
-ALTER PLUGIN s3r 2.2.0 SET migration_context.unlogged = '';
+ALTER PLUGIN s3r 2.3.0 SET migration_context.storage_tier = 'default';
+ALTER PLUGIN s3r 2.3.0 SET migration_context.extent_size = '1GiB';
+ALTER PLUGIN s3r 2.3.0 SET migration_context.engine = 'memtx';
+ALTER PLUGIN s3r 2.3.0 SET migration_context.unlogged = '';
 
-ALTER PLUGIN s3r MIGRATE TO 2.2.0;
+ALTER PLUGIN s3r MIGRATE TO 2.3.0;
 
-ALTER PLUGIN s3r 2.2.0 SET
+ALTER PLUGIN s3r 2.3.0 SET
   s3r_storage.disks = '[{"path":"/data/s3r/d0","failure_domain":"hba=a"},
                         {"path":"/data/s3r/d1","failure_domain":"hba=b"},
                         {"path":"/data/s3r/d2","failure_domain":"hba=c"},
                         {"path":"/data/s3r/d3","failure_domain":"hba=d"}]';
-ALTER PLUGIN s3r 2.2.0 SET
+ALTER PLUGIN s3r 2.3.0 SET
   s3r_storage.erasure = '[{"k":2,"m":2}]';
 
-ALTER PLUGIN s3r 2.2.0 ENABLE;
+ALTER PLUGIN s3r 2.3.0 ENABLE;
 ```
 
 Что делает каждая группа команд и почему она стоит на своём месте:
@@ -326,8 +326,8 @@ curl --cacert /etc/s3r/ca.pem https://node1.example.net:8443/-/ready
 - Когда инстанс восстановил хотя бы одну группу в каждом ярусе, ответ `/-/ready`
   остаётся `200` до следующего запуска, даже если группа потом закрывается или
   теряет кворум: чтение продолжается, а в ответе на отклонённую запись указана причина.
-- Пока инстанс после запуска не прочитал таблицы метаданных, запросы S3 к нему
-  получают ответ `503 ServiceUnavailable`, который клиенты S3 повторяют.
+- Пока инстанс после запуска не прочитал таблицы метаданных, клиент S3 получает от него
+  ответ `503 ServiceUnavailable` и повторяет запрос.
   Балансировщик нагрузки не направляет запросы на такой инстанс, если проверяет
   `/-/ready`.
 
@@ -377,7 +377,7 @@ SELECT pg_id, site, tier, k, m, layout, n, state, owner FROM s3r_pg ORDER BY pg_
 ```sql
 CREATE USER "alice" WITH PASSWORD 'Str0ngPassw0rd' USING scram-sha256;
 
-ALTER PLUGIN s3r 2.2.0 SET s3r_api.credentials =
+ALTER PLUGIN s3r 2.3.0 SET s3r_api.credentials =
   '[{"access_key":"AKIAEXAMPLE000000001","secret_key":"...","pico_user":"alice"}]';
 ```
 
@@ -401,8 +401,8 @@ ALTER PLUGIN s3r 2.2.0 SET s3r_api.credentials =
    входа параметром `s3r_api.iam`:
 
     ```sql
-    ALTER PLUGIN s3r 2.2.0 SET s3r_api.control_api = 'true';
-    ALTER PLUGIN s3r 2.2.0 SET s3r_api.iam = '{"auth_type": "picodata"}';
+    ALTER PLUGIN s3r 2.3.0 SET s3r_api.control_api = 'true';
+    ALTER PLUGIN s3r 2.3.0 SET s3r_api.iam = '{"auth_type": "picodata"}';
     ```
 
     Вход по паролю Picodata описан в разделе
@@ -457,11 +457,11 @@ ALTER PLUGIN s3r 2.2.0 SET s3r_api.credentials =
 - Консоль публикуется на адресе (схема, узел и порт), отличном от адреса
   эндпоинта S3, по которому браузер получает объекты. Страница с адреса консоли
   может обращаться к API от имени вошедшего пользователя.
-- Таймаут ожидания ответа больше `catalog_timeout_s`. Изменяющий запрос к API
+- Тайм-аут ожидания ответа больше `catalog_timeout_s`. Изменяющий запрос к API
   управления выполняется до `catalog_timeout_s` секунд (по умолчанию 360), а
   nginx по умолчанию ждёт ответа 60 секунд (`proxy_read_timeout`). Если прокси
   оборвёт ожидание раньше, клиент получит ответ `504` от прокси, а запрос
-  продолжит выполняться и может завершиться успешно. Остальные таймауты прокси
+  продолжит выполняться и может завершиться успешно. Остальные тайм-ауты прокси
   описаны в разделе [Медленные клиенты](../admin/load_balancing.md#slow_clients).
 
 **Результат.** Консоль открывается по адресу

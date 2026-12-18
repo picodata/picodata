@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="380" viewBox="0 0 760 380">
+<title>Проверка прав доступа к бакету и объектам</title>
+<defs>
+<marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M 0 0 L 10 5 L 0 10 z" fill="#000000"/></marker>
+<marker id="arrow-start" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M 10 0 L 0 5 L 10 10 z" fill="#000000"/></marker>
+</defs>
+<rect x="0" y="0" width="760" height="380" fill="#ffffff"/>
+<rect x="12" y="94" width="108" height="52" rx="18" fill="#ffffff" stroke="#000000" stroke-width="1"/>
+<text x="66" y="126" font-family="HelveticaNeueCyr, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="13" font-weight="bold" text-anchor="middle" fill="#000000">Клиент S3</text>
+<text x="66" y="168" font-family="HelveticaNeueCyr, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="11" font-weight="normal" text-anchor="middle" fill="#444444">ключ доступа</text>
+<text x="66" y="183" font-family="HelveticaNeueCyr, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="11" font-weight="normal" text-anchor="middle" fill="#444444">по нему определяются</text>
+<text x="66" y="198" font-family="HelveticaNeueCyr, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="11" font-weight="normal" text-anchor="middle" fill="#444444">пользователь</text>
+<text x="66" y="213" font-family="HelveticaNeueCyr, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="11" font-weight="normal" text-anchor="middle" fill="#444444">и тенант</text>
+<line x1="120" y1="120" x2="162" y2="120" stroke="#000000" stroke-width="1" marker-end="url(#arrow)"/>
+<text x="141" y="112" font-family="HelveticaNeueCyr, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="11" font-weight="normal" text-anchor="middle" fill="#000000">запрос</text>
+<rect x="164" y="100" width="236" height="108" rx="6" fill="#f2f2f2" stroke="#000000" stroke-width="1"/>
+<text x="176" y="122" font-family="HelveticaNeueCyr, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12" font-weight="bold" text-anchor="start" fill="#000000">Политика бакета</text>
+<text x="176" y="142" font-family="HelveticaNeueCyr, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12" font-weight="normal" text-anchor="start" fill="#000000">Deny запрещает доступ,</text>
+<text x="176" y="160" font-family="HelveticaNeueCyr, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12" font-weight="normal" text-anchor="start" fill="#000000">Allow разрешает доступ</text>
+<text x="176" y="181" font-family="HelveticaNeueCyr, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="10" font-weight="normal" text-anchor="start" fill="#444444">исключение: шесть операций</text>
+<text x="176" y="195" font-family="HelveticaNeueCyr, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="10" font-weight="normal" text-anchor="start" fill="#444444">для владельца бакета</text>
+<line x1="400" y1="164" x2="492" y2="164" stroke="#000000" stroke-width="1" marker-end="url(#arrow)"/>
+<text x="446" y="142" font-family="HelveticaNeueCyr, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="11" font-weight="normal" text-anchor="middle" fill="#000000">нет подходящего</text>
+<text x="446" y="156" font-family="HelveticaNeueCyr, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="11" font-weight="normal" text-anchor="middle" fill="#000000">правила</text>
+<rect x="492" y="100" width="256" height="108" rx="6" fill="#f2f2f2" stroke="#000000" stroke-width="1"/>
+<text x="504" y="122" font-family="HelveticaNeueCyr, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12" font-weight="bold" text-anchor="start" fill="#000000">Список управления доступом</text>
+<text x="504" y="142" font-family="HelveticaNeueCyr, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12" font-weight="normal" text-anchor="start" fill="#000000">бакета или объекта,</text>
+<text x="504" y="160" font-family="HelveticaNeueCyr, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12" font-weight="normal" text-anchor="start" fill="#000000">в зависимости от операции</text>
+<text x="504" y="178" font-family="HelveticaNeueCyr, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12" font-weight="normal" text-anchor="start" fill="#000000">владельцу отдельное разрешение</text>
+<text x="504" y="196" font-family="HelveticaNeueCyr, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12" font-weight="normal" text-anchor="start" fill="#000000">не требуется, остальным нужно</text>
+<rect x="262" y="264" width="208" height="44" rx="6" fill="#ffffff" stroke="#000000" stroke-width="1"/>
+<text x="366" y="291" font-family="HelveticaNeueCyr, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="13" font-weight="bold" text-anchor="middle" fill="#000000">Доступ разрешён</text>
+<line x1="300" y1="208" x2="300" y2="264" stroke="#000000" stroke-width="1" marker-end="url(#arrow)"/>
+<text x="308" y="241" font-family="HelveticaNeueCyr, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="11" font-weight="normal" text-anchor="start" fill="#000000">Allow</text>
+<path d="M 540 208 L 540 286 L 470 286" fill="none" stroke="#000000" stroke-width="1" marker-end="url(#arrow)"/>
+<text x="548" y="252" font-family="HelveticaNeueCyr, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="11" font-weight="normal" text-anchor="start" fill="#000000">доступ есть</text>
+<rect x="492" y="328" width="256" height="44" rx="6" fill="#ffffff" stroke="#000000" stroke-width="1"/>
+<text x="620" y="355" font-family="HelveticaNeueCyr, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="13" font-weight="bold" text-anchor="middle" fill="#000000">Доступ запрещён</text>
+<line x1="660" y1="208" x2="660" y2="328" stroke="#000000" stroke-width="1" marker-end="url(#arrow)"/>
+<text x="668" y="274" font-family="HelveticaNeueCyr, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="11" font-weight="normal" text-anchor="start" fill="#000000">доступа нет</text>
+<path d="M 164 188 L 140 188 L 140 350 L 488 350" fill="none" stroke="#000000" stroke-width="1" marker-end="url(#arrow)"/>
+<text x="146" y="268" font-family="HelveticaNeueCyr, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="11" font-weight="normal" text-anchor="start" fill="#000000">Deny</text>
+<rect x="492" y="4" width="256" height="76" rx="6" fill="#ffffff" stroke="#000000" stroke-width="1"/>
+<text x="620" y="23" font-family="HelveticaNeueCyr, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12" font-weight="bold" text-anchor="middle" fill="#000000">API управления и консоль</text>
+<text x="620" y="41" font-family="HelveticaNeueCyr, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12" font-weight="normal" text-anchor="middle" fill="#000000">администратор с ролью Picodata</text>
+<text x="620" y="59" font-family="HelveticaNeueCyr, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="10" font-weight="normal" text-anchor="middle" fill="#444444">настраивает политику бакета</text>
+<text x="620" y="73" font-family="HelveticaNeueCyr, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="10" font-weight="normal" text-anchor="middle" fill="#444444">и список управления доступом бакета</text>
+<line x1="620" y1="80" x2="620" y2="100" stroke="#000000" stroke-width="1" marker-end="url(#arrow)"/>
+<path d="M 492 42 L 300 42 L 300 100" fill="none" stroke="#000000" stroke-width="1" marker-end="url(#arrow)"/>
+</svg>
