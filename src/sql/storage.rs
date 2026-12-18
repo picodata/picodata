@@ -634,6 +634,7 @@ impl StorageRuntime {
         ex_plan: &ExecutionPlan,
         top_id: NodeId,
         buckets: &Buckets,
+        write_metadata: bool,
         port: &mut impl Port<'p>,
     ) -> Result<(), SbroadError> {
         let plan = ex_plan.get_ir_plan();
@@ -649,7 +650,7 @@ impl StorageRuntime {
             ));
         }
 
-        port_write_metadata_for_top(port, ex_plan, top_id)?;
+        port_write_metadata_for_top(port, ex_plan, top_id, write_metadata)?;
 
         let plan_id = ex_plan.get_plan_id()?;
         let vtables = ex_plan.subtree_vtables(top_id, plan_id)?;

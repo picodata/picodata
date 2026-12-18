@@ -421,6 +421,7 @@ impl DmlRequest {
 type RsBuckets = Vec<(String, Vec<u64>)>;
 
 /// Dispatches a statement to the replicasets of `buckets`, or runs it locally.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn plan_dispatch<'p>(
     port: &mut impl Port<'p>,
     bucket_count: u64,
@@ -429,6 +430,7 @@ pub(crate) fn plan_dispatch<'p>(
     top_id: NodeId,
     buckets: &Buckets,
     custom: bool,
+    write_metadata: bool,
 ) -> SqlResult<()> {
     let deadline = Instant::now_fiber().saturating_add(DEFAULT_QUERY_TIMEOUT);
     let query_type = query_type_for_top(ex_plan, top_id)?;
@@ -456,7 +458,15 @@ pub(crate) fn plan_dispatch<'p>(
             _ => Cow::Borrowed(ex_plan),
         };
         let timeout = deadline.duration_since(Instant::now_fiber());
-        return execute_locally(port, local_plan, top_id, buckets, timeout, &query_type);
+        return execute_locally(
+            port,
+            local_plan,
+            top_id,
+            buckets,
+            write_metadata,
+            timeout,
+            &query_type,
+        );
     }
 
     let mut groups = match groups {
@@ -482,7 +492,7 @@ pub(crate) fn plan_dispatch<'p>(
             let max_rows = ex_plan.get_sql_motion_row_max();
             // All custom plans must return the same metadata,
             // so we can use the original plan to write it to the port.
-            port_write_metadata_for_top(port, ex_plan, top_id)?;
+            port_write_metadata_for_top(port, ex_plan, top_id, write_metadata)?;
             // For read_preference = 'replica' | 'any', we follow an optimistic scenario.
             // Plan will be routed to RO replica, so references from vshard will not help.
             let do_two_step = groups.len() != 1 && read_preference == ReadPreference::Leader;
@@ -696,6 +706,7 @@ fn execute_locally<'p>(
     ex_plan: Cow<ExecutionPlan>,
     top_id: NodeId,
     buckets: &Buckets,
+    write_metadata: bool,
     timeout: Duration,
     query_type: &QueryType,
 ) -> SqlResult<()> {
@@ -703,7 +714,13 @@ fn execute_locally<'p>(
     let (kind, res) = match query_type {
         QueryType::DQL => {
             let res = with_local_bucket_ref(timeout, || {
-                StorageRuntime::new().exec_ir_on_any_node(&ex_plan, top_id, buckets, port)
+                StorageRuntime::new().exec_ir_on_any_node(
+                    &ex_plan,
+                    top_id,
+                    buckets,
+                    write_metadata,
+                    port,
+                )
             });
             ("dql", res)
         }

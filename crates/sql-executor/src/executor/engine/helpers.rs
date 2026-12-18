@@ -56,7 +56,7 @@ use crate::{
 };
 use rmp::encode::write_pfix;
 use smallvec::SmallVec;
-use sql_protocol::encode::write_metadata;
+use sql_protocol::encode;
 use std::borrow::Cow;
 use std::io::Write;
 use tarantool::msgpack;
@@ -1257,6 +1257,7 @@ pub fn dispatch_impl<'p>(
     plan: &mut ExecutionPlan,
     top_id: NodeId,
     buckets: &Buckets,
+    write_metadata: bool,
     port: &mut impl Port<'p>,
 ) -> Result<(), SbroadError> {
     let tier = {
@@ -1267,7 +1268,8 @@ pub fn dispatch_impl<'p>(
     };
     let tier_runtime = coordinator.get_vshard_object_by_tier(tier.as_ref())?;
     plan.prepare_bucket_filter_for_dispatch(top_id, buckets)?;
-    let dispatch_result = dispatch_routed(plan, top_id, buckets, &tier_runtime, port);
+    let dispatch_result =
+        dispatch_routed(plan, top_id, buckets, &tier_runtime, write_metadata, port);
     plan.clear_bucket_filter();
     dispatch_result
 }
@@ -1279,6 +1281,7 @@ pub fn dispatch_block<'p>(
     block: AnonymousBlock,
     buckets: &Buckets,
     global_txn_tables: Option<&[SpaceId]>,
+    write_metadata: bool,
     port: &mut impl Port<'p>,
 ) -> Result<(), SbroadError> {
     let tier = {
@@ -1351,7 +1354,7 @@ pub fn dispatch_block<'p>(
     };
     tier_runtime.exec_block_on_buckets(
         metadata,
-        plan.must_write_result_metadata(),
+        write_metadata,
         exec_block,
         buckets,
         request_id.as_str(),
@@ -1368,6 +1371,7 @@ fn dispatch_routed<'p>(
     top_id: NodeId,
     buckets: &Buckets,
     runtime: &impl Vshard,
+    write_metadata: bool,
     port: &mut impl Port<'p>,
 ) -> Result<(), SbroadError> {
     if plan.get_ir_plan().is_raw_explain() {
@@ -1383,28 +1387,28 @@ fn dispatch_routed<'p>(
         } else {
             top_id
         };
-        return runtime.exec_ir_on_any_node(plan, top_id, buckets, port);
+        return runtime.exec_ir_on_any_node(plan, top_id, buckets, write_metadata, port);
     }
     if has_zero_limit_clause(plan, top_id)? {
-        return empty_plan_write_for_top(port, plan, top_id);
+        return empty_plan_write_for_top(port, plan, top_id, write_metadata);
     }
     match buckets {
-        Buckets::Any => runtime.exec_ir_on_any_node(plan, top_id, buckets, port),
+        Buckets::Any => runtime.exec_ir_on_any_node(plan, top_id, buckets, write_metadata, port),
         // No bucket matches, so no row exists anywhere in the cluster.
         Buckets::Filtered(BucketSet::Exact(bucket_ids)) if bucket_ids.is_empty() => {
             if plan
                 .subtree_dispatch_flags_at(top_id)?
                 .emits_row_from_empty_input
             {
-                runtime.exec_ir_on_any_node(plan, top_id, buckets, port)
+                runtime.exec_ir_on_any_node(plan, top_id, buckets, write_metadata, port)
             } else {
-                empty_plan_write_for_top(port, plan, top_id)
+                empty_plan_write_for_top(port, plan, top_id, write_metadata)
             }
         }
         Buckets::All | Buckets::Filtered(_) => {
             let flags = plan.subtree_dispatch_flags_at(top_id)?;
             let custom = flags.has_segmented_tables || flags.has_global_read_flag;
-            runtime.exec_ir_on_buckets(plan, top_id, buckets, custom, port)
+            runtime.exec_ir_on_buckets(plan, top_id, buckets, custom, write_metadata, port)
         }
     }
 }
@@ -1465,12 +1469,21 @@ pub fn materialize_values(
 
     let mut port = runtime.new_port();
     exec_plan.set_plan_id(values_id)?;
-    dispatch_impl(runtime, exec_plan, values_id, &Buckets::Any, &mut port)?;
+    // The rows are read from the port into a virtual table with known
+    // columns, so the port gets no metadata.
+    dispatch_impl(
+        runtime,
+        exec_plan,
+        values_id,
+        &Buckets::Any,
+        false,
+        &mut port,
+    )?;
 
     let mut vtable = VirtualTable::with_columns(columns);
     let scheduler_opts = runtime.get_scheduler_options();
     let mut ys = Scheduler::new(&scheduler_opts);
-    for mp in port.iter().skip(1) {
+    for mp in port.iter() {
         ys.maybe_yield(&scheduler_opts)
             .map_err(|e| SbroadError::Other(e.to_smolstr()))?;
         vtable.write_all(mp).map_err(|e| {
@@ -1575,7 +1588,7 @@ pub fn materialize_motion(
 
     let mut port = runtime.new_port();
     // Dispatch the motion subtree.
-    dispatch_impl(runtime, plan, top_id, buckets, &mut port)?;
+    dispatch_impl(runtime, plan, top_id, buckets, false, &mut port)?;
 
     if !plan.get_ir_plan().is_dml_on_global_table()? {
         // Mark motion node's child subtree as already materialized.
@@ -1603,7 +1616,7 @@ pub fn materialize_motion(
     } else {
         let scheduler_opts = runtime.get_scheduler_options();
         let mut ys = Scheduler::new(&scheduler_opts);
-        for mp in port.iter().skip(1) {
+        for mp in port.iter() {
             ys.maybe_yield(&scheduler_opts)
                 .map_err(|e| SbroadError::Other(e.to_smolstr()))?;
             vtable.write_all(mp).map_err(|e| {
@@ -1744,11 +1757,13 @@ pub fn build_delete_args<'t>(
     Ok(delete_tuple)
 }
 
-/// Writes the column metadata of the subtree `top_id` to `port`.
+/// Writes the column metadata of the subtree `top_id` to `port` if
+/// `write_metadata` is set.
 pub fn port_write_metadata_for_top<'p>(
     port: &mut impl Port<'p>,
     ex_plan: &ExecutionPlan,
     top_id: NodeId,
+    write_metadata: bool,
 ) -> Result<(), SbroadError> {
     let ir = ex_plan.get_ir_plan();
     if ir.get_relation_node(top_id)?.is_dml() || ir.is_raw_explain() {
@@ -1758,7 +1773,7 @@ pub fn port_write_metadata_for_top<'p>(
             "Failed to get metadata from execution plan".into(),
         ));
     }
-    if !ex_plan.must_write_result_metadata() {
+    if !write_metadata {
         return Ok(());
     }
     // `write_metadata` walks the columns twice and the column types are
@@ -1771,7 +1786,7 @@ pub fn port_write_metadata_for_top<'p>(
         let column = column?;
         metadata.push((column.name, metadata_type_name(column.r#type)));
     }
-    write_metadata(
+    encode::write_metadata(
         port,
         metadata
             .iter()
@@ -1786,13 +1801,14 @@ pub fn empty_plan_write_for_top<'p>(
     port: &mut impl Port<'p>,
     plan: &ExecutionPlan,
     top_id: NodeId,
+    write_metadata: bool,
 ) -> Result<(), SbroadError> {
     let top = plan.get_ir_plan().get_relation_node(top_id)?;
     match top.is_dml() {
         true => {
             port.add_mp(b"\xcc\x00".as_ref());
         }
-        false => port_write_metadata_for_top(port, plan, top_id)?,
+        false => port_write_metadata_for_top(port, plan, top_id, write_metadata)?,
     }
     Ok(())
 }

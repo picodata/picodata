@@ -76,10 +76,6 @@ pub struct ExecutionPlan {
     /// Such motions are rendered and traversed as leaves without mutating the IR
     /// motion node.
     unlinked_motions: Vec<NodeId>,
-    /// Whether the dispatch of the top writes the metadata tuple before the
-    /// rows of the result. iproto clients read it; pgproto has the describe
-    /// and reads the rows only.
-    must_write_result_metadata: bool,
     /// A deadline set by the caller, which can only make the default query
     /// timeout shorter.
     deadline: Option<Instant>,
@@ -353,23 +349,8 @@ impl ExecutionPlan {
             bucket_filter: None,
             skips_global_reads: false,
             unlinked_motions: Vec::new(),
-            must_write_result_metadata: true,
             deadline: None,
         }
-    }
-
-    /// Whether the dispatch of the top writes the metadata tuple into the
-    /// result port before the rows.
-    #[must_use]
-    pub fn must_write_result_metadata(&self) -> bool {
-        self.must_write_result_metadata
-    }
-
-    /// The result port of the top gets the rows only. Set it before the top
-    /// dispatch and after the motions are materialized: a materialized motion
-    /// reads its own port with the metadata tuple first.
-    pub fn skip_result_metadata(&mut self) {
-        self.must_write_result_metadata = false;
     }
 
     pub fn deadline(&self) -> Option<Instant> {

@@ -1368,6 +1368,7 @@ impl Vshard for RouterRuntimeMock {
         sub_plan: &ExecutionPlan,
         top_id: NodeId,
         buckets: &Buckets,
+        _write_metadata: bool,
         port: &mut impl Port<'p>,
     ) -> Result<(), SbroadError> {
         mock_dispatch(self, sub_plan, top_id, buckets, port)?;
@@ -1380,6 +1381,7 @@ impl Vshard for RouterRuntimeMock {
         top_id: NodeId,
         buckets: &Buckets,
         _custom: bool,
+        _write_metadata: bool,
         port: &mut impl Port<'p>,
     ) -> Result<(), SbroadError> {
         mock_dispatch(self, sub_plan, top_id, buckets, port)?;

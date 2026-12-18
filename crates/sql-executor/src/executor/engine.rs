@@ -477,6 +477,9 @@ pub trait Vshard: Sharding {
     /// part that one replicaset reads. `buckets` is never an empty exact set:
     /// `dispatch_routed` handles it before this call.
     ///
+    /// `write_metadata` tells whether the column metadata goes into `port`
+    /// before the rows.
+    ///
     /// # Errors
     /// - Execution errors
     fn exec_ir_on_buckets<'p>(
@@ -485,6 +488,7 @@ pub trait Vshard: Sharding {
         top_id: NodeId,
         buckets: &Buckets,
         custom: bool,
+        write_metadata: bool,
         port: &mut impl Port<'p>,
     ) -> Result<(), SbroadError>;
 
@@ -499,6 +503,7 @@ pub trait Vshard: Sharding {
         sub_plan: &ExecutionPlan,
         top_id: NodeId,
         buckets: &Buckets,
+        write_metadata: bool,
         port: &mut impl Port<'p>,
     ) -> Result<(), SbroadError>;
 

@@ -372,15 +372,13 @@ where
             };
             self.enforce_forward_option(&buckets)?;
 
-            if !self.write_metadata {
-                self.exec_plan.skip_result_metadata();
-            }
             return dispatch_block(
                 self.coordinator,
                 &self.exec_plan,
                 block,
                 &buckets,
                 global_txn_tables.as_deref(),
+                self.write_metadata,
                 port,
             );
         }
@@ -430,16 +428,12 @@ where
         }
 
         let query_num = self.exec_plan.get_vtables().len();
-        // The motions are materialized above; only the top is dispatched
-        // into the result port.
-        if !self.write_metadata {
-            self.exec_plan.skip_result_metadata();
-        }
         dispatch_impl(
             self.coordinator,
             &mut self.exec_plan,
             top_id,
             &buckets,
+            self.write_metadata,
             port,
         )
         .map_err(|err| match err.kind() {

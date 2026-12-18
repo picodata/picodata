@@ -790,6 +790,7 @@ impl Vshard for Tier {
         top_id: NodeId,
         buckets: &Buckets,
         custom: bool,
+        write_metadata: bool,
         port: &mut impl Port<'p>,
     ) -> Result<(), SbroadError> {
         plan_dispatch(
@@ -800,6 +801,7 @@ impl Vshard for Tier {
             top_id,
             buckets,
             custom,
+            write_metadata,
         )
     }
 
@@ -808,10 +810,11 @@ impl Vshard for Tier {
         sub_plan: &ExecutionPlan,
         top_id: NodeId,
         buckets: &Buckets,
+        write_metadata: bool,
         port: &mut impl Port<'p>,
     ) -> Result<(), SbroadError> {
         let runtime = StorageRuntime::new();
-        runtime.exec_ir_on_any_node(sub_plan, top_id, buckets, port)?;
+        runtime.exec_ir_on_any_node(sub_plan, top_id, buckets, write_metadata, port)?;
         Ok(())
     }
 
