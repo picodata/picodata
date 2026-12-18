@@ -148,8 +148,7 @@ pub async fn do_action(
 
             state
                 .borrow_mut()
-                .progress_sender
-                .get_mut(&target_replicaset)
+                .sender_progress(&target_replicaset)
                 .expect("is set in update_progress_trackers")
                 .confirmed_active = Some(rpc.range);
         }
@@ -184,8 +183,7 @@ pub async fn do_action(
                     Ok(resp) if resp.still_refed.is_empty() => {
                         state
                             .borrow_mut()
-                            .progress_sender
-                            .get_mut(&target_replicaset)
+                            .sender_progress(&target_replicaset)
                             .expect("is set in update_progress_trackers")
                             .confirm_no_read_refs(rpc.range.clone(), replica_name);
                     }
@@ -266,8 +264,7 @@ pub async fn do_action(
             platform.do_cas(applied, state_updates, cas_timeout)?;
             state
                 .borrow_mut()
-                .progress_sender
-                .get_mut(&target_replicaset)
+                .sender_progress(&target_replicaset)
                 .expect("must")
                 .saved_offset = next_offset;
         }

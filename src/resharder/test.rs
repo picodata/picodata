@@ -1173,6 +1173,95 @@ fn simulation_master_switchover_random() {
 // trace determinism
 ////////////////////////////////////////////////////////////////////////////////
 
+/// Initialization alone never makes a sender choose between multiple targets.
+/// Leave three ranges pending at once, in a different order from target names.
+/// A randomly seeded progress map used to change which RPC went out first,
+/// even though the simulation's own RNG was seeded identically on every run.
+fn check_multi_target_cleanup_determinism(restart_sender: bool) {
+    let run = || {
+        let cluster = setup_by_spec(
+            1770229753053208,
+            &[(
+                "storage",
+                12,
+                &[
+                    ("a", (2, "a_1"), &[], full_range(12)),
+                    ("b", (3, "b_1"), &[], no_buckets()),
+                    ("c", (4, "c_1"), &[], no_buckets()),
+                    ("d", (5, "d_1"), &[], no_buckets()),
+                ],
+            )],
+        );
+        for name in cluster.instance_names() {
+            request_resharding_status(&cluster, &name, ReshardingStatus::Initialize);
+        }
+        run_until_converged(&cluster);
+
+        for (target, range) in [("d", 1..=2), ("b", 3..=4), ("c", 5..=6)] {
+            commit_sent_bucket_range(&cluster, "storage", "a", target, range);
+            catch_up_on_raft_log(&cluster);
+        }
+        for name in cluster.instance_names() {
+            request_resharding_status(&cluster, &name, ReshardingStatus::Resharding);
+        }
+        if restart_sender {
+            // Rebuild progress from _pico_bucket while all targets are still pending.
+            run_until_last_action(
+                &cluster,
+                "a_1",
+                ReshardingActionKind::BumpGlobalBucketStateVersion,
+            );
+            crash_instance(&cluster, "a_1");
+            restart_instance(&cluster, "a_1");
+            request_resharding_status(&cluster, "a_1", ReshardingStatus::Resharding);
+        }
+        run_until_converged(&cluster);
+        assert_bucket_partition(&cluster, "storage", 12);
+
+        let trace = cluster.trace.borrow();
+        let targets: Vec<_> = trace
+            .iter()
+            .filter_map(|action| match action {
+                PretendAction::DeliverRpc {
+                    instance,
+                    proc_name,
+                    ..
+                } if *proc_name == proc_name!(proc_resharding_confirm_active) => {
+                    Some(instance.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        for target in ["b_1", "c_1", "d_1"] {
+            assert!(
+                targets.iter().any(|name| name == target),
+                "missing {target}: {targets:?}"
+            );
+        }
+        (targets, trace.clone())
+    };
+
+    let (targets, trace) = run();
+    for i in 1..5 {
+        let (next_targets, next_trace) = run();
+        assert_eq!(
+            targets, next_targets,
+            "cleanup target order changed on rerun {i}"
+        );
+        assert_eq!(trace, next_trace, "cleanup trace changed on rerun {i}");
+    }
+}
+
+#[::tarantool::test]
+fn simulation_multi_target_cleanup_is_deterministic() {
+    check_multi_target_cleanup_determinism(false);
+}
+
+#[::tarantool::test]
+fn simulation_multi_target_cleanup_is_deterministic_after_sender_restart() {
+    check_multi_target_cleanup_determinism(true);
+}
+
 /// The determinism seal: the same seed must produce the same action trace and
 /// the same final state, every time. Everything else in this file is only
 /// worth anything if this holds.

@@ -167,8 +167,7 @@ pub fn plan_resharding_sender_action(
 ) -> Result<ReshardingAction> {
     let mut state_mut = state.borrow_mut();
     let progress = state_mut
-        .progress_sender
-        .get_mut(&*pending.target_replicaset.name)
+        .sender_progress(&pending.target_replicaset.name)
         .expect("inserted in update_progress_trackers");
 
     //

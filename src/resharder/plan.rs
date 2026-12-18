@@ -240,15 +240,17 @@ fn update_progress_trackers(
         }
     }
 
-    state.progress_sender.retain(|target_replicaset, progress| {
-        if left_to_send_by_target.contains_key(target_replicaset) {
-            // Still have work to do
-            return true;
-        }
+    state
+        .progress_sender
+        .retain(|(target_replicaset, progress)| {
+            if left_to_send_by_target.contains_key(target_replicaset) {
+                // Still have work to do
+                return true;
+            }
 
-        tlog!(Info, "removing progress_sender {progress:?}");
-        false
-    });
+            tlog!(Info, "removing progress_sender {progress:?}");
+            false
+        });
 
     for (&target, &left_to_send) in &left_to_send_by_target {
         let target_replicaset = topology_ref
@@ -257,7 +259,7 @@ fn update_progress_trackers(
 
         let mut do_reset_progress = true;
 
-        if let Some(progress) = state.progress_sender.get_mut(target) {
+        if let Some(progress) = state.sender_progress(target) {
             if progress.master_change_counter == target_replicaset.master_change_counter {
                 progress.left_to_send = left_to_send;
                 do_reset_progress = false;
@@ -267,7 +269,7 @@ fn update_progress_trackers(
         }
 
         if do_reset_progress {
-            state.progress_sender.insert(
+            state.replace_sender_progress(
                 target.clone(),
                 ReshardingSenderProgress {
                     target_replicaset_name: target.clone(),

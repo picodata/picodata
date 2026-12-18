@@ -15,7 +15,6 @@ use crate::util::NoYieldsRefCell;
 use crate::Result;
 use ::tarantool::fiber::r#async::watch;
 use smol_str::SmolStr;
-use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 use tarantool::error::BoxError;
@@ -277,8 +276,10 @@ pub struct ResharderLoopState {
     pub last_handled_replicaset: Option<SmolStr>,
 
     /// A mapping from replicaset names to the trackers describing the progress
-    /// of buckets we need to send them
-    pub progress_sender: HashMap<SmolStr, ReshardingSenderProgress>,
+    /// of buckets we need to send them.
+    ///
+    /// Array is sorted by replicaset name for simulation stability.
+    pub progress_sender: Vec<(SmolStr, ReshardingSenderProgress)>,
 
     pub confirmed_no_receiving_in_progress_at_version: u64,
 
@@ -289,6 +290,38 @@ pub struct ResharderLoopState {
     /// If resharder_loop's iteration resulted in an error, it's value is
     /// stored here.
     pub last_error: Option<BoxError>,
+}
+
+impl ResharderLoopState {
+    pub fn replace_sender_progress(
+        &mut self,
+        key: SmolStr,
+        value: ReshardingSenderProgress,
+    ) -> Option<ReshardingSenderProgress> {
+        match self.progress_sender.binary_search_by(|(k, _)| k.cmp(&key)) {
+            Ok(found_at) => {
+                let (_, old_v) =
+                    std::mem::replace(&mut self.progress_sender[found_at], (key, value));
+                Some(old_v)
+            }
+            Err(insert_at) => {
+                self.progress_sender.insert(insert_at, (key, value));
+                None
+            }
+        }
+    }
+
+    pub fn sender_progress<'a>(
+        &'a mut self,
+        key: &str,
+    ) -> Option<&'a mut ReshardingSenderProgress> {
+        let found_at = self
+            .progress_sender
+            .binary_search_by(|(k, _)| (**k).cmp(key))
+            .ok()?;
+        let (_, value) = &mut self.progress_sender[found_at];
+        Some(value)
+    }
 }
 
 ////////////////////////////////////////////////////////////////////////////////
