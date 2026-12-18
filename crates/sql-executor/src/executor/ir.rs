@@ -785,33 +785,26 @@ impl ExecutionPlan {
     /// This is a bit tricky for DML.
     /// If plan is cacheable, it never returns `None`.
     pub fn get_plan_id_target(&self) -> Result<Option<NodeId>, SbroadError> {
-        let query_type = self.query_type()?;
         let ir = self.get_ir_plan();
         let top_id = ir.get_top()?;
-
-        let node_id = match query_type {
-            QueryType::DQL => Some(top_id),
-            QueryType::DML => {
-                let top = ir.get_relation_node(top_id)?;
-                let top_children = ir.children(top_id);
-                if matches!(top, Relational::Delete(_)) && top_children.is_empty() {
-                    Some(top_id)
-                } else {
-                    let child_id = top_children[0];
-                    if let Relational::Motion(Motion {
-                        policy: MotionPolicy::Local | MotionPolicy::LocalSegment { .. },
-                        ..
-                    }) = ir.get_relation_node(child_id)?
-                    {
-                        self.effective_motion_subtree_root(child_id)?
-                    } else {
-                        None
-                    }
-                }
-            }
-        };
-
-        Ok(node_id)
+        let top = ir.get_relation_node(top_id)?;
+        if !top.is_dml() {
+            return Ok(Some(top_id));
+        }
+        let top_children = ir.children(top_id);
+        if matches!(top, Relational::Delete(_)) && top_children.is_empty() {
+            return Ok(Some(top_id));
+        }
+        let child_id = top_children[0];
+        if let Relational::Motion(Motion {
+            policy: MotionPolicy::Local | MotionPolicy::LocalSegment { .. },
+            ..
+        }) = ir.get_relation_node(child_id)?
+        {
+            self.effective_motion_subtree_root(child_id)
+        } else {
+            Ok(None)
+        }
     }
 
     /// Calculates the plan id for the effective subtree and selects it.
@@ -1090,17 +1083,5 @@ impl ExecutionPlan {
             Entity::Relational,
             Some("invalid motion".into()),
         ))
-    }
-
-    /// # Errors
-    /// - execution plan is invalid
-    pub fn query_type(&self) -> Result<QueryType, SbroadError> {
-        let top_id = self.get_ir_plan().get_top()?;
-        let top = self.get_ir_plan().get_relation_node(top_id)?;
-        if top.is_dml() {
-            Ok(QueryType::DML)
-        } else {
-            Ok(QueryType::DQL)
-        }
     }
 }

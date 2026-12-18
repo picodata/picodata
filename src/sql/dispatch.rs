@@ -433,7 +433,12 @@ pub(crate) fn plan_dispatch<'p>(
     write_metadata: bool,
 ) -> SqlResult<()> {
     let deadline = Instant::now_fiber().saturating_add(DEFAULT_QUERY_TIMEOUT);
-    let query_type = query_type_for_top(ex_plan, top_id)?;
+    // The subtree of a motion is DQL also under a DML top.
+    let query_type = if ex_plan.get_ir_plan().get_relation_node(top_id)?.is_dml() {
+        QueryType::DML
+    } else {
+        QueryType::DQL
+    };
     // DML always runs on the leader: the read preference is an option of DQL.
     let read_preference = match query_type {
         QueryType::DQL => effective_read_preference(ex_plan)?,
@@ -1098,15 +1103,6 @@ fn decode_local_dml_row_count(mp: &[u8]) -> SqlResult<u64> {
             "failed to decode local DML affected row count: {e}"
         ))
     })
-}
-
-fn query_type_for_top(ex_plan: &ExecutionPlan, top_id: NodeId) -> SqlResult<QueryType> {
-    let top = ex_plan.get_ir_plan().get_relation_node(top_id)?;
-    if top.is_dml() {
-        Ok(QueryType::DML)
-    } else {
-        Ok(QueryType::DQL)
-    }
 }
 
 pub(crate) fn build_cache_miss_dql_packet(request_id: &str, plan_id: u64) -> SqlResult<Tuple> {
