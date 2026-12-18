@@ -18,7 +18,7 @@ use crate::traft::node;
 use crate::traft::node::Node;
 use crate::{tlog, traft, warn_or_panic};
 use abi_stable::derive_macro_reexports::{RErr, RResult, RSlice};
-use abi_stable::std_types::RStr;
+use abi_stable::std_types::{RHashMap, RStr, RString};
 use picodata_plugin::background::FfiBackgroundJobCancellationToken;
 use picodata_plugin::error_code::ErrorCode::PluginError as PluginErrorCode;
 use picodata_plugin::metrics::FfiMetricsHandler;
@@ -418,6 +418,51 @@ impl PluginManager {
         Ok((plugin_def, service_defs))
     }
 
+    /// Validate the migration context of a plugin.
+    ///
+    /// If the plugin is not loaded, it is loaded without services only for
+    /// this call. The loaded state is not inserted into the map.
+    pub fn validate_migration_context(
+        &self,
+        ident: &PluginIdentifier,
+        context: RHashMap<RString, RString>,
+    ) -> Result<()> {
+        let loaded;
+        let validator = match self.get_plugin_migration_context_validator(ident) {
+            Ok(validator) => validator,
+            Err(_) => {
+                let node = node::global().expect("node must be already initialized");
+                let plugin_def = node
+                    .storage
+                    .plugins
+                    .get(ident)
+                    .expect("storage should not fail")
+                    .ok_or_else(|| PluginNotFound(ident.clone()))?;
+                // Load no services: only the validator is necessary.
+                loaded = self.try_load_inner(&plugin_def, &[])?;
+                loaded.migration_context_validator.clone()
+            }
+        };
+
+        // `validator` is dropped before `loaded`, which owns the library.
+        if validator.validate(context).is_err() {
+            let error = BoxError::last();
+            tlog!(
+                Error,
+                "migration context validation for plugin `{ident}` failed: {error}"
+            );
+            return Err(PluginError::Tarantool(
+                BoxError::new(
+                    PluginErrorCode,
+                    format!("migration context validation for plugin `{ident}` failed: {error}"),
+                )
+                .into(),
+            ));
+        }
+
+        Ok(())
+    }
+
     /// Check the possibility of loading plugin into instance.
     /// Doesn't create an instances of plugin services and doesn't call any events.
     ///
@@ -427,10 +472,6 @@ impl PluginManager {
         let plugin_def = manifest.plugin_def();
         let service_defs = manifest.service_defs();
         self.try_load_inner_dry_run(&plugin_def, &service_defs)
-    }
-
-    pub fn is_plugin_loaded(&self, plugin_ident: &PluginIdentifier) -> bool {
-        self.plugins.lock().contains_key(&plugin_ident.name)
     }
 
     /// Load and start all enabled plugins and services that must be loaded.
@@ -1203,15 +1244,6 @@ impl PluginManager {
         }
 
         None
-    }
-
-    pub fn get_migration_context_validator(
-        &self,
-        plugin_ident: &PluginIdentifier,
-    ) -> Option<Rc<MigrationContextValidatorBox>> {
-        let plugins = self.plugins.lock();
-        let plugin = plugins.get(&plugin_ident.name)?;
-        Some(plugin.migration_context_validator.clone())
     }
 }
 

@@ -1572,6 +1572,32 @@ def test_plugin_double_config_update(cluster: Cluster):
     Retriable().call(lambda: plugin_ref.assert_cb_called(_PLUGIN_SERVICES[0], "on_config_change", 4, i1, i2))
 
 
+def test_config_change_after_migrate_is_not_applied(cluster: Cluster):
+    # MIGRATE TO loads the plugin to validate the migration context, but it
+    # must not register the plugin with the plugin manager, because none of
+    # its services have been started. So a later config change must not call
+    # on_config_change.
+    i1 = cluster.add_instance(wait_online=True)
+
+    # This plugin is enabled only to give a barrier for the async events.
+    barrier_ref = PluginReflection.default(i1)
+    i1.sql(f"CREATE PLUGIN {_PLUGIN} {_PLUGIN_VERSION_1}")
+    i1.sql(f"ALTER PLUGIN {_PLUGIN} {_PLUGIN_VERSION_1} ADD SERVICE testservice_1 TO TIER {_DEFAULT_TIER}")
+    i1.sql(f"ALTER PLUGIN {_PLUGIN} {_PLUGIN_VERSION_1} ENABLE", timeout=_3_SEC)
+
+    plugin = "testplug_w_migration"
+    i1.sql(f"CREATE PLUGIN {plugin} 0.1.0")
+    i1.sql(f"ALTER PLUGIN {plugin} 0.1.0 ADD SERVICE testservice_2 TO TIER {_DEFAULT_TIER}")
+    i1.sql(f"ALTER PLUGIN {plugin} MIGRATE TO 0.1.0", timeout=10)
+    i1.sql(f"ALTER PLUGIN {plugin} 0.1.0 SET testservice_2.foo = '1'")
+
+    # One fiber handles the async events in order. When the event of this
+    # update is applied, the event of the update above is applied too.
+    i1.sql(f"ALTER PLUGIN {_PLUGIN} {_PLUGIN_VERSION_1} SET testservice_1.bar = '102'")
+    Retriable().call(lambda: barrier_ref.assert_config("testservice_1", {**_DEFAULT_CFG, "bar": 102}, i1))
+    PluginReflection.assert_cb_called("testservice_2", "on_config_change", 0, i1)
+
+
 def test_error_on_config_update(cluster: Cluster):
     i1, i2 = cluster.deploy(instance_count=2)
     plugin_ref = PluginReflection.default(i1, i2)
