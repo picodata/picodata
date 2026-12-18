@@ -86,6 +86,16 @@ where
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let deadline = self.deadline;
 
+        // The wakeup conditions set before the future is polled, so that an
+        // expired future does not leave its own ones behind.
+        let saved = deadline.map(|_| {
+            // SAFETY: This is safe as long as the `Context` really is the
+            // `ContextExt`. It's always true within provided `block_on` async
+            // runtime.
+            let cx = unsafe { ContextExt::as_context_ext(cx) };
+            (cx.deadline, cx.coio_wait)
+        });
+
         // First, try polling the future
         if let Poll::Ready(v) = self.pin_get_future().poll(cx) {
             return Poll::Ready(v.map_err(Error::Failed));
@@ -95,6 +105,14 @@ where
         // in the context.
         match deadline {
             Some(deadline) if fiber::clock() >= deadline => {
+                // The caller drops the future, which may close the descriptor
+                // it waits for. `block_on` must not wait for it then.
+                if let Some((saved_deadline, saved_wait)) = saved {
+                    // SAFETY: Same as above.
+                    let cx = unsafe { ContextExt::as_context_ext(cx) };
+                    cx.deadline = saved_deadline;
+                    cx.coio_wait = saved_wait;
+                }
                 Poll::Ready(Err(Error::Expired)) // expired
             }
             Some(deadline) => {
@@ -137,11 +155,13 @@ impl<T> IntoTimeout for T where T: Future + Sized {}
 #[cfg(feature = "internal_test")]
 mod tests {
     use super::*;
+    use crate::ffi::tarantool as ffi;
     use crate::fiber;
     use crate::fiber::check_yield;
     use crate::fiber::r#async::{oneshot, RecvError};
     use crate::fiber::YieldResult::{DidntYield, Yielded};
     use crate::test::util::ok;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     use std::time::Duration;
 
     const _0_SEC: Duration = Duration::ZERO;
@@ -259,6 +279,46 @@ mod tests {
         assert_eq!(
             check_yield(|| fiber::block_on(deadline(in_10_millis, rx))),
             Yielded(Err(Error::Expired))
+        );
+    }
+
+    #[crate::test(tarantool = "crate")]
+    fn expired_future_leaves_no_wait_on_descriptor() {
+        // Nobody writes to the pipe, so its read end never becomes readable.
+        let mut fds = [0; 2];
+        // SAFETY: `fds` has room for both ends of the pipe.
+        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+        // SAFETY: the pipe has just been opened, nothing else owns its ends.
+        let (read_end, _write_end) =
+            unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
+        let read_fd = read_end.as_raw_fd();
+
+        let (res, elapsed, sender) = fiber::block_on(async {
+            let wait_pipe = std::future::poll_fn(|cx| {
+                // SAFETY: the future is polled by `block_on`.
+                unsafe { ContextExt::set_coio_wait(cx, read_fd, ffi::CoIOFlags::READ) };
+                Poll::<std::result::Result<(), ()>>::Pending
+            });
+            let res = wait_pipe.timeout(Duration::from_millis(10)).await;
+            assert_eq!(res, Err(Error::Expired));
+
+            // The sender wakes this fiber through the waker. Had the expired
+            // future left its wait on the pipe, the fiber would wait for the
+            // pipe until the timeout instead.
+            let (tx, rx) = oneshot::channel::<i32>();
+            let sender = fiber::start(move || {
+                fiber::sleep(Duration::from_millis(10));
+                tx.send(1).unwrap();
+            });
+            let started = fiber::clock();
+            let res = rx.timeout(Duration::from_secs(2)).await;
+            (res, fiber::clock().duration_since(started), sender)
+        });
+        sender.join();
+        assert_eq!(res, Ok(1));
+        assert!(
+            elapsed < Duration::from_secs(1),
+            "woke up after {elapsed:?}"
         );
     }
 }

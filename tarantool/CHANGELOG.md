@@ -47,6 +47,12 @@
   future is dropped before it is. Before, the socket was left open, so
   `network::client::Client` leaked a file descriptor on every connection
   attempt to a host that does not answer, e.g. one that is down.
+- `fiber::async::timeout::Timeout` no longer leaves behind the wait for a file
+  descriptor of the future that expired. Before, if the caller awaited
+  something else right away, `fiber::block_on` kept waiting for the
+  descriptor of the dropped future: the fiber missed wakeups until the
+  descriptor became ready, and a debug build of tarantool aborted if the
+  descriptor was closed.
 
 # [12.0.0] Dec 14 2026
 
