@@ -1598,6 +1598,104 @@ def test_config_change_after_migrate_is_not_applied(cluster: Cluster):
     PluginReflection.assert_cb_called("testservice_2", "on_config_change", 0, i1)
 
 
+def test_config_update_of_other_version_is_not_applied(cluster: Cluster):
+    # Regression test for #3366: the config of a version that is not enabled
+    # must not go to the running services of the enabled version.
+    i1 = cluster.add_instance(wait_online=True)
+    plugin_ref = PluginReflection.default(i1)
+
+    i1.sql(f"CREATE PLUGIN {_PLUGIN} {_PLUGIN_VERSION_1}")
+    for service in _PLUGIN_SERVICES:
+        i1.sql(f"ALTER PLUGIN {_PLUGIN} {_PLUGIN_VERSION_1} ADD SERVICE {service} TO TIER {_DEFAULT_TIER}")
+    i1.sql(f"ALTER PLUGIN {_PLUGIN} {_PLUGIN_VERSION_1} ENABLE", timeout=_3_SEC)
+    i1.sql(f"CREATE PLUGIN {_PLUGIN} {_PLUGIN_VERSION_2}")
+
+    i1.sql(f"ALTER PLUGIN {_PLUGIN} {_PLUGIN_VERSION_2} SET testservice_1.bar = '555'")
+    # One fiber handles the async events in order. When the event of this
+    # update is applied, the event of the update above is applied too.
+    i1.sql(f"ALTER PLUGIN {_PLUGIN} {_PLUGIN_VERSION_1} SET testservice_2.foo = '1'")
+    Retriable().call(lambda: plugin_ref.assert_config("testservice_2", {"foo": 1}, i1))
+
+    # The SET on 0.2.0 changed only the config of 0.2.0.
+    plugin_ref.assert_config("testservice_1", _DEFAULT_CFG, i1)
+    plugin_ref_v2 = PluginReflection(_PLUGIN, _PLUGIN_VERSION_2, _PLUGIN_SERVICES, [i1])
+    plugin_ref_v2.assert_in_table_config("testservice_1", {**_DEFAULT_CFG, "bar": 555}, i1)
+
+
+def test_disable_of_other_version_does_not_stop_enabled_plugin(cluster: Cluster):
+    # DISABLE of a version that is not enabled must not stop the running
+    # services of another version of the same plugin.
+    i1 = cluster.add_instance(wait_online=True)
+    plugin_ref = PluginReflection.default(i1)
+
+    i1.sql(f"CREATE PLUGIN {_PLUGIN} {_PLUGIN_VERSION_1}")
+    i1.sql(f"ALTER PLUGIN {_PLUGIN} {_PLUGIN_VERSION_1} ADD SERVICE testservice_1 TO TIER {_DEFAULT_TIER}")
+    i1.sql(f"ALTER PLUGIN {_PLUGIN} {_PLUGIN_VERSION_1} ENABLE", timeout=_3_SEC)
+    i1.sql(f"CREATE PLUGIN {_PLUGIN} {_PLUGIN_VERSION_2}")
+
+    # This plugin is enabled only to give a barrier for the async events.
+    barrier = "testplug_w_migration"
+    barrier_ref = PluginReflection(barrier, "0.1.0", ["testservice_2"], [i1])
+    i1.sql(f"CREATE PLUGIN {barrier} 0.1.0")
+    i1.sql(f"ALTER PLUGIN {barrier} 0.1.0 ADD SERVICE testservice_2 TO TIER {_DEFAULT_TIER}")
+    i1.sql(f"ALTER PLUGIN {barrier} MIGRATE TO 0.1.0", timeout=10)
+    i1.sql(f"ALTER PLUGIN {barrier} 0.1.0 ENABLE", timeout=10)
+
+    i1.sql(f"ALTER PLUGIN {_PLUGIN} {_PLUGIN_VERSION_2} DISABLE")
+
+    # One fiber handles the async events in order. When the event of this
+    # update is applied, the event of the DISABLE above is applied too.
+    i1.sql(f"ALTER PLUGIN {barrier} 0.1.0 SET testservice_2.foo = '1'")
+    Retriable().call(lambda: barrier_ref.assert_config("testservice_2", {"foo": 1}, i1))
+    plugin_ref.assert_cb_called("testservice_1", "on_stop", 0, i1)
+
+
+def test_leader_change_during_enable_skips_plugin(cluster: Cluster):
+    # ENABLE puts the plugin into the plugin manager before the enable is
+    # committed. Until then, a raft leader change must not call the
+    # callbacks of the plugin.
+    plugin = _PLUGIN_ON_CLUSTER_LEADER_CHANGE
+    service = _SERVICE_ON_CLUSTER_LEADER_CHANGE
+    i1, i2, i3 = cluster.deploy(instance_count=3)
+    assert i1.raft_leader_id() == i1.raft_id
+
+    # This plugin is enabled only to give a barrier for the async events.
+    barrier_ref = PluginReflection(_PLUGIN, _PLUGIN_VERSION_1, ["testservice_1"], [i1, i2])
+    i1.sql(f"CREATE PLUGIN {_PLUGIN} {_PLUGIN_VERSION_1}")
+    i1.sql(f"ALTER PLUGIN {_PLUGIN} {_PLUGIN_VERSION_1} ADD SERVICE testservice_1 TO TIER {_DEFAULT_TIER}")
+    i1.sql(f"ALTER PLUGIN {_PLUGIN} {_PLUGIN_VERSION_1} ENABLE", timeout=_3_SEC)
+
+    i1.sql(f"CREATE PLUGIN {plugin} 0.1.0")
+    i1.sql(f"ALTER PLUGIN {plugin} 0.1.0 ADD SERVICE {service} TO TIER {_DEFAULT_TIER}")
+
+    # i3 does not answer, so the ENABLE stays pending after on_start is
+    # called on i1 and i2.
+    assert i3.process
+    os.killpg(i3.process.pid, signal.SIGSTOP)
+    with pytest.raises(TarantoolError, match="timeout"):
+        i1.sql(f"ALTER PLUGIN {plugin} 0.1.0 ENABLE OPTION (TIMEOUT = 1)")
+
+    def check_started(i: Instance):
+        assert i.eval("return _G['on_start_got_raft_leader']") is not None
+
+    for i in (i1, i2):
+        Retriable().call(check_started, i)
+
+    i1.raft_transfer_leadership(i2.raft_id)
+
+    # One fiber handles the async events in order. When the event of this
+    # update is applied, the leader change event is applied too.
+    i2.sql(f"ALTER PLUGIN {_PLUGIN} {_PLUGIN_VERSION_1} SET testservice_1.bar = '102' WAIT APPLIED LOCALLY")
+    Retriable().call(lambda: barrier_ref.assert_config("testservice_1", {**_DEFAULT_CFG, "bar": 102}, i1, i2))
+
+    [[enabled]] = i2.sql("SELECT enabled FROM _pico_plugin WHERE name = ?", plugin)
+    assert enabled is False
+    for i in (i1, i2):
+        assert i.eval("return _G['on_cluster_leader_change_got_raft_leader']") is None
+
+    os.killpg(i3.process.pid, signal.SIGCONT)
+
+
 def test_error_on_config_update(cluster: Cluster):
     i1, i2 = cluster.deploy(instance_count=2)
     plugin_ref = PluginReflection.default(i1, i2)

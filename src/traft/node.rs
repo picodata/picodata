@@ -2178,9 +2178,11 @@ impl NodeImpl {
                     );
                 }
 
-                if let Err(e) = self
-                    .plugin_manager
-                    .add_async_event_to_queue(PluginAsyncEvent::PluginDisabled { name: ident.name })
+                if let Err(e) =
+                    self.plugin_manager
+                        .add_async_event_to_queue(PluginAsyncEvent::PluginDisabled {
+                            ident: ident.clone(),
+                        })
                 {
                     tlog!(Warning, "async plugin event: {e}");
                 }

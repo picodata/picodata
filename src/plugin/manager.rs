@@ -16,7 +16,7 @@ use crate::traft::network::ConnectionPool;
 use crate::traft::network::WorkerOptions;
 use crate::traft::node;
 use crate::traft::node::Node;
-use crate::{tlog, traft, warn_or_panic};
+use crate::{tlog, traft};
 use abi_stable::derive_macro_reexports::{RErr, RResult, RSlice};
 use abi_stable::std_types::{RHashMap, RStr, RString};
 use picodata_plugin::background::FfiBackgroundJobCancellationToken;
@@ -85,8 +85,6 @@ struct PluginState {
     services: PluginServices,
     /// Migration context validator.
     migration_context_validator: PluginMigrationContextValidator,
-    /// Plugin version.
-    version: String,
     /// A handle to the dynamic library from which the service callbacks are loaded.
     _lib: Rc<LibraryWrapper>,
 }
@@ -107,11 +105,11 @@ type BackgroundJobCancellationTokenMap =
     HashMap<ServiceId, Vec<(SmolStr, Rc<FfiBackgroundJobCancellationToken>)>>;
 
 pub struct PluginManager {
-    /// List of pairs (plugin name -> plugin state).
+    /// Map of plugin identifiers to plugin states.
     ///
     /// There are two mutex here to avoid the situation when one long service callback
     /// will block other services.
-    plugins: Rc<fiber::Mutex<HashMap<SmolStr, PluginState>>>,
+    plugins: Rc<fiber::Mutex<HashMap<PluginIdentifier, PluginState>>>,
 
     /// A connection pool for plugin RPC needs.
     pub(crate) pool: ConnectionPool,
@@ -326,7 +324,6 @@ impl PluginManager {
 
         let state = PluginState {
             services: loaded_services.into_iter().map(Rc::new).collect(),
-            version: ident.version.to_string(),
             migration_context_validator: Rc::new(migration_context_validator),
             _lib: lib,
         };
@@ -413,7 +410,7 @@ impl PluginManager {
 
         self.plugins
             .lock()
-            .insert(plugin_def.name.clone(), plugin_state);
+            .insert(plugin_def.identifier(), plugin_state);
 
         Ok((plugin_def, service_defs))
     }
@@ -491,11 +488,11 @@ impl PluginManager {
             for plugin in enabled_plugins {
                 let ident = plugin.into_identifier();
                 // no need to load already loaded plugins
-                if self.plugins.lock().get(&ident.name).is_none() {
+                if self.plugins.lock().get(&ident).is_none() {
                     self.try_enable(&ident)?;
                 }
 
-                items.extend(self.plugins.lock()[&ident.name].services.iter().map(|svc| {
+                items.extend(self.plugins.lock()[&ident].services.iter().map(|svc| {
                     ServiceRouteItem::new_healthy(
                         instance_name.into(),
                         &ident,
@@ -531,10 +528,10 @@ impl PluginManager {
                     tlog!(Error, "plugin {ident} service {service}, apply new plugin configuration error: {e}");
                 }
             }
-            PluginAsyncEvent::PluginDisabled { name } => {
-                let res = self.handle_plugin_disabled(&name);
+            PluginAsyncEvent::PluginDisabled { ident } => {
+                let res = self.handle_plugin_disabled(&ident);
                 if let Err(e) = res {
-                    tlog!(Error, "plugin {name} remove error: {e}");
+                    tlog!(Error, "plugin {ident} remove error: {e}");
                 }
             }
             PluginAsyncEvent::RaftLeaderChanged => {
@@ -552,20 +549,16 @@ impl PluginManager {
     }
 
     /// Call `on_stop` callback at services and remove plugin from managed.
-    fn handle_plugin_disabled(&self, plugin_name: &str) -> traft::Result<()> {
+    fn handle_plugin_disabled(&self, plugin_ident: &PluginIdentifier) -> traft::Result<()> {
         let node = node::global().expect("node must be already initialized");
         let ctx = context_from_node(node);
 
-        let plugin = self.plugins.lock().remove(plugin_name);
+        let plugin = self.plugins.lock().remove(plugin_ident);
 
         if let Some(plugin_state) = plugin {
             // Idempotent no-op if this plugin never had a webui route registered
             #[cfg(feature = "webui")]
-            {
-                let ident =
-                    PluginIdentifier::new(plugin_name.into(), plugin_state.version.as_str().into());
-                crate::http_server::plugin_ui::unregister_plugin_ui_route(&ident);
-            }
+            crate::http_server::plugin_ui::unregister_plugin_ui_route(plugin_ident);
 
             // stop all background jobs and remove metrics first
             self.stop_background_jobs(&plugin_state.services);
@@ -612,7 +605,7 @@ impl PluginManager {
 
             let maybe_service = {
                 let lock = self.plugins.lock();
-                lock.get(&plugin_identity.name)
+                lock.get(plugin_identity)
                     .and_then(|plugin_state| {
                         plugin_state
                             .services
@@ -699,20 +692,16 @@ impl PluginManager {
             let instance_name = node.catalog_cache.my_instance_name();
             let mut routes_to_replace = vec![];
 
-            for (plugin_name, plugin_state) in self.plugins.lock().iter() {
-                let plugin_defs = node.storage.plugins.get_all_versions(plugin_name)?;
-                let mut enabled_plugins: Vec<_> =
-                    plugin_defs.into_iter().filter(|p| p.enabled).collect();
-                let plugin_def = match enabled_plugins.len() {
-                    0 => continue,
-                    1 => enabled_plugins.pop().expect("infallible"),
-                    _ => {
-                        warn_or_panic!("only one plugin should be enabled at a single moment");
-                        enabled_plugins.pop().expect("infallible")
-                    }
-                };
-                let plugin_identity = plugin_def.into_identifier();
-
+            for (plugin_identity, plugin_state) in self.plugins.lock().iter() {
+                // The map can have a plugin that is not enabled: ENABLE adds it
+                // before the enable is committed, and DISABLE removes it after.
+                if !storage
+                    .plugins
+                    .get(plugin_identity)?
+                    .is_some_and(|p| p.enabled)
+                {
+                    continue;
+                }
                 for service in plugin_state.services.iter() {
                     let id = &service.id;
                     context_set_service_info(&mut ctx, service);
@@ -753,7 +742,7 @@ impl PluginManager {
                         // now the route is poisoned
                         routes_to_replace.push(ServiceRouteItem::new_poison(
                             instance_name.into(),
-                            &plugin_identity,
+                            plugin_identity,
                             id.service.clone(),
                         ));
                     } else {
@@ -766,7 +755,7 @@ impl PluginManager {
                             // now the route is healthy
                             routes_to_replace.push(ServiceRouteItem::new_healthy(
                                 instance_name.into(),
-                                &plugin_identity,
+                                plugin_identity,
                                 id.service.clone(),
                             ));
                         }
@@ -799,20 +788,16 @@ impl PluginManager {
             let instance_name = node.catalog_cache.my_instance_name();
             let mut routes_to_replace = vec![];
 
-            for (plugin_name, plugin_state) in self.plugins.lock().iter() {
-                let plugin_defs = node.storage.plugins.get_all_versions(plugin_name)?;
-                let mut enabled_plugins: Vec<_> =
-                    plugin_defs.into_iter().filter(|p| p.enabled).collect();
-                let plugin_def = match enabled_plugins.len() {
-                    0 => continue,
-                    1 => enabled_plugins.pop().expect("infallible"),
-                    _ => {
-                        warn_or_panic!("only one plugin should be enabled at a single moment");
-                        enabled_plugins.pop().expect("infallible")
-                    }
-                };
-                let plugin_identity = plugin_def.into_identifier();
-
+            for (plugin_identity, plugin_state) in self.plugins.lock().iter() {
+                // The map can have a plugin that is not enabled: ENABLE adds it
+                // before the enable is committed, and DISABLE removes it after.
+                if !storage
+                    .plugins
+                    .get(plugin_identity)?
+                    .is_some_and(|p| p.enabled)
+                {
+                    continue;
+                }
                 for service in plugin_state.services.iter() {
                     let id = &service.id;
                     context_set_service_info(&mut ctx, service);
@@ -836,7 +821,7 @@ impl PluginManager {
                                 // now the route is healthy
                                 routes_to_replace.push(ServiceRouteItem::new_healthy(
                                     instance_name.into(),
-                                    &plugin_identity,
+                                    plugin_identity,
                                     id.service.clone(),
                                 ));
                             }
@@ -850,7 +835,7 @@ impl PluginManager {
                             // now the route is poison
                             routes_to_replace.push(ServiceRouteItem::new_poison(
                                 instance_name.into(),
-                                &plugin_identity,
+                                plugin_identity,
                                 id.service.clone(),
                             ));
                         }
@@ -913,7 +898,9 @@ impl PluginManager {
         // add the service to the storage, because the `on_start` may attempt to
         // indirectly reference it through there
         let mut plugins = self.plugins.lock();
-        let plugin = plugins.entry(plugin_def.name).or_insert_with(|| plugin);
+        let plugin = plugins
+            .entry(plugin_ident.clone())
+            .or_insert_with(|| plugin);
 
         #[rustfmt::skip]
         tlog!(Debug, "calling {id}.on_start");
@@ -945,12 +932,9 @@ impl PluginManager {
 
         // remove service from runtime
         let mut plugins = self.plugins.lock();
-        let Some(state) = plugins.get_mut(&plugin_ident.name) else {
+        let Some(state) = plugins.get_mut(plugin_ident) else {
             return;
         };
-        if state.version != plugin_ident.version {
-            return;
-        }
 
         let Some(service_to_del) = state.remove_service(service) else {
             return;
@@ -967,7 +951,7 @@ impl PluginManager {
 
     fn get_plugin_services(&self, plugin_ident: &PluginIdentifier) -> Result<PluginServices> {
         let plugins = self.plugins.lock();
-        let Some(state) = plugins.get(&plugin_ident.name) else {
+        let Some(state) = plugins.get(plugin_ident) else {
             return Err(PluginError::PluginNotFound(plugin_ident.clone()));
         };
         Ok(state.services.clone())
@@ -978,7 +962,7 @@ impl PluginManager {
         plugin_ident: &PluginIdentifier,
     ) -> Result<PluginMigrationContextValidator> {
         let plugins = self.plugins.lock();
-        let Some(state) = plugins.get(&plugin_ident.name) else {
+        let Some(state) = plugins.get(plugin_ident) else {
             return Err(PluginError::PluginNotFound(plugin_ident.clone()));
         };
         Ok(state.migration_context_validator.clone())
@@ -1236,7 +1220,8 @@ impl PluginManager {
 
     pub fn get_service_state(&self, id: &ServiceId) -> Option<Rc<ServiceState>> {
         let plugins = self.plugins.lock();
-        let plugin = plugins.get(id.plugin())?;
+        let ident = PluginIdentifier::new(id.plugin.clone(), id.version.clone());
+        let plugin = plugins.get(&ident)?;
         for service in &plugin.services {
             if &service.id == id {
                 return Some(service.clone());
