@@ -790,34 +790,14 @@ pub fn migration_up(
         return Err(PluginError::PluginNotFound(ident.clone()).into());
     }
 
-    // plugin must be loaded to validate the migration context
-    if !node.plugin_manager.is_plugin_loaded(ident) {
-        node.plugin_manager.try_load(ident)?;
-    }
     // validate the whole migration context
     let migration_context = node.storage.plugin_config.get_migration_context(ident)?;
     let migration_context = migration_context
         .into_iter()
         .map(|(k, v)| (RString::from(k.as_str()), RString::from(v.as_str())))
         .collect();
-    let migration_context_validator = node
-        .plugin_manager
-        .get_migration_context_validator(ident)
-        .expect("we already checked that the plugin exists");
-
-    if migration_context_validator
-        .validate(migration_context)
-        .is_err()
-    {
-        let error = BoxError::last();
-        tlog!(
-            Error,
-            "migration context validation for plugin `{ident}` failed: {error}"
-        );
-        return Err(Error::other(format!(
-            "migration context validation for plugin `{ident}` failed: {error}"
-        )));
-    }
+    node.plugin_manager
+        .validate_migration_context(ident, migration_context)?;
 
     // get manifest for loading of migration files
     let manifest = Manifest::load(ident)?;
