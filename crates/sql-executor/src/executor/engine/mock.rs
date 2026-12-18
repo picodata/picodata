@@ -1371,8 +1371,7 @@ impl Vshard for RouterRuntimeMock {
         _write_metadata: bool,
         port: &mut impl Port<'p>,
     ) -> Result<(), SbroadError> {
-        mock_dispatch(self, sub_plan, top_id, buckets, port)?;
-        Ok(())
+        mock_dispatch(self, sub_plan, top_id, buckets, port)
     }
 
     fn exec_ir_on_buckets<'p>(
@@ -1384,8 +1383,7 @@ impl Vshard for RouterRuntimeMock {
         _write_metadata: bool,
         port: &mut impl Port<'p>,
     ) -> Result<(), SbroadError> {
-        mock_dispatch(self, sub_plan, top_id, buckets, port)?;
-        Ok(())
+        mock_dispatch(self, sub_plan, top_id, buckets, port)
     }
 
     fn exec_block_on_buckets<'p>(

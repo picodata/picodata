@@ -1757,7 +1757,7 @@ pub fn build_delete_args<'t>(
     Ok(delete_tuple)
 }
 
-/// Writes the column metadata of the subtree `top_id` to `port` if
+/// Writes the column metadata of the DQL subtree `top_id` to `port` if
 /// `write_metadata` is set.
 pub fn port_write_metadata_for_top<'p>(
     port: &mut impl Port<'p>,
@@ -1765,17 +1765,10 @@ pub fn port_write_metadata_for_top<'p>(
     top_id: NodeId,
     write_metadata: bool,
 ) -> Result<(), SbroadError> {
-    let ir = ex_plan.get_ir_plan();
-    if ir.get_relation_node(top_id)?.is_dml() || ir.is_raw_explain() {
-        return Err(SbroadError::FailedTo(
-            Action::Get,
-            Some(Entity::Query),
-            "Failed to get metadata from execution plan".into(),
-        ));
-    }
     if !write_metadata {
         return Ok(());
     }
+    let ir = ex_plan.get_ir_plan();
     // `write_metadata` walks the columns twice and the column types are
     // derived lazily, so keep them in a buffer. The buffer is on the stack
     // for up to eight columns, the names borrow from the plan and the type

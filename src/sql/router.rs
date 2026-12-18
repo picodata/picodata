@@ -813,9 +813,7 @@ impl Vshard for Tier {
         write_metadata: bool,
         port: &mut impl Port<'p>,
     ) -> Result<(), SbroadError> {
-        let runtime = StorageRuntime::new();
-        runtime.exec_ir_on_any_node(sub_plan, top_id, buckets, write_metadata, port)?;
-        Ok(())
+        StorageRuntime::new().exec_ir_on_any_node(sub_plan, top_id, buckets, write_metadata, port)
     }
 
     fn exec_block_on_buckets<'p>(
