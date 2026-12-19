@@ -3714,29 +3714,30 @@ def test_set_string_values_in_config(cluster: Cluster):
     set_service_3_test_type(' string with " in the middle ')
     retriable_assert_in_table_config({"test_type": ' string with " in the middle '})
 
-    # string with ' in the middle (invalid json)
+    # one ' in the value ends the SQL literal early: SQL parse error
     with pytest.raises(TarantoolError, match="rule parsing error"):
         set_service_3_test_type('" string with \' in the middle "')
     with pytest.raises(TarantoolError, match="rule parsing error"):
         set_service_3_test_type(" string with ' in the middle ")
 
-    # string with '' in the middle (invalid json)
+    # '' in the SQL literal is one ': the first value is a valid JSON string,
+    # the second is not JSON and is stored as a plain string
     set_service_3_test_type("\" string with '' in the middle \"")
-    retriable_assert_in_table_config({"test_type": " string with '' in the middle "})
+    retriable_assert_in_table_config({"test_type": " string with ' in the middle "})
     set_service_3_test_type(" string with '' in the middle ")
-    retriable_assert_in_table_config({"test_type": " string with '' in the middle "})
+    retriable_assert_in_table_config({"test_type": " string with ' in the middle "})
 
-    # awfully invalid json
+    # one ' in the value ends the SQL literal early: SQL parse error
     with pytest.raises(TarantoolError, match="rule parsing error"):
         set_service_3_test_type(""" "]'['"32+1][[,." """)
     with pytest.raises(TarantoolError, match="rule parsing error"):
         set_service_3_test_type(""" ]'['"32+1][[,. """)
 
-    # a string wrapped with ' (invalid json)
+    # a value wrapped in single ' ends the SQL literal early: SQL parse error
     with pytest.raises(TarantoolError, match="rule parsing error"):
         set_service_3_test_type("' a string wrapped with single quotes '")
 
-    # array of string wrapped with ' (invalid json)
+    # an array with single ' ends the SQL literal early: SQL parse error
     with pytest.raises(TarantoolError, match="rule parsing error"):
         set_service_3_test_type("\"['1', '2']\"")
     with pytest.raises(TarantoolError, match="rule parsing error"):
@@ -3815,6 +3816,47 @@ DROP TABLE author;
         "PluginError",
         "migration.sql:6: no key named bubba found in migration context",
     )
+
+    i1.sql(f'DROP PLUGIN "{plugin}" 0.1.0 WITH DATA')
+
+
+def test_plugin_migration_placeholder_with_single_quotes(cluster: Cluster):
+    """
+    ALTER PLUGIN SET reads '' in its literal as one single quote, and the
+    migration puts the stored text into its own literal as it is.
+    """
+    plugin = "testplug_placeholder_quotes"
+
+    plugin_dir = init_dummy_plugin(cluster, plugin, "0.1.0", migrations=["migration.sql"])
+    (plugin_dir / "migration.sql").write_text(
+        """
+-- pico.UP
+
+CREATE TABLE author (id INTEGER NOT NULL, name TEXT NOT NULL, PRIMARY KEY (id));
+INSERT INTO author VALUES (1, '@_plugin_config.name');
+
+-- pico.DOWN
+DROP TABLE author;
+"""
+    )
+
+    i1 = cluster.add_instance()
+    i1.sql(f'CREATE PLUGIN "{plugin}" 0.1.0')
+
+    # Four quotes in the SET literal are two in the stored value
+    # and one in the migration value.
+    i1.sql(f"""ALTER PLUGIN "{plugin}" 0.1.0 SET migration_context.name = '"a''''b"'""")
+    i1.sql(f'ALTER PLUGIN "{plugin}" MIGRATE TO 0.1.0')
+    assert i1.sql("SELECT name FROM author") == [["a'b"]]
+
+    i1.sql(f'DROP PLUGIN "{plugin}" 0.1.0 WITH DATA')
+
+    # Two quotes in the SET literal are one in the stored value. The
+    # migration literal then ends early, and the migration fails.
+    i1.sql(f'CREATE PLUGIN "{plugin}" 0.1.0')
+    i1.sql(f"""ALTER PLUGIN "{plugin}" 0.1.0 SET migration_context.name = '"a''b"'""")
+    with pytest.raises(TarantoolError, match="rule parsing error"):
+        i1.sql(f'ALTER PLUGIN "{plugin}" MIGRATE TO 0.1.0')
 
     i1.sql(f'DROP PLUGIN "{plugin}" 0.1.0 WITH DATA')
 

@@ -7,6 +7,7 @@
 //! The `mock` feature is always enabled here via the crate's
 //! self-referential dev-dependency.
 
+mod acl;
 mod block_pattern;
 mod distribution;
 mod ir_helpers;

@@ -2551,6 +2551,9 @@ pub(in crate::frontend::sql) fn get_timeout(
     ))
 }
 
+/// Returns the decoded value of the literal: no outer quotes, and
+/// each two single quotes are one single quote.
+/// Do not decode the result again.
 pub(in crate::frontend::sql) fn retrieve_string_literal(
     ast: &AstCore,
     node_id: usize,
@@ -2566,7 +2569,7 @@ pub(in crate::frontend::sql) fn retrieve_string_literal(
         node.rule
     );
 
-    Ok(str_ref[1..str_ref.len() - 1].into())
+    Ok(escape_single_quotes(&str_ref[1..str_ref.len() - 1]))
 }
 
 /// Parse node from which we want to get String value.

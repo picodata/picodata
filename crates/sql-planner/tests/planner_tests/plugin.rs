@@ -208,6 +208,40 @@ fn test_plugin_parsing() {
                 timeout: Timeout::from_secs(12),
             }),
         },
+        // Two single quotes in a literal are one single quote.
+        TestCase {
+            sql: r#"ALTER PLUGIN "abc" 0.1.0 SET "svc1"."key1" = '"it''s me"', "svc2"."key2" = 'a''''b', "svc3"."key3" = '''' option(timeout=12)"#,
+            arena_type: ArenaType::Arena136,
+            expected: PluginOwned::ChangeConfig(ChangeConfig {
+                plugin_name: SmolStr::from("abc"),
+                version: SmolStr::from("0.1.0"),
+                key_value_grouped: vec![
+                    ServiceSettings {
+                        name: SmolStr::from("svc1"),
+                        pairs: vec![SettingsPair {
+                            key: SmolStr::from("key1"),
+                            value: SmolStr::from("\"it's me\""),
+                        }],
+                    },
+                    ServiceSettings {
+                        name: SmolStr::from("svc2"),
+                        pairs: vec![SettingsPair {
+                            key: SmolStr::from("key2"),
+                            value: SmolStr::from("a''b"),
+                        }],
+                    },
+                    ServiceSettings {
+                        name: SmolStr::from("svc3"),
+                        pairs: vec![SettingsPair {
+                            key: SmolStr::from("key3"),
+                            value: SmolStr::from("'"),
+                        }],
+                    },
+                ],
+                wait_applied_globally: true,
+                timeout: Timeout::from_secs(12),
+            }),
+        },
         TestCase {
             sql: r#"ALTER PLUGIN "abc" 0.1.0 SET "svc1"."key1" = 'a', "svc2"."key2" = 'b', "svc3"."key3" = 'c' option(timeout=11)"#,
             arena_type: ArenaType::Arena136,

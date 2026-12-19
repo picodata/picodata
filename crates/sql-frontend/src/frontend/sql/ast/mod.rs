@@ -2030,8 +2030,7 @@ fn parse_create_user_ir(ast: &AstCore, node: &ParseNode) -> Result<CreateUser, S
         match child_node.rule {
             Rule::Identifier => name = Some(parse_identifier(ast, *child_id)?),
             Rule::SingleQuotedString => {
-                let password_literal: SmolStr = retrieve_string_literal(ast, *child_id)?;
-                password = Some(escape_single_quotes(&password_literal));
+                password = Some(retrieve_string_literal(ast, *child_id)?);
             }
             Rule::IfNotExists => if_not_exists = true,
             Rule::WaitAppliedGlobally => wait_applied_globally = true,
@@ -2129,8 +2128,7 @@ fn parse_alter_password_option(
         Rule::Ldap => (SmolStr::default(), AuthMethod::Ldap),
         Rule::Cert => (SmolStr::default(), AuthMethod::Cert),
         Rule::SingleQuotedString => {
-            let password_literal = retrieve_string_literal(ast, *pwd_or_ldap_node_id)?;
-            let password = escape_single_quotes(&password_literal);
+            let password = retrieve_string_literal(ast, *pwd_or_ldap_node_id)?;
             let auth_method =
                 parse_alter_password_auth_method(ast, alter_option_node, pwd_or_ldap_node)?;
             (password, auth_method)
