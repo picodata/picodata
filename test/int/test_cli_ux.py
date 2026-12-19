@@ -310,6 +310,25 @@ testservice_2:
         must_error=True,
     )
 
+    # A YAML value with one single quote: the CLI writes it as `\u0027`
+    # in the SQL statement.
+    check_plugin_schema(
+        instance=inst,
+        username="admin",
+        service_names="testservice_1",
+        plugin_config="""\
+testservice_1:
+    baz: ["it's", "nice"]
+""",
+        expected_values=[
+            ["testplug", "0.1.0", "testservice_1", "bar", 42],
+            ["testplug", "0.1.0", "testservice_1", "baz", ["it's", "nice"]],
+            ["testplug", "0.1.0", "testservice_1", "foo", True],
+            ["testplug", "0.1.0", "testservice_2", "foo", 13],
+        ],
+        expected_output=f"new configuration for plugin '{_PLUGIN}' successfully applied",
+    )
+
 
 def test_lua_completion(cluster: Cluster):
     i1 = cluster.add_instance(wait_online=False)

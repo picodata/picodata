@@ -138,8 +138,12 @@ fn create_update_queries(
         let parameter_changed = !current_equal_to_new(old_parameters, new_key, &new_value);
         if parameter_changed {
             updated_parameters.push(format!("{service_name}.{new_key}"));
+            // The value is JSON, so a single quote can only be in a JSON
+            // string. `\u0027` keeps it out of the SQL literal, and servers
+            // of all versions decode it to one single quote.
             update_queries.push(format!(
-                r#"{query_prefix} "{service_name}"."{new_key}"='{new_value}';"#
+                r#"{query_prefix} "{service_name}"."{new_key}"='{}';"#,
+                new_value.replace('\'', "\\u0027")
             ));
         }
     }
