@@ -1,13 +1,11 @@
-"""BETWEEN split into its halves, pins derived by enrichment and push-down of
-restrictions over values equal in SQL whose hashes put them on different
-replicasets: DECIMAL forms of one number, DOUBLE and DATETIME. Every test
-first checks that the rows it relies on are stored apart."""
+"""Test BETWEEN and predicate propagation for SQL-equal values that can
+hash to different buckets, including DECIMAL, DOUBLE and DATETIME."""
 
 import decimal
 
 import pytest
 
-from conftest import Cluster
+from conftest import Cluster, Instance
 from framework.sql_oracle import multiset, rows_or_error, sqlite_copy, to_sqlite
 
 D = decimal.Decimal
@@ -176,7 +174,7 @@ def test_between_and_pins_against_sqlite(cluster: Cluster):
     assert not bad, "\n".join(bad)
 
 
-# Values equal in SQL whose hashes put them on different replicasets.
+# Each pair compares equal in SQL but hashes to different buckets.
 UNSAFE_FORMS = [
     ("DECIMAL", "1.0", "1.00"),
     # an INT and a DECIMAL literal stored into DOUBLE hash apart
@@ -185,24 +183,32 @@ UNSAFE_FORMS = [
 ]
 
 
-def test_between_keeps_every_form_of_unsafe_types(cluster: Cluster):
-    """The main BETWEEN check over every type whose equal values hash apart."""
-    i1, _ = cluster.deploy(instance_count=2, init_replication_factor=1)
-    for n, (ty, x, y) in enumerate(UNSAFE_FORMS):
-        d, g = f"d{n}", f"g{n}"
-        i1.sql(f"CREATE TABLE {d} (id INT PRIMARY KEY, a {ty}, grp INT) DISTRIBUTED BY (a)")
-        i1.sql(f"CREATE TABLE {g} (grp INT PRIMARY KEY, lo {ty}, hi {ty}) DISTRIBUTED GLOBALLY")
-        i1.sql(f"INSERT INTO {g} VALUES (7, {y}, {x})")
-        i1.sql(f"INSERT INTO {d} VALUES (1, {x}, 7), (2, {y}, 7)")
-        assert i1.sql(f"SELECT x.a = y.a FROM {d} x JOIN {d} y ON true WHERE x.id = 1 AND y.id = 2") == [[True]], ty
-        stored_apart(cluster, d, 1, 2)
-        join = f"SELECT {d}.id FROM {d} JOIN {g} ON {d}.grp = {g}.grp WHERE {g}.grp = 7 AND "
-        for router in cluster.instances:
-            for case in [
-                join + f"{d}.a BETWEEN {g}.lo AND CAST({y} AS {ty})",
-                join + f"{d}.a BETWEEN CAST({x} AS {ty}) AND {g}.hi",
-            ]:
-                assert ids(router, case) == [1, 2], f"router={router.pg_port}: {case}"
+def test_between_keeps_every_form_of_unsafe_types(instance: Instance):
+    """No step may route the scan by one form of d.a: BETWEEN over a single
+    point of an unsafe type reads every bucket."""
+    for sql_type, first, second in UNSAFE_FORMS:
+        data = f"data_{sql_type.lower()}"
+        bounds = f"bounds_{sql_type.lower()}"
+        instance.sql(f"CREATE TABLE {data} (id INT PRIMARY KEY, a {sql_type}, grp INT) DISTRIBUTED BY (a)")
+        instance.sql(f"CREATE TABLE {bounds} (grp INT PRIMARY KEY, lo {sql_type}, hi {sql_type}) DISTRIBUTED GLOBALLY")
+        instance.sql(f"INSERT INTO {bounds} VALUES (7, {second}, {first})")
+        instance.sql(f"INSERT INTO {data} VALUES (1, {first}, 7), (2, {second}, 7)")
+        equal = instance.sql(f"SELECT x.a = y.a FROM {data} AS x JOIN {data} AS y ON true WHERE x.id = 1 AND y.id = 2")
+        assert equal == [[True]], sql_type
+
+        join = f"SELECT d.id FROM {data} AS d JOIN {bounds} AS g ON d.grp = g.grp WHERE g.grp = 7"
+        for query in (
+            f"{join} AND d.a BETWEEN g.lo AND CAST({second} AS {sql_type})",
+            f"{join} AND d.a BETWEEN CAST({first} AS {sql_type}) AND g.hi",
+        ):
+            # Routing by one form of d.a would miss the other row if the buckets
+            # were on different replicasets. Here both buckets are local, and
+            # routing adds no bucket_id filter to the SQL that runs on storage.
+            # Check for WHOLE STORAGE because [1, 2] alone cannot detect that mistake.
+            raw_plan = "\n".join(instance.sql(f"EXPLAIN (RAW) {query}"))
+            assert "Query (WHOLE STORAGE)" in raw_plan, f"{query}\n{raw_plan}"
+            assert "FILTERED" not in raw_plan, f"{query}\n{raw_plan}"
+            assert ids(instance, query) == [1, 2], query
 
 
 def known_loss(answers: list, signature: list, want: list, reason: str):
