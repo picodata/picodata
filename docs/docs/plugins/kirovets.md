@@ -1323,7 +1323,7 @@ Col14=balance Text
   `_import_<имя_импортера>_<имя_таблицы>` через
   [API управления задачами](#tasks_api_exec), например, сразу после завершения выгрузки через внешний коннектор.
 
-!!! note
+!!! note "Примечание"
     Internal — пакетный импортер, поэтому запуск через [API управления импортерами](#importers_api) для него
     недоступен: эти конечные точки предназначены только для потоковых импортеров.
 
@@ -1536,10 +1536,10 @@ OGG всё равно попадает в `journal_card_state` и вызывае
 
 Импортеры OGG, Dataflot и Parquet используют пул рабочих потоков для параллельной обработки файлов. По умолчанию размер пула равен `4` для каждого типа; при необходимости значение можно изменить независимо для каждого типа.
 
-!!! note
+!!! note "Примечание"
     Параметры задают суммарный размер пула на тип импортера, а не на экземпляр. Например, десять сконфигурированных OGG-импортеров всё равно будут совместно использовать один пул из `importer_ogg_threads` потоков.
 
-!!! warning
+!!! warning "Внимание!"
     Изменение значений параметров вступает в силу только после перезапуска сервиса Importer.
 
 Доступные параметры:
@@ -1719,7 +1719,8 @@ importers:
 SQL-запрос, так и написанный на языке Lua.
 
 Витрины возвращают `200 OK` и данные в случае успешного выполнения
-запроса, и `500` во всех остальных случаях.
+запроса, и `500` во всех остальных случаях. Lua-витрина может вернуть и
+другой код ответа, см. [Lua-обработчик для витрины](#lua_handler).
 
 Секция представляет собой массив с описаниями витрин данных. Описание
 витрины данных состоит из следующих атрибутов:
@@ -1802,38 +1803,44 @@ WHERE
 Lua-обработчик для витрины — это файл, написанный на Lua, в директории
 `datamarts`, который выставляет функцию обработчика.
 
+Функция получает таблицу с параметрами строки запроса (значения
+параметров — строки) и возвращает таблицу:
+
+- при успехе — `{ data = json.encode(<данные>) }`. Витрина вернет код
+  `200` и данные в формате JSON в теле ответа
+- при ошибке — `{ status = <код>, error = "<описание>" }`. Витрина вернет
+  указанный код ответа и описание ошибки
+
+Если функция вернет результат в другом виде или завершится с ошибкой,
+витрина вернет код `500`.
+
+!!! note "Примечание"
+    Если запрос не нашел ни одной строки, `sql.execute` возвращает пустую
+    таблицу. Как обрабатывать пустой результат, решает разработчик витрины.
+
 ??? example "Пример файла с lua-обработчиком витрины:"
       ```lua
-      local errors = require('errors')
       local json = require("json")
-
-      local RouterError = errors.new_class("RouterError")
 
       return {
 
           ---Функция обрабатывает запрос от пользователя и возвращает
-          ---объект с данными, которые будут возвращены пользователю
-          ---@param request table Таблица с аргументами запроса.
-          ---@return nil|table
-          ---@return string|nil
+          ---таблицу с данными или с кодом ошибки
+          ---@param request table Таблица с параметрами строки запроса
+          ---@return table
           get_destination = function(request)
               local id = request["id"]
 
               if not id then
-                  return nil, RouterError:new("Query param id is mandatory")
+                  return { status = 400, error = "Query param id is mandatory" }
               end
 
               local rv, err = sql.execute('select * from table_with_trigger_destination where user_id=?', {tonumber(id)});
               if err then
-                  return nil, RouterError:new("Failed to execute sql query: %s", err)
+                  return { status = 500, error = "Failed to execute sql query: " .. tostring(err) }
               end
 
-              if not rv then
-                  return nil, RouterError:new("Dest with id %s doesn't exist", id)
-              end
-
-              -- MUST RETURN JSON IN DATAMARTS
-              return json.encode(rv)
+              return { data = json.encode(rv) }
           end
       }
       ```
@@ -2943,36 +2950,27 @@ Keycloak](https://www.keycloak.org/docs/latest/server_admin/index.html#_service_
 
 ??? example "datamarts/datamarts.lua"
       ```lua
-      local errors = require('errors')
       local json = require("json")
-
-      local RouterError = errors.new_class("RouterError")
 
       return {
 
           ---Функция обрабатывает запрос от пользователя и возвращает
-          ---объект с данными, которые будут возвращены пользователю
-          ---@param request table Таблица с аргументами запроса.
-          ---@return nil|table
-          ---@return string|nil
+          ---таблицу с данными или с кодом ошибки
+          ---@param request table Таблица с параметрами строки запроса
+          ---@return table
           get_destination = function(request)
               local id = request["id"]
 
               if not id then
-                  return nil, RouterError:new("Query param id is mandatory")
+                  return { status = 400, error = "Query param id is mandatory" }
               end
 
               local rv, err = sql.execute('select * from table_with_trigger_destination where user_id=?', {tonumber(id)});
               if err then
-                  return nil, RouterError:new("Failed to execute sql query: %s", err)
+                  return { status = 500, error = "Failed to execute sql query: " .. tostring(err) }
               end
 
-              if not rv then
-                  return nil, RouterError:new("Dest with id %s doesn't exist", id)
-              end
-
-              -- MUST RETURN JSON IN DATAMARTS
-              return json.encode(rv)
+              return { data = json.encode(rv) }
           end
       }
       ```
