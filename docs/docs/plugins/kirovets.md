@@ -1009,13 +1009,13 @@ end
 систем типа CDC (Change Data Capture).
 
 - Пакетные (batch) импортеры:
-  - загружают статичный срез данных на определенный момент времени
-  - предоставляют полный "слепок" данных
-  - используются для первоначальной загрузки или полного обновления данных
+    - загружают статичный срез данных на определенный момент времени
+    - предоставляют полный "слепок" данных
+    - используются для первоначальной загрузки или полного обновления данных
 - Потоковые (stream) импортеры:
-  - обеспечивают непрерывный поток изменений данных
-  - передают последовательность модификаций (добавления/обновления/удаления)
-  - используются для инкрементального обновления данных в реальном времени
+    - обеспечивают непрерывный поток изменений данных
+    - передают последовательность модификаций (добавления/обновления/удаления)
+    - используются для инкрементального обновления данных в реальном времени
 
 Ключевое отличие: пакетные импортеры работают с фиксированным состоянием данных, тогда как потоковые обрабатывают
 изменения данных во времени.
@@ -1044,21 +1044,21 @@ end
 1. INSERT-операция: все OLD-значения должны иметь значение NULL (или их можно вообще не указывать), а для всех ненулабельных полей схемы
    должно быть указано ненулевое NEW-значение. Пример корректной строки:
 
-   ```ogg
-   "ROW_ID"|NULL|"NEW_ROW_ID_1"|"CREATED"|NULL|"1988-09-25 17:45:30.00"|"CURR_STG_ID"|NULL|"NEW_STG_ID"|
-   ```
+    ```ogg
+    "ROW_ID"|NULL|"NEW_ROW_ID_1"|"CREATED"|NULL|"1988-09-25 17:45:30.00"|"CURR_STG_ID"|NULL|"NEW_STG_ID"|
+    ```
 
 2. UPDATE-операция должна содержать только первичный ключ и обновленные поля. Пример корректной строки:
 
-   ```ogg
-   "ROW_ID"|"ROW_ID_1"|"ROW_ID_1"|"CREATED"|"2000-09-25 17:45:30.00"|"1988-09-25 17:45:30.00"|"CURR_STG_ID"|"PREV_STG_ID"|"NEW_STG_ID"|
-   ```
+    ```ogg
+    "ROW_ID"|"ROW_ID_1"|"ROW_ID_1"|"CREATED"|"2000-09-25 17:45:30.00"|"1988-09-25 17:45:30.00"|"CURR_STG_ID"|"PREV_STG_ID"|"NEW_STG_ID"|
+    ```
 
 3. DELETE-операция должна содержать `NULL` во всех NEW-значениях полей (в т.ч. для первичного ключа). Пример корректной строки:
 
-   ```ogg
-   "ROW_ID"|"ROW_ID_1"|NULL|"CREATED"||NULL|"NEW_STG_ID"||NULL|
-   ```
+    ```ogg
+    "ROW_ID"|"ROW_ID_1"|NULL|"CREATED"||NULL|"NEW_STG_ID"||NULL|
+    ```
 
 Рекомендации по настройке OGG для взаимодействия с импортером см. в [Приложении №1](#setup_ogg)
 
@@ -1307,11 +1307,12 @@ Col14=balance Text
 Импортер загружает данные напрямую через внешние коннекторы, минуя промежуточные файлы. Это ключевое отличие от файловых импортеров (например, [Parquet](#parquet)).
 
 Процесс импорта включает два этапа:
+
 1. Загрузка данных в промежуточную таблицу с помощью внешнего коннектора.
 2. Перемещение данных в целевую таблицу с применением пользовательских функций:
-   * [Мутатор](#custom_mutators)
-   * [Фильтр](#custom_filters)
-   * [Триггеры](#custom_triggers)
+    * [Мутатор](#custom_mutators)
+    * [Фильтр](#custom_filters)
+    * [Триггеры](#custom_triggers)
 
 Импортер загружает в целевую таблицу полный снимок данных из промежуточной таблицы. Другими словами, он работает до полного опустошения промежуточной таблицы. Это значит, что к моменту запуска импортера снимок должен быть полностью загружен — иначе часть данных будет потеряна.
 
@@ -1322,10 +1323,6 @@ Col14=balance Text
   [автоматически созданную задачу](#triggers_tasks) импорта
   `_import_<имя_импортера>_<имя_таблицы>` через
   [API управления задачами](#tasks_api_exec), например, сразу после завершения выгрузки через внешний коннектор.
-
-!!! note "Примечание"
-    Internal — пакетный импортер, поэтому запуск через [API управления импортерами](#importers_api) для него
-    недоступен: эти конечные точки предназначены только для потоковых импортеров.
 
 Для заполнения промежуточной таблицы доступны следующие коннекторы:
 
@@ -1343,9 +1340,9 @@ Col14=balance Text
 * `schedule` (обязательный) — расписание запуска импорта. Задается аналогично [расписанию задач](#tasks_schedule).
 * `enabled` — включает (`true`) или отключает (`false`) автоматический запуск импорта по расписанию (по умолчанию `true`).
 * `tables` — параметры отдельных таблиц. Ключ объекта — имя таблицы, значение — объект с параметрами:
-  * `prune` (обязательный) — управляет очисткой записей, отсутствующих в загруженном снимке. Для таблиц, не указанных в `tables`, используется значение `true`:
-    * `true` — по завершении импорта записи, не вошедшие в снимок, удаляются;
-    * `false` — очистка не выполняется.
+    * `prune` (обязательный) — управляет очисткой записей, отсутствующих в загруженном снимке. Для таблиц, не указанных в `tables`, используется значение `true`:
+        * `true` — по завершении импорта записи, не вошедшие в снимок, удаляются;
+        * `false` — очистка не выполняется.
 
 !!! warning "Использование `prune` совместно с фильтрами"
     Если на таблице настроен [фильтр](#filter_def), основанный на сравнении старой и новой
@@ -1741,12 +1738,12 @@ SQL-запрос, так и написанный на языке Lua.
       типа `sql` необходимо указать имя SQL-файла, находящегося в
       директории `datamarts`. Например, для файла `my_sql_handler.sql` в
       атрибуте `name` необходимо указать `my_sql_handler`
-  - `args` — словарь, в котором ключ — имя аргумента запроса, а
+    - `args` — словарь, в котором ключ — имя аргумента запроса, а
       значение — его описание. Аргументы запроса необходимо указывать
       для SQL-витрин, содержащих именованные аргументы в своем теле.
       Описание аргумента состоит из следующих атрибутов:
-    - `type` (обязательно) — тип аргумента
-    - `is_nullable` — если выставлено true, то аргумент не обязан
+        - `type` (обязательно) — тип аргумента
+        - `is_nullable` — если выставлено true, то аргумент не обязан
           присутствовать в запросе к витрине. Все аргументы могут быть
           необязательными
 - `is_public` — если выставлено `true`, доступ к конечной точке не требует авторизации (значение по умолчанию `false`)
@@ -2047,45 +2044,45 @@ registered` или `task <task_name> isn't registered`).
 - **Метод:** `GET`
 - **URL:** `/<task_name>`
 - **Параметры URL:**
-  - `task_name` (**обязательный**) — имя задачи
+    - `task_name` (**обязательный**) — имя задачи
 - **Пример запроса:**
 
-  ```shell
-  curl -X GET "http://localhost:8002/kirovets/api/v1/tasks/example_lua_task"
-  ```
+    ```shell
+    curl -X GET "http://localhost:8002/kirovets/api/v1/tasks/example_lua_task"
+    ```
 
 - **Пример ответа:**
 
-  ```json
-  {
-    "is_running": false,
-    "cfg": {
-      "exec": {
-        "kind": "lua",
-        "handler": "tasks.example_lua_task"
+    ```json
+    {
+      "is_running": false,
+      "cfg": {
+        "exec": {
+          "kind": "lua",
+          "handler": "tasks.example_lua_task"
+        },
+        "schedule": {
+          "type": "cron",
+          "schedule": "*/10 * * * * * *"
+        },
+        "enabled": true
       },
-      "schedule": {
-        "type": "cron",
-        "schedule": "*/10 * * * * * *"
-      },
-      "enabled": true
-    },
-    "recent_results": [
-      {
-        "value": {"Ok": {"count": 100}},
-        "occurred_at": "2026-11-20T10:00:00.123456789Z"
-      },
-      {
-        "value": {"Err": "error while execute task routine: task handler 'tasks.example_lua_task': lua execute error: function 'example_lua_task' not found in module 'tasks'"},
-        "occurred_at": "2026-11-20T10:00:10.234567891Z"
-      }
-    ]
-  }
-  ```
+      "recent_results": [
+        {
+          "value": {"Ok": {"count": 100}},
+          "occurred_at": "2026-11-20T10:00:00.123456789Z"
+        },
+        {
+          "value": {"Err": "error while execute task routine: task handler 'tasks.example_lua_task': lua execute error: function 'example_lua_task' not found in module 'tasks'"},
+          "occurred_at": "2026-11-20T10:00:10.234567891Z"
+        }
+      ]
+    }
+    ```
 
 - **Коды ответов:**
-  - `200 OK` — запрос успешно выполнен
-  - `500 Internal Server Error` — внутренняя ошибка сервера
+    - `200 OK` — запрос успешно выполнен
+    - `500 Internal Server Error` — внутренняя ошибка сервера
 
 #### Выключить задачу {: #tasks_api_disable }
 
@@ -2097,20 +2094,20 @@ registered` или `task <task_name> isn't registered`).
 - **Метод:** `POST`
 - **URL:** `/<task_name>/disable`
 - **Параметры URL:**
-  - `task_name` (**обязательный**) — имя задачи
+    - `task_name` (**обязательный**) — имя задачи
 
 - **Пример запроса:**
 
-  ```shell
-  curl -X POST "http://localhost:8002/kirovets/api/v1/tasks/example_lua_task/disable"
-  ```
+    ```shell
+    curl -X POST "http://localhost:8002/kirovets/api/v1/tasks/example_lua_task/disable"
+    ```
 
 - **Ответ:** информация о задаче (см. [Получить информацию о задаче](#tasks_api_info))
   с `"enabled": false` и без поля `recent_results`
 
 - **Коды ответов:**
-  - `200 OK` — запрос успешно выполнен
-  - `500 Internal Server Error` — внутренняя ошибка сервера
+    - `200 OK` — запрос успешно выполнен
+    - `500 Internal Server Error` — внутренняя ошибка сервера
 
 #### Включить задачу {: #tasks_api_enable }
 
@@ -2121,19 +2118,19 @@ registered` или `task <task_name> isn't registered`).
 - **Метод:** `POST`
 - **URL:** `/<task_name>/enable`
 - **Параметры URL:**
-  - `task_name` (**обязательный**) — имя задачи
+    - `task_name` (**обязательный**) — имя задачи
 - **Пример запроса:**
 
-  ```shell
-  curl -X POST "http://localhost:8002/kirovets/api/v1/tasks/example_lua_task/enable"
-  ```
+    ```shell
+    curl -X POST "http://localhost:8002/kirovets/api/v1/tasks/example_lua_task/enable"
+    ```
 
 - **Ответ:** информация о задаче (см. [Получить информацию о задаче](#tasks_api_info))
   с `"enabled": true` и без поля `recent_results`
 
 - **Коды ответов:**
-  - `200 OK` — запрос успешно выполнен
-  - `500 Internal Server Error` — внутренняя ошибка сервера
+    - `200 OK` — запрос успешно выполнен
+    - `500 Internal Server Error` — внутренняя ошибка сервера
 
 #### Принудительно выполнить задачу (вне расписания) {: #tasks_api_exec }
 
@@ -2146,27 +2143,27 @@ registered` или `task <task_name> isn't registered`).
 - **Метод:** `POST`
 - **URL:** `/<task_name>`
 - **Параметры URL:**
-  - `task_name` (**обязательный**) — имя задачи
+    - `task_name` (**обязательный**) — имя задачи
 - **Пример запроса:**
 
-  ```shell
-  curl -X POST "http://localhost:8002/kirovets/api/v1/tasks/example_lua_task"
-  ```
+    ```shell
+    curl -X POST "http://localhost:8002/kirovets/api/v1/tasks/example_lua_task"
+    ```
 
 - **Ответ:** информация о задаче (см. [Получить информацию о задаче](#tasks_api_info))
-  без поля `recent_results`. Если задача уже выполняется, возвращается ошибка с кодом `409`:
+    без поля `recent_results`. Если задача уже выполняется, возвращается ошибка с кодом `409`:
 
-  ```json
-  {
-    "error": "Task 'example_lua_task' is already running",
-    "status": 409
-  }
-  ```
+    ```json
+    {
+      "error": "Task 'example_lua_task' is already running",
+      "status": 409
+    }
+    ```
 
 - **Коды ответов:**
-  - `201 Created` — задача успешно запущена
-  - `409 Conflict` — задача уже запущена
-  - `500 Internal Server Error` — внутренняя ошибка сервера
+    - `201 Created` — задача успешно запущена
+    - `409 Conflict` — задача уже запущена
+    - `500 Internal Server Error` — внутренняя ошибка сервера
 
 ### Управление таблицами {: #tables_api }
 
@@ -2179,64 +2176,64 @@ registered` или `task <task_name> isn't registered`).
 - **Метод:** `GET`
 - **URL:** `/<table_name>`
 - **Параметры URL:**
-  - `table_name` — имя таблицы, информацию о которой требуется получить.
-    Если параметр не указан, возвращается информация обо всех таблицах.
+    - `table_name` — имя таблицы, информацию о которой требуется получить.
+      Если параметр не указан, возвращается информация обо всех таблицах.
 - **Примеры запроса:**
 
-  ```shell
-  curl -X GET "http://localhost:8002/kirovets/api/v1/tables/"
-  curl -X GET "http://localhost:8002/kirovets/api/v1/tables/users"
-  ```
+    ```shell
+    curl -X GET "http://localhost:8002/kirovets/api/v1/tables/"
+    curl -X GET "http://localhost:8002/kirovets/api/v1/tables/users"
+    ```
 
 - **Пример ответа:**
 
-  ```json
-  {
-      "table_with_filter": {
-          "name": "table_with_filter",
-          "sources": {
-              "ogg": {
-                  "type": "stream",
-                  "table": "TABLE_WITH_FILTER"
-              }
-          }
-      },
-      "table_debezium": {
-          "name": "table_debezium",
-          "sources": {
-              "kafka_debezium": {
-                  "type": "stream",
-                  "table": "table_debezium"
-              }
-          }
-      },
-      "table_with_trigger_destination": {
-          "name": "table_with_trigger_destination",
-          "sources": {}
-      },
-      "table_with_trigger_source": {
-          "name": "table_with_trigger_source",
-          "sources": {
-              "ogg": {
-                  "type": "stream",
-                  "table": "TABLE_WITH_TRIGGER_SOURCE"
-              }
-          }
-      }
-  }
-  ```
+    ```json
+    {
+        "table_with_filter": {
+            "name": "table_with_filter",
+            "sources": {
+                "ogg": {
+                    "type": "stream",
+                    "table": "TABLE_WITH_FILTER"
+                }
+            }
+        },
+        "table_debezium": {
+            "name": "table_debezium",
+            "sources": {
+                "kafka_debezium": {
+                    "type": "stream",
+                    "table": "table_debezium"
+                }
+            }
+        },
+        "table_with_trigger_destination": {
+            "name": "table_with_trigger_destination",
+            "sources": {}
+        },
+        "table_with_trigger_source": {
+            "name": "table_with_trigger_source",
+            "sources": {
+                "ogg": {
+                    "type": "stream",
+                    "table": "TABLE_WITH_TRIGGER_SOURCE"
+                }
+            }
+        }
+    }
+    ```
 
-  ```json
-  {
-      "error":"Table 'user' not found",
-      "status":404
-  }
-  ```
+    ```json
+    {
+        "error":"Table 'user' not found",
+        "status":404
+    }
+    ```
 
 - **Коды ответов:**
-  - `200 OK` — запрос успешно выполнен
-  - `404 Not Found` — таблица с заданным именем не найдена
-  - `500 Internal Server Error` — внутренняя ошибка сервера
+    - `200 OK` — запрос успешно выполнен
+    - `404 Not Found` — таблица с заданным именем не найдена
+    - `500 Internal Server Error` — внутренняя ошибка сервера
 
 #### Удалить все данные из таблицы (Truncate) {: #tables_api_truncate }
 
@@ -2245,155 +2242,262 @@ registered` или `task <task_name> isn't registered`).
 - **Метод:** `DELETE`
 - **URL:** `/<table_name>`
 - **Параметры URL:**
-  - `table_name` (**обязательный**) — имя таблицы
+    - `table_name` (**обязательный**) — имя таблицы
 - **Пример запроса:**
 
-  ```shell
-  curl -X DELETE "http://localhost:8002/kirovets/api/v1/tables/users"
-  ```
+    ```shell
+    curl -X DELETE "http://localhost:8002/kirovets/api/v1/tables/users"
+    ```
 
 - **Пример ответа:**
 
-  ```json
-    {
-        "error":"Table 'user' not found",
-        "status":404
-    }
-  ```
+    ```json
+      {
+          "error":"Table 'user' not found",
+          "status":404
+      }
+    ```
 
 - **Коды ответов:**
-  - `204 No content` — таблица успешно очищена
-  - `404 Not found` — таблица не найдена
-  - `500 Internal Server Error` — внутренняя ошибка сервера
+    - `204 No content` — таблица успешно очищена
+    - `404 Not found` — таблица не найдена
+    - `500 Internal Server Error` — внутренняя ошибка сервера
 
 ### Управление импортерами {: #importers_api }
 
 **Базовый URL:** `https://<router-host>:<port>/kirovets/api/v1/importers`
 
-Указанные ниже конечные точки используются только для управления потоковыми
-импортерами. Запуском пакетных импортеров можно управлять через
-[API управления задачами](#tasks_api) с помощью автоматически созданных
-[задач импорта](#triggers_tasks).
+#### Получить статус импорта в таблицу {: #importers_api_status }
 
-#### Получить статус импортера {: #importers_api_status }
-
-Возвращает текущий статус импортера для указанной таблицы.
+Возвращает статус импорта в указанную таблицу.
 
 - **Метод:** `GET`
 - **URL:** `/<importer_name>/<table_name>`
 - **Параметры URL:**
-  - `importer_name` (**обязательный**) — имя импортера
-  - `table_name` (**обязательный**) — имя таблицы
+    - `importer_name` (**обязательный**) — имя импортера
+    - `table_name` (**обязательный**) — имя таблицы
 
 - **Пример запроса:**
 
-  ```shell
-  curl -X GET "http://localhost:8002/kirovets/api/v1/importers/ogg/table1"
-  ```
+    ```shell
+    curl -X GET "http://localhost:8002/kirovets/api/v1/importers/ogg/table1"
+    ```
 
 - **Пример ответа:**
 
-  ```json
-  {
-      "name": "ogg",
-      "table": "table1",
-      "status": "Running"
-  }
-  ```
+    ```json
+    {
+        "importer": "ogg",
+        "table": "table1",
+        "started_at": null,
+        "status": "Running",
+        "updated_at": 1752601690
+    }
+    ```
 
-  ```json
-  {
-      "error":"RPC call failed: rpc `/importer/status_schema` call error: box error #10000: /importer/status_schema importer.lock().status_schema error: [ogg] table table not found in importer ogg",
-      "status":502
-  }
-  ```
+    - `started_at` — время запуска импорта (Unix-время в секундах).
+      Заполняется только для пакетных импортеров; для потоковых
+      импортеров, а также если импорт не запускался, — `null`
+    - `updated_at` — время последнего изменения статуса (Unix-время в
+      секундах)
+    - `status` — статус импорта:
+        - `Idle` — импорт не запускался
+        - `Running` — импорт выполняется
+        - `Completed` — импорт завершен
+        - `Canceled` — импорт остановлен
+        - `Failed` — ошибка импорта. В этом случае значение — объект с
+          описанием ошибки: `{"Failed": {"err_msg": "<описание>"}}`.
+          Пакетный импорт при ошибке завершается, а потоковый автоматически
+          повторяет попытки, пока его не остановят
 
 - **Коды ответов:**
-  - `200 OK` — запрос успешно выполнен
-  - `502 Bad gateway` — ошибка на восходящем сервере
+    - `200 OK` — запрос успешно выполнен
+    - `404 Not Found` — импортер или таблица не найдены
+    - `500 Internal Server Error` — внутренняя ошибка сервера
 
-#### Остановить импортер {: #importers_api_stop }
+#### Остановить импорт в таблицу {: #importers_api_stop }
 
-Прекращает импорт данных в указанную таблицу.
+Прекращает импорт данных в указанную таблицу. Если импорт выполнялся, его
+статус изменится на `Canceled`.
+
+!!! note "Примечание"
+    Принудительно остановленный импорт возобновляется автоматически при следующем
+    применении конфигурации, перезапуске сервиса или смене мастера. Для пакетных
+    импортеров остановка прерывает только текущий запуск и **не отменяет**
+    последующие запуски по расписанию.
 
 - **Метод:** `DELETE`
 - **URL:** `/<importer_name>/<table_name>`
 - **Параметры URL:**
-  - `importer_name` (**обязательный**) — имя импортера
-  - `table_name` (**обязательный**) — имя таблицы
+    - `importer_name` (**обязательный**) — имя импортера
+    - `table_name` (**обязательный**) — имя таблицы
 
 - **Пример запроса:**
 
-  ```shell
-  curl -X DELETE "http://localhost:8002/kirovets/api/v1/importers/ogg/table1"
-  ```
-
-- **Пример ответа:**
-
-  ```json
-  {
-      "name": "ogg",
-      "table": "table1",
-      "status": "Paused"
-  }
-  ```
+    ```shell
+    curl -X DELETE "http://localhost:8002/kirovets/api/v1/importers/ogg/table1"
+    ```
 
 - **Коды ответов:**
-  - `200 OK` — запрос успешно выполнен
-  - `502 Bad gateway` — ошибка на восходящем сервере
+    - `204 No Content` — импорт остановлен
+    - `404 Not Found` — импортер или таблица не найдены
+    - `500 Internal Server Error` — внутренняя ошибка сервера
 
-#### Запустить импортер {: #importers_api_start }
+#### Запустить импорт в таблицу {: #importers_api_start }
 
-Инициирует импорт данных в указанную таблицу.
+Запускает импорт данных в указанную таблицу.
+
+!!! warning "Запуск импортера Internal"
+    Перед запуском полностью загрузите снимок данных в промежуточную таблицу.
+    Если промежуточная таблица пуста или заполнена частично, при `prune: true`
+    (значение по умолчанию) записи, не вошедшие в снимок, будут удалены из целевой
+    таблицы. Подробнее см. [Internal](#internal).
 
 - **Метод:** `POST`
 - **URL:** `/<importer_name>/<table_name>`
 - **Параметры URL:**
-  - `importer_name` (**обязательный**) — имя импортера
-  - `table_name` (**обязательный**) — имя таблицы
+    - `importer_name` (**обязательный**) — имя импортера
+    - `table_name` (**обязательный**) — имя таблицы
 
 - **Пример запроса:**
 
-  ```shell
-  curl -X POST "http://localhost:8002/kirovets/api/v1/importers/ogg/table1"
-  ```
-
-- **Пример ответа:**
-
-  ```json
-  {
-      "name": "ogg",
-      "table": "table1",
-      "status": "Running"
-  }
-  ```
+    ```shell
+    curl -X POST "http://localhost:8002/kirovets/api/v1/importers/ogg/table1"
+    ```
 
 - **Коды ответов:**
-  - `200 OK` — запрос успешно выполнен
-  - `502 Bad gateway` — ошибка на восходящем сервере
+    - `204 No Content` — импорт запущен
+    - `404 Not Found` — импортер или таблица не найдены
+    - `500 Internal Server Error` — внутренняя ошибка сервера
 
-#### Сбросить состояние импортера {: #importers_api_reset }
+#### Сбросить состояние импорта в таблицу {: #importers_api_reset }
 
-Сбрасывает состояние импортера для повторного импорта данных в указанную
-таблицу. После успешного выполнения запроса импортер останавливается,
-для возобновления загрузки данных импортер требуется вручную запустить с
-помощью отдельного запроса (см. [Запустить
-импортер](#importers_api_start)).
+Сбрасывает прогресс импорта в указанную таблицу, чтобы загрузить данные
+заново. Порядок действий:
+
+1. [Остановите импорт в таблицу](#importers_api_stop).
+2. Сбросьте состояние импорта.
+3. [Запустите импорт в таблицу](#importers_api_start): сброс сам по себе не
+   запускает загрузку.
+
+!!! note "Примечание"
+    Для импортера Internal сброс не поддерживается.
 
 - **Метод:** `POST`
 - **URL:** `/<importer_name>/<table_name>/reset`
 - **Параметры URL:**
-  - `importer_name` (**обязательный**) — имя импортера
-  - `table_name` (**обязательный**) — имя таблицы
+    - `importer_name` (**обязательный**) — имя импортера
+    - `table_name` (**обязательный**) — имя таблицы
 - **Пример запроса:**
 
-  ```shell
-  curl -X POST "http://localhost:8002/kirovets/api/v1/importers/ogg/table1/reset"
-  ```
+    ```shell
+    curl -X POST "http://localhost:8002/kirovets/api/v1/importers/ogg/table1/reset"
+    ```
 
 - **Коды ответов:**
-  - `200 OK` — запрос успешно выполнен
-  - `502 Bad gateway` — ошибка на восходящем сервере
+    - `204 No Content` — состояние сброшено
+    - `404 Not Found` — импортер или таблица не найдены
+    - `409 Conflict` — импорт в таблицу не остановлен
+    - `500 Internal Server Error` — внутренняя ошибка сервера, в том числе
+      сброс для импортера Internal
+
+#### Получить статус импортера {: #importers_api_importer_status }
+
+Возвращает статус импортера и статусы импорта во все его таблицы.
+
+- **Метод:** `GET`
+- **URL:** `/<importer_name>`
+- **Параметры URL:**
+    - `importer_name` (**обязательный**) — имя импортера
+
+- **Пример запроса:**
+
+    ```shell
+    curl -X GET "http://localhost:8002/kirovets/api/v1/importers/ogg"
+    ```
+
+- **Пример ответа:**
+
+    ```json
+    {
+        "importer": "ogg",
+        "status": "Running",
+        "tables": [
+            {
+                "importer": "ogg",
+                "table": "table1",
+                "started_at": null,
+                "status": "Running",
+                "updated_at": 1752601690
+            }
+        ]
+    }
+    ```
+
+    - `status` — общий статус импортера: наиболее важный из статусов
+      таблиц в порядке `Failed`, `Running`, `Canceled`, `Completed`,
+      `Idle`. Если хотя бы у одной таблицы статус `Failed`, значение —
+      `{"Failed": null}`; описание ошибки — в статусе таблицы
+    - `tables` — статусы импорта в таблицы, см. [Получить статус импорта в
+      таблицу](#importers_api_status)
+
+- **Коды ответов:**
+    - `200 OK` — запрос успешно выполнен
+    - `404 Not Found` — импортер не найден
+    - `500 Internal Server Error` — внутренняя ошибка сервера
+
+#### Остановить импортер {: #importers_api_importer_stop }
+
+Прекращает импорт данных во все таблицы импортера.
+
+!!! note "Примечание"
+    Принудительно остановленный импорт возобновляется автоматически при следующем
+    применении конфигурации, перезапуске сервиса или смене мастера. Для пакетных
+    импортеров остановка прерывает только текущий запуск и **не отменяет**
+    последующие запуски по расписанию.
+
+- **Метод:** `DELETE`
+- **URL:** `/<importer_name>`
+- **Параметры URL:**
+    - `importer_name` (**обязательный**) — имя импортера
+
+- **Пример запроса:**
+
+    ```shell
+    curl -X DELETE "http://localhost:8002/kirovets/api/v1/importers/ogg"
+    ```
+
+- **Коды ответов:**
+    - `204 No Content` — импорт остановлен
+    - `404 Not Found` — импортер не найден
+    - `500 Internal Server Error` — внутренняя ошибка сервера
+
+#### Запустить импортер {: #importers_api_importer_start }
+
+Запускает импорт данных во все таблицы импортера.
+
+!!! warning "Запуск импортера Internal"
+    Перед запуском полностью загрузите снимки данных в промежуточные таблицы **всех**
+    таблиц импортера.
+    Если промежуточная таблица пуста или заполнена частично, при `prune: true`
+    (значение по умолчанию) записи, не вошедшие в снимок, будут удалены из целевой
+    таблицы. Подробнее см. [Internal](#internal).
+
+- **Метод:** `POST`
+- **URL:** `/<importer_name>`
+- **Параметры URL:**
+    - `importer_name` (**обязательный**) — имя импортера
+
+- **Пример запроса:**
+
+    ```shell
+    curl -X POST "http://localhost:8002/kirovets/api/v1/importers/ogg"
+    ```
+
+- **Коды ответов:**
+    - `204 No Content` — импорт запущен
+    - `404 Not Found` — импортер не найден
+    - `500 Internal Server Error` — внутренняя ошибка сервера
 
 ## Пользовательский интерфейс {: #user_interface }
 
@@ -2462,15 +2566,15 @@ ansible-playbook -i hosts.yaml run.yml -t remove
    новых пакетов с БД
 2. Удалить текущую установку:
 
-  ```shell
-  ansible-playbook -i hosts.yaml run.yml -t remove
-  ```
+    ```shell
+    ansible-playbook -i hosts.yaml run.yml -t remove
+    ```
 
 3. Запустить установку новой версии:
 
-  ```shell
-  ansible-playbook -i hosts.yaml run.yml
-  ```
+    ```shell
+    ansible-playbook -i hosts.yaml run.yml
+    ```
 
 ## Мониторинг платформы {: #monitoring }
 
