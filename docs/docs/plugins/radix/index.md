@@ -30,7 +30,7 @@ Redis на базе СУБД Picodata. Каждый экземпляр Radix о�
 | 0.9.0  | 25.2.2          | :white_check_mark: |                    |
 | 0.14.1 | 25.5.7 (25.5.*) |                    |                    |
 | 1.0.5  | 26.1.4 (26.1.*) | :white_check_mark: | :white_check_mark: |
-| 1.0.10 | 26.1.6 (26.1.*) |                    | :white_check_mark: |
+| 1.0.11 | 26.1.7 (26.1.*) |                    | :white_check_mark: |
 | 1.3.0  | 26.2.1 (26.2.*) |                    |                    |
 
 
