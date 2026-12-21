@@ -113,6 +113,22 @@ impl Client {
         Ok(())
     }
 
+    /// Establishes the connection unless it is established already, without
+    /// sending a request. A request sent right after this does not fail
+    /// before being sent, unless the connection is closed in between.
+    ///
+    /// As with the requests, a failed attempt is cached: until
+    /// [`Client::reconnect`] is called, the same error is returned without
+    /// another attempt.
+    ///
+    /// # Errors
+    /// Only [`ClientError::ConnectionClosed`], if the connection cannot be
+    /// established.
+    pub async fn ensure_connected(&self) -> Result<(), ClientError> {
+        self.client().await?;
+        Ok(())
+    }
+
     /// Creates a new client but does not yet try to establish connection
     /// to `url:port`. This will happen at the first call through [`AsClient`] methods.
     pub fn new(url: String, port: u16) -> Self {
@@ -285,6 +301,32 @@ mod tests {
         // Reconnect happens right away
         client.reconnect_now().await.unwrap();
         assert_eq!(client.reconnect_count(), 2);
+    }
+
+    #[crate::test(tarantool = "crate")]
+    async fn ensure_connected() {
+        let client = test_client();
+        client.ensure_connected().timeout(_3_SEC).await.unwrap();
+        // The established connection is reused, by requests too.
+        client.ensure_connected().timeout(_3_SEC).await.unwrap();
+        client.ping().timeout(_3_SEC).await.unwrap();
+        assert_eq!(client.reconnect_count(), 0);
+
+        // A failed attempt is cached until `reconnect`.
+        let client = Client::new("localhost".into(), 0);
+        let first = client.ensure_connected().await.unwrap_err();
+        let second = client.ensure_connected().await.unwrap_err();
+        let (ClientError::ConnectionClosed(first), ClientError::ConnectionClosed(second)) =
+            (first, second)
+        else {
+            panic!("unexpected errors");
+        };
+        assert!(Arc::ptr_eq(&first, &second));
+        assert_eq!(client.reconnect_count(), 0);
+
+        client.reconnect();
+        client.ensure_connected().await.unwrap_err();
+        assert_eq!(client.reconnect_count(), 1);
     }
 
     // More of an example of how this client can be used than a test

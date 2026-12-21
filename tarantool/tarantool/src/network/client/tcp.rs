@@ -533,6 +533,18 @@ fn resolve_addr(url: &str, port: u16, timeout: f64) -> Result<Vec<SockAddr>, Err
 /// addr_info.add should be a valid
 unsafe fn connect_socket(addr_info: &AddrInfo<'_>) -> io::Result<AutoCloseFd> {
     let fd = nonblocking_socket(addr_info.kind)?;
+    // Several fibers may share the connection, as with `network::Client`.
+    // Without this option a small request sent while the peer has not
+    // acknowledged the previous one waits for that, about 40 ms on Linux if
+    // the peer is slow to respond. net.box sets it too.
+    let nodelay: libc::c_int = 1;
+    cvt(libc::setsockopt(
+        fd.as_raw_fd(),
+        libc::IPPROTO_TCP,
+        libc::TCP_NODELAY,
+        &nodelay as *const _ as *const libc::c_void,
+        mem::size_of_val(&nodelay) as _,
+    ))?;
     let Err(e) = cvt(libc::connect(
         fd.as_raw_fd(),
         addr_info.addr,
@@ -810,6 +822,25 @@ mod tests {
     #[crate::test(tarantool = "crate")]
     fn connect_async() {
         let _ = fiber::block_on(TcpStream::connect_async("127.0.0.1", listen_port())).unwrap();
+    }
+
+    #[crate::test(tarantool = "crate")]
+    fn connection_has_nodelay() {
+        let stream = TcpStream::connect("localhost", listen_port()).unwrap();
+        let mut nodelay: libc::c_int = 0;
+        let mut len = mem::size_of_val(&nodelay) as libc::socklen_t;
+        // SAFETY: `nodelay` and `len` outlive the call.
+        let rc = unsafe {
+            libc::getsockopt(
+                stream.fd().unwrap(),
+                libc::IPPROTO_TCP,
+                libc::TCP_NODELAY,
+                &mut nodelay as *mut _ as *mut libc::c_void,
+                &mut len,
+            )
+        };
+        assert_eq!(rc, 0);
+        assert_ne!(nodelay, 0);
     }
 
     #[crate::test(tarantool = "crate")]

@@ -51,6 +51,13 @@ pub struct WorkerOptions {
     pub connect_timeout: Duration,
     pub max_concurrent_futs: usize,
     pub tls_connector: Option<tls::TlsConnector>,
+    /// If set, a request whose connection cannot be established retries
+    /// connecting at this interval until its deadline, e.g. while the peer
+    /// restarts. Otherwise it fails on the first failed attempt.
+    ///
+    /// Only the connection is retried, never a sent request: it may have
+    /// been executed already.
+    pub connect_retry_interval: Option<Duration>,
     /// If `true`, a request that times out drops the connection: a Raft
     /// message is answered at once, so a timeout means the peer is
     /// unreachable.
@@ -70,6 +77,7 @@ impl Default for WorkerOptions {
             connect_timeout: DEFAULT_CONNECT_TIMEOUT,
             max_concurrent_futs: DEFAULT_CUNCURRENT_FUTURES,
             tls_connector: None,
+            connect_retry_interval: None,
             reconnect_on_any_timeout: true,
         }
     }
@@ -252,16 +260,20 @@ impl PoolWorker {
             // Generate futures for new requests.
             for request in requests {
                 let client = client.clone();
+                let connect_retry_interval = options.connect_retry_interval;
                 futures.push_back((
                     client_ver,
                     fiber::clock(),
                     request.on_result,
-                    Box::pin(async move {
-                        client
-                            .call(request.proc, &request.args)
-                            .deadline(request.deadline)
-                            .await
-                    }),
+                    Box::pin(
+                        async move {
+                            if let Some(interval) = connect_retry_interval {
+                                wait_connected(&client, interval, request.deadline).await?;
+                            }
+                            client.call(request.proc, &request.args).await
+                        }
+                        .deadline(request.deadline),
+                    ),
                 ));
             }
 
@@ -525,6 +537,49 @@ where
     );
     let deadline = fiber::clock().saturating_add(timeout);
     Some(Request::with_callback(proc, args, cb, deadline))
+}
+
+/// Waits until `client` is connected, retrying a failed connection attempt
+/// every `interval`. Returns the last connection error if the next attempt
+/// would be after `deadline`.
+///
+/// An error means that the request has not been sent, so this is safe for any
+/// request, a DML one included. A request that fails after being sent is not
+/// retried by anyone.
+///
+/// The requests to a peer share their attempts: [`ReconnClient`] caches
+/// a failed attempt, and a request retries only if the cached error is still
+/// the one it slept on, i.e. no other request has retried meanwhile. So a
+/// peer that is down gets one attempt per `interval`, however many requests
+/// wait for it.
+async fn wait_connected(
+    client: &ReconnClient,
+    interval: Duration,
+    deadline: Instant,
+) -> std::result::Result<(), ClientError> {
+    let mut slept_on: Option<std::sync::Arc<::tarantool::error::Error>> = None;
+    loop {
+        let e = match client.ensure_connected().await {
+            Ok(()) => return Ok(()),
+            Err(ClientError::ConnectionClosed(e)) => e,
+            Err(e) => return Err(e),
+        };
+        if slept_on
+            .as_ref()
+            .is_some_and(|slept_on| std::sync::Arc::ptr_eq(slept_on, &e))
+        {
+            // Makes `ensure_connected` try again. A no-op while another
+            // request is connecting, then its result is returned instead.
+            client.reconnect();
+            slept_on = None;
+            continue;
+        }
+        if deadline.duration_since(fiber::clock()) <= interval {
+            return Err(ClientError::ConnectionClosed(e));
+        }
+        slept_on = Some(e);
+        fiber::r#async::sleep(interval).await;
+    }
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -1111,6 +1166,131 @@ mod tests {
         fiber::sleep(Duration::from_millis(100));
 
         assert_eq!(call().unwrap(), 3);
+    }
+
+    /// With `connect_retry_interval`, a request to a peer that refuses
+    /// connections, e.g. while it restarts, waits for the peer within its
+    /// deadline. Without it, the request fails at once.
+    #[::tarantool::test]
+    fn call_retries_connection_until_peer_listens() {
+        let l = tarantool::lua_state();
+        let listen = test_util::listen_address();
+        let (host, port) = listen.rsplit_once(':').unwrap();
+        // A port that refuses connections until `test_proxy_listen()` starts
+        // a TCP proxy to this instance on it.
+        let proxy_port: u16 = l
+            .eval_with(
+                r#"
+                local host, port = ...
+                local socket = require('socket')
+                local fiber = require('fiber')
+                local probe = socket.tcp_server('127.0.0.1', 0, function() end)
+                local proxy_port = probe:name().port
+                probe:close()
+                local function pump(from, to)
+                    while from:readable() do
+                        local data = from:sysread(65536)
+                        if data == nil or data == '' or to:write(data) == nil then
+                            break
+                        end
+                    end
+                    from:shutdown(2)
+                    to:shutdown(2)
+                end
+                rawset(_G, 'test_proxy_listen', function()
+                    socket.tcp_server('127.0.0.1', proxy_port, function(client)
+                        local upstream = socket.tcp_connect(host, port)
+                        local back = fiber.new(pump, upstream, client)
+                        back:set_joinable(true)
+                        pump(client, upstream)
+                        back:join()
+                    end)
+                end)
+                function test_stored_proc(a, b)
+                    return a + b
+                end
+                box.schema.func.create('test_stored_proc', {if_not_exists = true})
+                return proxy_port
+                "#,
+                (host, port),
+            )
+            .unwrap();
+
+        let node = traft::node::Node::for_tests();
+        let instance = traft::Instance {
+            raft_id: 1337,
+            name: "default_1_1".into(),
+            ..traft::Instance::default()
+        };
+        node.storage.instances.put(&instance).unwrap();
+        node.storage
+            .peer_addresses
+            .put(
+                instance.raft_id,
+                &smol_str::format_smolstr!("127.0.0.1:{proxy_port}"),
+                &traft::ConnectionType::System(traft::SystemConnectionType::Iproto),
+            )
+            .unwrap();
+
+        crate::luamod::setup();
+        crate::preload_vshard();
+        crate::init_sbroad();
+        crate::init_stored_procedures();
+
+        let call = |pool: &ConnectionPool, timeout| {
+            let f = pool.call_raw::<_, u32>(
+                &instance.raft_id,
+                "test_stored_proc",
+                &(1u32, 2u32),
+                timeout,
+            );
+            fiber::block_on(f)
+        };
+
+        let pool = ConnectionPool::new(node.storage.clone(), Default::default());
+        let started = Instant::now_fiber();
+        let err = call(&pool, Duration::from_secs(5)).unwrap_err().to_string();
+        assert!(err.contains("refused"), "{err}");
+        assert!(started.elapsed() < Duration::from_secs(1));
+
+        let interval = Duration::from_millis(50);
+        let retrying_pool = ConnectionPool::new(
+            node.storage.clone(),
+            WorkerOptions {
+                connect_retry_interval: Some(interval),
+                ..Default::default()
+            },
+        );
+
+        // A request whose deadline passes before the peer listens fails with
+        // the connection error, not with a timeout.
+        let started = Instant::now_fiber();
+        let err = call(&retrying_pool, Duration::from_millis(300))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("refused"), "{err}");
+        assert!(started.elapsed() >= Duration::from_millis(300) - interval);
+
+        let listen_after = Duration::from_millis(300);
+        let listener = fiber::start(move || {
+            fiber::sleep(listen_after);
+            tarantool::lua_state().exec("test_proxy_listen()").unwrap();
+        });
+        let started = Instant::now_fiber();
+        // Concurrent requests share the connection attempts.
+        let calls = (0..10).map(|_| {
+            retrying_pool.call_raw::<_, u32>(
+                &instance.raft_id,
+                "test_stored_proc",
+                &(1u32, 2u32),
+                Duration::from_secs(5),
+            )
+        });
+        for result in fiber::block_on(futures::future::join_all(calls)) {
+            assert_eq!(result.unwrap(), 3);
+        }
+        assert!(started.elapsed() >= listen_after);
+        listener.join();
     }
 
     /// With `reconnect_on_any_timeout: false`, a request that times out while

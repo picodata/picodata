@@ -332,7 +332,8 @@ fn replicaset_target(
         let master = replicaset_master(node, replicaset_uuid)?;
         if read_preference == ReadPreference::Leader {
             // The master is the target even if vshard has not connected to
-            // it yet: the pool connects on the first request.
+            // it yet: the pool connects on the first request, retrying until
+            // the deadline if the master refuses, e.g. while it restarts.
             return Ok(master);
         }
 

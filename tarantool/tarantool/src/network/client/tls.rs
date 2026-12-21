@@ -116,12 +116,19 @@ impl TlsStream {
         })
     }
 
+    /// Sends the TLS close notify and closes the socket. The socket is closed
+    /// even if the notify cannot be sent, e.g. the peer does not read: a fiber
+    /// blocked on the socket must see it closed, as a cancelled fiber does not
+    /// wait for the socket in `coio_wait` and would poll it again at once.
     pub fn shutdown(&self) -> io::Result<()> {
-        self.inner
+        let notified = self
+            .inner
             .borrow_mut()
             .shutdown()
-            .map_err(|e| e.into_io_error().unwrap_or_else(io::Error::other))?;
-        self.inner.borrow().get_ref().close()
+            .map(drop)
+            .map_err(|e| e.into_io_error().unwrap_or_else(io::Error::other));
+        let closed = self.inner.borrow().get_ref().close();
+        notified.and(closed)
     }
 }
 
@@ -177,5 +184,62 @@ impl AsyncRead for TlsStream {
             }
             Err(e) => Poll::Ready(Err(e)),
         }
+    }
+}
+
+#[cfg(feature = "internal_test")]
+mod tests {
+    use super::*;
+    use crate::fiber::r#async::timeout::IntoTimeout;
+    use crate::test::util::get_tls_connector;
+    use futures::AsyncWriteExt;
+    use std::time::Duration;
+
+    /// A peer that stops reading leaves no room for the close notify, and the
+    /// socket is closed anyway.
+    #[crate::test(tarantool = "crate")]
+    async fn shutdown_closes_socket_if_peer_does_not_read() {
+        let certs = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../tests/ssl_certs");
+        let mut acceptor =
+            ssl::SslAcceptor::mozilla_intermediate_v5(ssl::SslMethod::tls()).unwrap();
+        acceptor
+            .set_certificate_file(certs.join("server.crt"), ssl::SslFiletype::PEM)
+            .unwrap();
+        acceptor
+            .set_private_key_file(certs.join("server.key"), ssl::SslFiletype::PEM)
+            .unwrap();
+        let acceptor = acceptor.build();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (done, wait_done) = std::sync::mpsc::channel::<()>();
+        let server = std::thread::spawn(move || {
+            let (tcp, _) = listener.accept().unwrap();
+            let _tls = acceptor.accept(tcp).unwrap();
+            // Reads nothing until the test is over.
+            wait_done.recv().unwrap();
+        });
+
+        let timeout = Duration::from_secs(3);
+        let tcp = TcpStream::connect_timeout_async("127.0.0.1", port, timeout)
+            .await
+            .unwrap();
+        let mut tls = TlsStream::connect(&get_tls_connector(), tcp, "127.0.0.1")
+            .await
+            .unwrap();
+        let chunk = vec![0; 1 << 20];
+        while tls
+            .write_all(&chunk)
+            .timeout(Duration::from_millis(100))
+            .await
+            .is_ok()
+        {}
+
+        assert!(tls.shutdown().is_err(), "the close notify does not fit");
+        assert!(
+            tls.inner.borrow().get_ref().fd().is_err(),
+            "socket left open"
+        );
+        done.send(()).unwrap();
+        server.join().unwrap();
     }
 }

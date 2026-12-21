@@ -69,6 +69,24 @@
 - `transaction::active_id` gives the id of the current transaction, or an
   error if there is no transaction, or if it is aborted, is committing or has
   ended.
+- `network::ReconnClient::ensure_connected` establishes the connection
+  without sending a request, so that a caller can retry a failed connection
+  attempt knowing that nothing has been sent.
+
+### Changed (picodata)
+
+- `network::client::tcp::TcpStream`, and with it `network::Client`, connects
+  with `TCP_NODELAY`, as net.box does. A small request sent right after another
+  one waited until the peer acknowledged the first, about 40 ms on Linux if
+  the response to it was slow.
+
+### Fixed (picodata)
+
+- `network::client::tls::TlsStream::shutdown` closes the socket even if it
+  cannot send the TLS close notify, e.g. to a peer that does not read. Before,
+  the socket was left open, and a fiber of `network::Client` waiting on it,
+  once cancelled by `Client::drop`, polled it again and again without
+  yielding, as `coio_wait` returns at once in a cancelled fiber.
 
 # [12.0.0] Dec 14 2026
 

@@ -240,6 +240,11 @@ impl std::fmt::Debug for Node {
 /// already bounded by `sql_runtime_concurrency_max`.
 const SQL_MAX_CONCURRENT_FUTURES: usize = usize::MAX;
 
+/// How often an SQL request retries connecting to a peer that refuses the
+/// connection, e.g. while it restarts, until the query deadline. Before, vshard
+/// waited for the connection, and netbox reconnected every 0.5 s.
+const SQL_CONNECT_RETRY_INTERVAL: Duration = Duration::from_millis(100);
+
 static mut RAFT_NODE: Option<Box<Node>> = None;
 
 impl Node {
@@ -278,6 +283,7 @@ impl Node {
         };
         let sql_pool_opts = WorkerOptions {
             max_concurrent_futs: SQL_MAX_CONCURRENT_FUTURES,
+            connect_retry_interval: Some(SQL_CONNECT_RETRY_INTERVAL),
             // A query that hits its deadline is slow, not a sign of a dead peer.
             reconnect_on_any_timeout: false,
             ..opts.clone()

@@ -1,3 +1,6 @@
+import threading
+import time
+
 import pytest
 
 from conftest import Cluster, Instance, TarantoolError, log_crawler
@@ -147,3 +150,58 @@ def test_dispatch_does_not_need_catalog_privileges(cluster: Cluster):
 
     query = "SELECT * FROM test_dispatch ORDER BY id"
     assert first.sql(query, user=user, password=password) == rows
+
+
+def test_dispatch_waits_for_restarting_master(cluster: Cluster):
+    """
+    A query to a master that refuses connections while it restarts waits for
+    it within the query timeout, as the vshard router did, instead of failing
+    with `Connection refused`. Only connecting is retried, never a sent
+    request, so DML waits too.
+
+    The master is killed: a graceful shutdown makes it Offline, and the
+    vshard reconfiguration that follows drops the cached bucket routes of the
+    router, which then waits for route discovery before dispatching.
+    """
+
+    router = cluster.add_instance(wait_online=True, replicaset_name="r1")
+    storage = cluster.add_instance(wait_online=True, replicaset_name="r2")
+    # A third voter keeps the Raft quorum while the storage is down.
+    cluster.add_instance(wait_online=True, replicaset_name="r3")
+    cluster.wait_until_buckets_balanced()
+
+    router.sql("CREATE TABLE test_dispatch (id INT PRIMARY KEY, value INT)")
+    values = ", ".join(f"({i}, {i})" for i in range(1, 101))
+    router.sql(f"INSERT INTO test_dispatch VALUES {values}")
+    key = storage.eval("return box.space.test_dispatch:select(nil, {limit = 1})[1].id")
+
+    queries = [
+        ("SELECT value FROM test_dispatch WHERE id = ?", [key], [[key]]),
+        ("UPDATE test_dispatch SET value = ? WHERE id = ?", [-key, key], {"row_count": 1}),
+    ]
+    for query, params, expected in queries:
+        # The router has the bucket route cached and an SQL connection to the
+        # storage.
+        assert router.sql("SELECT id FROM test_dispatch WHERE id = ?", key) == [[key]]
+        storage.kill()
+
+        result: list = []
+        thread = threading.Thread(target=lambda: result.append(_sql_or_error(router, query, *params)))
+        thread.start()
+        # The query is waiting for the storage, not failed.
+        time.sleep(1)
+        assert thread.is_alive()
+
+        storage.start()
+        thread.join()
+        assert result == [expected]
+        storage.wait_online()
+
+    assert router.sql("SELECT value FROM test_dispatch WHERE id = ?", key) == [[-key]]
+
+
+def _sql_or_error(instance: Instance, query: str, *params):
+    try:
+        return instance.sql(query, *params, timeout=60)
+    except Exception as e:
+        return e
