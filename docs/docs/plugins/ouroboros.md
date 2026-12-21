@@ -88,7 +88,7 @@ Picodata с включённым плагином Ouroboros. В этом кла�
 
 ```
 └── ouroboros
-    └── 2.1.0
+    └── 2.1.1
         ├── deps.toml                                   # файл со списком зависимостей плагина
         ├── libouroboros.so                             # основная часть плагина, разделяемая библиотека
         ├── manifest.yaml                               # манифест, задающий исходную конфигурацию плагина
@@ -120,7 +120,7 @@ Picodata с включённым плагином Ouroboros. В этом кла�
     ```yaml
     description: Plugin tnt clusters replication
     name: ouroboros
-    version: 2.1.0
+    version: 2.1.1
     services:
       - name: ouroboros
         description: ouroboros descr
@@ -238,11 +238,11 @@ picodata run --share-dir=<SHARE-DIR> ...
 следующих SQL-команд (пример для тира `default`):
 
 ```sql
-CREATE PLUGIN ouroboros 2.1.0;
-ALTER PLUGIN ouroboros 2.1.0 SET migration_context.tier='default';
-ALTER PLUGIN ouroboros MIGRATE TO 2.1.0;
-ALTER PLUGIN ouroboros 2.1.0 ADD SERVICE ouroboros TO TIER default;
-ALTER PLUGIN ouroboros 2.1.0 ENABLE;
+CREATE PLUGIN ouroboros 2.1.1;
+ALTER PLUGIN ouroboros 2.1.1 SET migration_context.tier='default';
+ALTER PLUGIN ouroboros MIGRATE TO 2.1.1;
+ALTER PLUGIN ouroboros 2.1.1 ADD SERVICE ouroboros TO TIER default;
+ALTER PLUGIN ouroboros 2.1.1 ENABLE;
 ```
 
 [административной консоли]: ../tutorial/connecting.md#admin_console
@@ -304,7 +304,7 @@ all:
 
     plugins:
       ouroboros:
-        path: "ouroboros_2.1.0.tar.gz"
+        path: "ouroboros_2.1.1.tar.gz"
         services:
           tiers:
             - default
