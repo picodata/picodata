@@ -688,6 +688,21 @@ def test_plugin_enable(cluster: Cluster):
     )
 
 
+def test_plugin_enable_older_version_while_newer_is_enabled(cluster: Cluster):
+    i1 = cluster.add_instance(wait_online=True)
+    i1.sql(f"CREATE PLUGIN {_PLUGIN} 0.2.0")
+    i1.sql(f"ALTER PLUGIN {_PLUGIN} 0.2.0 ENABLE")
+    i1.sql(f"CREATE PLUGIN {_PLUGIN} 0.1.0")
+
+    # The catalog returns the requested version before the enabled one.
+    with pytest.raises(TarantoolError) as e:
+        i1.sql(f"ALTER PLUGIN {_PLUGIN} 0.1.0 ENABLE")
+    assert e.value.args[1] == f"plugin `{_PLUGIN}:0.1.0` is already enabled with a different version 0.2.0"
+
+    check_plugin_record(i1, _PLUGIN, "0.1.0", enabled=False)
+    check_plugin_record(i1, _PLUGIN, "0.2.0", enabled=True)
+
+
 def test_plugin_disable_ok(cluster: Cluster):
     """
     plugin disabling behaviour:

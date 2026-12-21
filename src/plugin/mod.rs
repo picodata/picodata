@@ -922,10 +922,7 @@ pub fn enable_plugin(
         for installed_plugin_def in installed_plugins {
             if installed_plugin_def.version == plugin.version {
                 plugin_def = Some(installed_plugin_def);
-                break;
-            }
-
-            if installed_plugin_def.enabled {
+            } else if installed_plugin_def.enabled {
                 let version = installed_plugin_def.version;
                 #[rustfmt::skip]
                 return Err(Error::other(format!("plugin `{plugin}` is already enabled with a different version {version}")));
