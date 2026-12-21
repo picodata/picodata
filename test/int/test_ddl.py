@@ -1318,15 +1318,13 @@ def test_ddl_drop_table_by_raft_log_at_boot(cluster: Cluster):
         space_id = i.eval("return box.space.replace_me.id")
         assert i.call("box.space._index:get", [space_id, 1]) is not None
 
-    #
-    # Add a new replicaset.
-    #
-    i3 = cluster.add_instance(wait_online=False, replicaset_name="r99")
-    i4 = cluster.add_instance(wait_online=False, replicaset_name="r99")
-    i3.start()
-    i4.start()
-    i3.wait_online()
-    i4.wait_online()
+    # Let i3 finish receiving buckets before i4 joins. Otherwise the final
+    # JOIN stream can include a synchronous _bucket write without its CONFIRM,
+    # blocking i4's initial checkpoint.
+    # See https://git.picodata.io/core/picodata/-/work_items/3009 for the same race on _cluster.
+    i3 = cluster.add_instance(wait_online=True, replicaset_name="r99")
+    cluster.wait_until_buckets_balanced()
+    i4 = cluster.add_instance(wait_online=True, replicaset_name="r99")
 
     #
     # Both caught up successfully.
