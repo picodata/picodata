@@ -811,6 +811,10 @@ cluster:
     storage_2 = cluster.add_instance(wait_online=False, tier="storage")
 
     cluster.wait_online()
+    # A replica joining during rebalancing can receive a synchronous _bucket
+    # write without its CONFIRM and stall at its first checkpoint.
+    # See https://git.picodata.io/core/picodata/-/work_items/3009 for the same race on _cluster.
+    cluster.wait_until_buckets_balanced()
 
     # Every instance is in it's own replicaset because of the replication_factor
     assert arbiter_1.replicaset_name != arbiter_2.replicaset_name
