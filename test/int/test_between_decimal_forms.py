@@ -4,12 +4,11 @@ replicasets: DECIMAL forms of one number, DOUBLE and DATETIME. Every test
 first checks that the rows it relies on are stored apart."""
 
 import decimal
-import sqlite3
 
 import pytest
 
 from conftest import Cluster
-from test_facts_bucket_proof import deploy, multiset, to_sqlite, sql_literal
+from framework.sql_oracle import multiset, rows_or_error, sqlite_copy, to_sqlite
 
 D = decimal.Decimal
 
@@ -43,7 +42,7 @@ JOIN_7 = "SELECT d.id FROM d JOIN g ON d.grp = g.grp WHERE g.grp = 7 AND "
 
 
 def between_cluster(cluster: Cluster):
-    i1 = deploy(cluster)
+    i1, _ = cluster.deploy(instance_count=2, init_replication_factor=1)
     for sql in BETWEEN_DDL + BETWEEN_DATA:
         i1.sql(sql)
     # Equal in SQL, but different hashes do not by themselves put the rows on
@@ -166,19 +165,11 @@ def test_between_and_pins_against_sqlite(cluster: Cluster):
         i1.sql(sql)
     stored_apart(cluster, "u", 1, 2)
     stored_apart(cluster, "st", 1, 2)
-    db = sqlite3.connect(":memory:")
-    for table, cols in EDGE_TABLES.items():
-        db.execute(f"CREATE TABLE {table} ({', '.join(cols)})")
-        for row in i1.sql(f"SELECT {', '.join(cols)} FROM {table}"):
-            row = [float(v) if isinstance(v, decimal.Decimal) else v for v in row]
-            db.execute(f"INSERT INTO {table} VALUES ({', '.join('?' * len(row))})", row)
+    db = sqlite_copy(i1, EDGE_TABLES)
     bad = []
     for router in cluster.instances:
         for sql in EDGE_CASES:
-            try:
-                got = multiset(router.sql(sql))
-            except Exception as e:
-                got = f"ERROR {str(e)[:200]}"
+            got = rows_or_error(router, sql)
             exp = multiset(db.execute(to_sqlite(sql, "admin")).fetchall())
             if got != exp:
                 bad.append(f"router={router.pg_port}: {sql}:\n  got    {got}\n  oracle {exp}")
@@ -196,7 +187,7 @@ UNSAFE_FORMS = [
 
 def test_between_keeps_every_form_of_unsafe_types(cluster: Cluster):
     """The main BETWEEN check over every type whose equal values hash apart."""
-    i1 = deploy(cluster)
+    i1, _ = cluster.deploy(instance_count=2, init_replication_factor=1)
     for n, (ty, x, y) in enumerate(UNSAFE_FORMS):
         d, g = f"d{n}", f"g{n}"
         i1.sql(f"CREATE TABLE {d} (id INT PRIMARY KEY, a {ty}, grp INT) DISTRIBUTED BY (a)")
@@ -225,7 +216,7 @@ def known_loss(answers: list, signature: list, want: list, reason: str):
 
 
 def test_pin_through_a_cast_of_the_key(cluster: Cluster):
-    i1 = deploy(cluster)
+    i1, _ = cluster.deploy(instance_count=2, init_replication_factor=1)
     i1.sql(EDGE_DDL[1])
     i1.sql(EDGE_DATA[1])
     stored_apart(cluster, "st", 1, 2)
@@ -303,13 +294,9 @@ def test_shared_cte_aggregates_and_update_keep_every_form(cluster: Cluster):
 
 
 def test_join_pinned_by_two_forms_of_one(cluster: Cluster):
-    i1 = deploy(cluster)
+    i1, _ = cluster.deploy(instance_count=2, init_replication_factor=1)
     i1.sql(DP_DDL)
-    cols = "k, a, b"
-    i1.sql(
-        f"INSERT INTO dp ({cols}) VALUES "
-        + ", ".join("(" + ", ".join(sql_literal(v) for v in row) + ")" for row in DP_ROWS)
-    )
+    i1.insert_rows("dp", ["k", "a", "b"], DP_ROWS)
     sql = "SELECT x.k, y.k FROM dp x JOIN dp y ON x.a = y.b WHERE x.a = 1.0 AND y.b = 1.00"
     want = sorted([x, y] for x in [1, 2, 3, 7] for y in range(1, 7))
     answers = [sorted(router.sql(sql)) for router in cluster.instances]
@@ -325,7 +312,7 @@ def test_join_pinned_by_two_forms_of_one(cluster: Cluster):
 def test_between_tells_close_decimals_apart(cluster: Cluster):
     """Values a float would merge: a range on the middle one keeps both its
     forms and nothing next to it. The sqlite oracle cannot check this."""
-    i1 = deploy(cluster)
+    i1, _ = cluster.deploy(instance_count=2, init_replication_factor=1)
     i1.sql("CREATE TABLE dn (id INT PRIMARY KEY, a DECIMAL, grp INT) DISTRIBUTED BY (a)")
     i1.sql("CREATE TABLE gn (grp INT PRIMARY KEY, lo DECIMAL, hi DECIMAL) DISTRIBUTED GLOBALLY")
     mid = "1.0000000000000001"

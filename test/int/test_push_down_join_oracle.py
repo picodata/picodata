@@ -7,12 +7,15 @@ to the wrong position changes the rows.
 The rows must match with `sql_predicate_propagation` on and off. On, a
 push-down that moves nothing fails the test."""
 
-import sqlite3
-
 import pytest
 
 from conftest import Cluster
-from test_facts_bucket_proof import multiset, set_propagation, sql_literal, to_sqlite
+from framework.sql_oracle import (
+    multiset,
+    rows_or_error,
+    sqlite_copy,
+    to_sqlite,
+)
 
 TABLES = {
     "pa": ["k", "j", "v", "w"],
@@ -128,22 +131,6 @@ ENRICHED = f"EXPLAIN SELECT l.k {JOIN} WHERE l.j = 1"
 SENTINEL = f"EXPLAIN SELECT l.k {JOIN} WHERE l.v > 1"
 
 
-def oracle(i1) -> sqlite3.Connection:
-    db = sqlite3.connect(":memory:")
-    for table, cols in TABLES.items():
-        db.execute(f"CREATE TABLE {table} ({', '.join(cols)})")
-        for row in i1.sql(f"SELECT {', '.join(cols)} FROM {table}"):
-            db.execute(f"INSERT INTO {table} VALUES ({', '.join('?' * len(row))})", row)
-    return db
-
-
-def run(router, sql, params=()):
-    try:
-        return multiset(router.sql(sql, *params))
-    except Exception as e:
-        return f"ERROR {str(e)[:300]}"
-
-
 def insert_select(router, body):
     try:
         router.sql(f"INSERT INTO pc SELECT l.k * 10 + r.k, l.k, r.k {body}")
@@ -156,23 +143,18 @@ def insert_select(router, body):
 
 @pytest.mark.parametrize("propagation", [True, False])
 def test_push_down_join_oracle(cluster: Cluster, propagation: bool):
-    for _ in range(2):
-        cluster.add_instance(wait_online=False, init_replication_factor=1)
-    cluster.wait_online()
-    cluster.wait_until_buckets_balanced()
-    i1 = cluster.instances[0]
-    set_propagation(cluster, propagation)
+    i1, _ = cluster.deploy(instance_count=2, init_replication_factor=1)
+    i1.sql(f"ALTER SYSTEM SET sql_predicate_propagation = {str(propagation).lower()}")
+    cluster.raft_wait_index(i1.raft_get_index())
     for ddl in DDL:
         i1.sql(ddl)
     for table, rows in DATA.items():
-        cols = ", ".join(TABLES[table])
-        values = ", ".join("(" + ", ".join(sql_literal(v) for v in row) + ")" for row in rows)
-        i1.sql(f"INSERT INTO {table} ({cols}) VALUES {values}")
-    db = oracle(i1)
+        i1.insert_rows(table, TABLES[table], rows)
+    db = sqlite_copy(i1, TABLES)
     selects = [(sql, ()) for sql in CASES] + PARAM_CASES
     bad = []
     for router in cluster.instances:
-        results = [(sql, params, run(router, sql, params)) for sql, params in selects]
+        results = [(sql, params, rows_or_error(router, sql, params)) for sql, params in selects]
         for body in INSERT_CASES:
             results.append((f"SELECT l.k, r.k {body}", (), insert_select(router, body)))
         for sql, params, got in results:

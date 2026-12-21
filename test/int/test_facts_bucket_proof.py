@@ -11,13 +11,13 @@ proven single-node wider fails, so a broken proof fails the test as an error.
 """
 
 import decimal
-import re
 import sqlite3
 import uuid
 
 import psycopg
 import pytest
 from conftest import Cluster
+from framework.sql_oracle import multiset, sqlite_params, to_sqlite
 
 DDL = [
     "CREATE TABLE t5 (k INT PRIMARY KEY, a INT, b INT) DISTRIBUTED BY (a)",
@@ -75,67 +75,17 @@ DATA = {
 }
 
 
-def sql_literal(v):
-    if v is None:
-        return "NULL"
-    if isinstance(v, bool):
-        return "TRUE" if v else "FALSE"
-    if isinstance(v, str):
-        if re.fullmatch(r"\d+(\.\d+)?", v):
-            return v  # decimal literal
-        if v in (U1, U2):
-            return f"'{v}'::uuid"
-        return f"'{v}'"
-    return repr(v)
-
-
-def normalize(value):
-    if value is None:
-        return None
-    if isinstance(value, bool):
-        return normalize(int(value))
-    if isinstance(value, (int, float, decimal.Decimal)):
-        return str(decimal.Decimal(str(value)).normalize())
-    return str(value)
-
-
-def multiset(rows):
-    return sorted((tuple(normalize(v) for v in row) for row in rows), key=repr)
-
-
-def to_sqlite(sql: str, user: str) -> str:
-    s = sql.replace("::decimal", "").replace("::uuid", "").replace("int '1'", "1")
-    s = re.sub(r"\$(\d)", r"?\1", s)
-    s = re.sub(r"\bcurrent_user\b", f"'{user}'", s)
-    return s
-
-
 def deploy(cluster: Cluster):
-    for _ in range(2):
-        cluster.add_instance(wait_online=False, init_replication_factor=1)
-    cluster.wait_online()
-    cluster.wait_until_buckets_balanced()
-    i1 = cluster.instances[0]
+    i1, _ = cluster.deploy(instance_count=2, init_replication_factor=1)
     for ddl in DDL:
         i1.sql(ddl)
     return i1
 
 
-def set_propagation(cluster: Cluster, on: bool):
-    """`sql_predicate_propagation` on every instance. Removed with the
-    parameter, with the tests of both of its values."""
-    i1 = cluster.instances[0]
-    i1.sql(f"ALTER SYSTEM SET sql_predicate_propagation = {str(on).lower()}")
-    cluster.raft_wait_index(i1.raft_get_index())
-
-
 def fill(i1, tables_rows):
     for table, rows in tables_rows.items():
-        if not rows:
-            continue
-        cols = ", ".join(ROWS[table])
-        values = ", ".join("(" + ", ".join(sql_literal(v) for v in row) + ")" for row in rows)
-        i1.sql(f"INSERT INTO {table} ({cols}) VALUES {values}")
+        if rows:
+            i1.insert_rows(table, ROWS[table], rows)
 
 
 def oracle(i1, tables_rows) -> sqlite3.Connection:
@@ -145,7 +95,7 @@ def oracle(i1, tables_rows) -> sqlite3.Connection:
         bucket_id = "NULL" if table == "global_t" else "bucket_id"
         rows = i1.sql(f"SELECT {', '.join(cols)}, {bucket_id} FROM {table}") if tables_rows[table] else []
         for row in rows:
-            row = to_sqlite_params(row)
+            row = sqlite_params(row)
             db.execute(f"INSERT INTO {table} VALUES ({', '.join('?' * len(row))})", row)
     return db
 
@@ -256,10 +206,6 @@ def bind(params, bucket):
     return tuple(subst.get(id(p), p) for p in params)
 
 
-def to_sqlite_params(params):
-    return tuple(float(p) if isinstance(p, D) else str(p) if isinstance(p, uuid.UUID) else p for p in params)
-
-
 def read_mismatches(run, db, user, bucket, populated):
     """The CASES whose rows from `run(sql, params)` differ from the oracle,
     or from the result KNOWN for the populated rows."""
@@ -268,7 +214,7 @@ def read_mismatches(run, db, user, bucket, populated):
         for raw in bindings:
             params = bind(raw, bucket)
             got = multiset(run(sql, params))
-            expected = multiset(db.execute(to_sqlite(sql, user), to_sqlite_params(params)).fetchall())
+            expected = multiset(db.execute(to_sqlite(sql, user), sqlite_params(params)).fetchall())
             known = KNOWN.get((sql, repr(raw)))
             if known and populated:
                 expected = multiset(known[1](db, bucket))
@@ -283,7 +229,8 @@ def read_mismatches(run, db, user, bucket, populated):
 def test_facts_bucket_proof_matches_oracle(cluster_factory, dataset, propagation):
     cluster = cluster_factory()
     i1 = deploy(cluster)
-    set_propagation(cluster, propagation)
+    i1.sql(f"ALTER SYSTEM SET sql_predicate_propagation = {str(propagation).lower()}")
+    cluster.raft_wait_index(i1.raft_get_index())
     rows = DATA if dataset == "populated" else {t: [] for t in DATA}
     fill(i1, rows)
     user = i1.sql("SELECT current_user")[0][0]
@@ -296,7 +243,7 @@ def test_facts_bucket_proof_matches_oracle(cluster_factory, dataset, propagation
     touched = 0
     for sql, bindings in DML_CASES:
         for raw in bindings:
-            params = to_sqlite_params(bind(raw, bucket))
+            params = sqlite_params(bind(raw, bucket))
             got = i1.sql(sql, *params)["row_count"]
             expected = db.execute(to_sqlite(sql, user), params).rowcount
             touched += expected
@@ -317,7 +264,8 @@ def test_facts_bucket_proof_over_pgproto(cluster_factory, propagation):
     values. Each binding runs twice, the second time prepared."""
     cluster = cluster_factory()
     i1 = deploy(cluster)
-    set_propagation(cluster, propagation)
+    i1.sql(f"ALTER SYSTEM SET sql_predicate_propagation = {str(propagation).lower()}")
+    cluster.raft_wait_index(i1.raft_get_index())
     fill(i1, DATA)
     db = oracle(i1, DATA)
     bucket = i1.sql("SELECT bucket_id FROM test_space WHERE id = 1")[0][0]
@@ -411,7 +359,8 @@ def test_left_join_preserved_side_routes(cluster_factory):
 
     def check(count):
         for propagation in (True, False):
-            set_propagation(cluster, propagation)
+            i1.sql(f"ALTER SYSTEM SET sql_predicate_propagation = {str(propagation).lower()}")
+            cluster.raft_wait_index(i1.raft_get_index())
             explain = i1.sql("EXPLAIN " + sql)
             has_motion = any("motion" in line for line in explain)
             assert has_motion != propagation, explain

@@ -924,6 +924,25 @@ def can_cause_fail(error: Exception):
     return True
 
 
+UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+
+
+def sql_literal(v) -> str:
+    """SQL literal of a Python value; a string of digits is a DECIMAL and a
+    string in the UUID form is a UUID."""
+    if v is None:
+        return "NULL"
+    if isinstance(v, bool):
+        return "TRUE" if v else "FALSE"
+    if isinstance(v, str):
+        if re.fullmatch(r"\d+(\.\d+)?", v):
+            return v
+        if UUID_RE.fullmatch(v):
+            return f"'{v}'::uuid"
+        return f"'{v}'"
+    return repr(v)
+
+
 @dataclass
 class Instance:
     executable: Executable
@@ -1313,6 +1332,12 @@ class Instance:
             if can_cause_fail(e):
                 self.check_process_alive()
             raise e from e
+
+    def insert_rows(self, table: str, cols: list[str], rows):
+        """Insert `rows` into `cols` of `table` in one statement, the values
+        written as literals by `sql_literal`."""
+        values = ", ".join("(" + ", ".join(sql_literal(v) for v in row) + ")" for row in rows)
+        self.sql(f"INSERT INTO {table} ({', '.join(cols)}) VALUES {values}")
 
     def retriable_sql(
         self,
