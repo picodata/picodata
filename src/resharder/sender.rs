@@ -188,6 +188,7 @@ pub fn plan_resharding_sender_action(
             | ReshardingAction::ReleaseVshardMoveLock { .. }
             | ReshardingAction::UpdateLocalBucketState { .. }
             | ReshardingAction::BumpGlobalBucketStateVersion { .. }
+            | ReshardingAction::FinalizeLocalBucketStateVersion { .. }
             | ReshardingAction::ConfirmNoReadRefs { .. }
             | ReshardingAction::ConfirmBucketsActive { .. }
             | ReshardingAction::RemoveShardedTableData { .. }
@@ -310,8 +311,20 @@ fn finish_transferring_bucket_range(
         targets.sort_unstable();
 
         if !targets.is_empty() {
+            // Another target's sent -> active CaS can advance current without
+            // a local write. The range is already sent locally (checked above),
+            // but even our own RPC would wait for a version not yet in the WAL.
+            // FIXME: we should rework this part and update
+            // local_bucket_state_version only after all current sender tasks
+            // have been reconciled with _pico_bucket
+            let current = context.this_replicaset.current_bucket_state_version;
+            if context.local_bucket_state_version < current {
+                return Ok(FinalizeLocalBucketStateVersion { version: current }.into());
+            }
+            debug_assert_eq!(context.local_bucket_state_version, current);
+
             let rpc = ConfirmNoReadRefsRequest {
-                current_bucket_state_version: context.this_replicaset.current_bucket_state_version,
+                current_bucket_state_version: current,
                 range,
                 timeout: context.rpc_timeout,
             };

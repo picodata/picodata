@@ -398,6 +398,39 @@ fn simulation_sender_rotates_between_cleanup_targets() {
     );
 }
 
+/// Another target's cleanup can advance the replicaset's current version
+/// after we have marked this range sent, without another local WAL write.
+#[::tarantool::test]
+fn simulation_sender_catches_up_before_confirming_read_refs() {
+    let (sender, receiver) = ("storage_1_1", "storage_2_1");
+    let cluster = setup_sender_and_receiver(1770229753053210, 300, Some((3, "storage_1_2")), None);
+    commit_sent_bucket_range(&cluster, "storage", "storage_1", "storage_2", sent_range());
+    let sent_version = commit_sender_marked_range_sent(&cluster);
+    commit_bucket_state_version_bump(&cluster, "storage_1");
+
+    let master = cluster.instance(sender);
+    let current = master
+        .topology
+        .get()
+        .this_replicaset()
+        .current_bucket_state_version;
+    assert_eq!(master.local_bucket_state_version.get(), sent_version);
+    assert!(sent_version < current);
+
+    request_resharding_status(&cluster, sender, ReshardingStatus::Resharding);
+    request_resharding_status(&cluster, receiver, ReshardingStatus::Resharding);
+    run_until_last_action(&cluster, sender, ReshardingActionKind::ConfirmNoReadRefs);
+    assert_eq!(master.local_bucket_state_version.get(), current);
+    assert!(local_buckets_are_in_state(
+        &cluster,
+        sender,
+        sent_range(),
+        VshardBucketState::Sent
+    ));
+    run_until_converged(&cluster);
+    assert_bucket_partition(&cluster, "storage", 300);
+}
+
 /// [`do_simulation_sent_bucket_range_activation`] with the receiver crashing
 /// while it's activating the range: whatever it was in the middle of is lost
 /// (the WAL entry which never persisted, the storage move lock) and it has to
