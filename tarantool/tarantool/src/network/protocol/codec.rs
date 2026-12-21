@@ -729,10 +729,24 @@ pub fn decode_string(stream: &mut impl Read) -> Result<String, Error> {
 }
 
 pub fn decode_greeting(stream: &mut impl Read) -> Result<Vec<u8>, Error> {
+    decode_greeting_with_uuid(stream).map(|(salt, _)| salt)
+}
+
+/// Decodes the salt of a greeting and the uuid of the instance that sent it,
+/// `None` if the greeting has no uuid.
+pub fn decode_greeting_with_uuid(
+    stream: &mut impl Read,
+) -> Result<(Vec<u8>, Option<crate::uuid::Uuid>), Error> {
     let mut buf = [0; 128];
     stream.read_exact(&mut buf)?;
-    let salt = base64::decode(&buf[64..108]).unwrap();
-    Ok(salt)
+    let salt = base64::decode(&buf[64..108])
+        .map_err(|e| ProtocolError::InvalidGreeting(format!("bad salt: {e}")))?;
+    // "Tarantool <version> (<protocol>) <uuid>", padded with spaces.
+    let uuid = std::str::from_utf8(&buf[..64])
+        .ok()
+        .and_then(|line| line.split_whitespace().nth(3))
+        .and_then(|uuid| crate::uuid::Uuid::parse_str(uuid).ok());
+    Ok((salt, uuid))
 }
 
 pub fn decode_call(buffer: &mut Cursor<Vec<u8>>) -> Result<Tuple, Error> {

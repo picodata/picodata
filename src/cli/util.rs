@@ -16,7 +16,7 @@ use nix::sys::termios::{tcgetattr, tcsetattr, LocalFlags, SetArg::TCSADRAIN};
 use serde::{Deserialize, Serialize};
 use serde_json;
 use tarantool::auth::AuthMethod;
-use tarantool::network::{client::tls, AsClient, Client, Config};
+use tarantool::network::{client::tls, Client, ClientError, Config};
 
 /// Output format for admin console results.
 #[derive(Debug, Clone, Copy)]
@@ -313,7 +313,8 @@ impl Credentials {
             return Ok(connection_client);
         }
 
-        let potential_client = ::tarantool::fiber::block_on(Client::connect_with_config_and_tls(
+        // Fails if the authentication fails: it is a part of the connection.
+        let client = ::tarantool::fiber::block_on(Client::connect_with_config_and_tls(
             host,
             port,
             config,
@@ -321,12 +322,7 @@ impl Credentials {
         ))
         .map_err(connection_error)?;
 
-        // Check if the connection is valid. We need to do it because connect
-        // is lazy and we want to check whether authentication have succeeded
-        // or not.
-        ::tarantool::fiber::block_on(potential_client.ping()).map_err(connection_error)?;
-
-        Ok(potential_client)
+        Ok(client)
     }
 }
 
@@ -414,20 +410,25 @@ fn try_determine_auth_method(
         let mut config = config.clone();
         config.auth_method = *auth_method;
 
-        let connection_client = ::tarantool::fiber::block_on(Client::connect_with_config_and_tls(
+        let result = ::tarantool::fiber::block_on(Client::connect_with_config_and_tls(
             url,
             port,
             config,
             tls_connector.clone(),
-        ))?;
-
-        // Even if we get a "successful" client after connection request, it does not mean it
-        // is valid (i.e., in our case, it does not mean that appropriate auth method was used).
-        // We have to make a testing request from a client to determine whether it is valid or not.
-        let connection_validity = ::tarantool::fiber::block_on(connection_client.ping());
-
-        if connection_validity.is_ok() {
-            return Ok(connection_client);
+        ));
+        // The authentication is a part of the connection.
+        match result {
+            Ok(client) => return Ok(client),
+            // The peer has rejected the authentication with this method, or
+            // the client cannot authenticate with it over iproto (e.g.
+            // scram-sha256): try the next one. The other errors, e.g. of the
+            // TCP connection or TLS, do not depend on the method.
+            Err(ClientError::ConnectionClosed(e))
+                if matches!(
+                    *e,
+                    tarantool::error::Error::Remote(_) | tarantool::error::Error::Tarantool(_)
+                ) => {}
+            Err(e) => return Err(e.into()),
         }
     }
 

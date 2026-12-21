@@ -173,7 +173,12 @@ impl<T: ?Sized> Mutex<T> {
     }
 
     fn add_waker(&self, waker: &Waker) {
-        self.wakers.borrow_mut().push_back(waker.clone());
+        let mut wakers = self.wakers.borrow_mut();
+        // A task polls its waiting futures on each of its wakeups, and an
+        // unlock wakes one entry: an entry per poll would only pile up.
+        if !wakers.iter().any(|queued| queued.will_wake(waker)) {
+            wakers.push_back(waker.clone());
+        }
     }
 
     fn wake_one(&self) {
@@ -294,6 +299,40 @@ mod tests {
         let mut m = Mutex::new(10);
         *m.get_mut() = 20;
         assert_eq!(m.into_inner(), 20);
+    }
+
+    #[crate::test(tarantool = "crate")]
+    fn waiting_task_is_queued_once() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        use std::task::Wake;
+
+        struct CountWakes(AtomicUsize);
+        impl Wake for CountWakes {
+            fn wake(self: Arc<Self>) {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+
+        let m = Mutex::new(());
+        let guard = m.try_lock().unwrap();
+        let a = Arc::new(CountWakes(AtomicUsize::new(0)));
+        let b = Arc::new(CountWakes(AtomicUsize::new(0)));
+        let (waker_a, waker_b) = (Waker::from(a.clone()), Waker::from(b.clone()));
+        let mut lock_a = Box::pin(m.lock());
+        let mut lock_b = Box::pin(m.lock());
+        // Each task polls its future again on every wakeup.
+        for _ in 0..3 {
+            let poll = lock_a.as_mut().poll(&mut Context::from_waker(&waker_a));
+            assert!(poll.is_pending());
+            let poll = lock_b.as_mut().poll(&mut Context::from_waker(&waker_b));
+            assert!(poll.is_pending());
+        }
+        assert_eq!(m.wakers.borrow().len(), 2);
+
+        drop(guard);
+        assert_eq!(a.0.load(Ordering::Relaxed), 1);
+        assert_eq!(b.0.load(Ordering::Relaxed), 0);
     }
 
     #[crate::test(tarantool = "crate")]

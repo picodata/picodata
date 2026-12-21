@@ -454,8 +454,6 @@ async fn md5_auth_method() {
         .await
         .unwrap();
 
-        // network::Client will not try actually connecting until we send the
-        // first request
         client
             .eval("print('\\x1b[32mit works!\\x1b[0m')", &())
             .await
@@ -464,7 +462,8 @@ async fn md5_auth_method() {
 
     // Wrong password
     {
-        let client = Client::connect_with_config("127.0.0.1", listen_port(), {
+        // The authentication is a part of the connection.
+        let err = Client::connect_with_config("127.0.0.1", listen_port(), {
             // cannot use struct update syntax here due to https://rust-lang.github.io/rfcs/2008-non-exhaustive.html#functional-record-updates
             let mut config = protocol::Config::default();
             config.creds = Some((username.into(), "wrong password".into()));
@@ -473,18 +472,16 @@ async fn md5_auth_method() {
         })
         .timeout(Duration::from_secs(3))
         .await
-        .unwrap();
-
-        // network::Client will not try actually connecting until we send the
-        // first request
-        let err = client.eval("return", &()).await.unwrap_err().to_string();
+        .unwrap_err()
+        .to_string();
         #[rustfmt::skip]
             assert_eq!(err, "server responded with error: PasswordMismatch: User not found or supplied credentials are invalid");
     }
 
     // Wrong auth method
     {
-        let client = Client::connect_with_config("127.0.0.1", listen_port(), {
+        // The authentication is a part of the connection.
+        let err = Client::connect_with_config("127.0.0.1", listen_port(), {
             // cannot use struct update syntax here due to https://rust-lang.github.io/rfcs/2008-non-exhaustive.html#functional-record-updates
             let mut config = protocol::Config::default();
             config.creds = Some((username.into(), password.into()));
@@ -493,11 +490,8 @@ async fn md5_auth_method() {
         })
         .timeout(Duration::from_secs(3))
         .await
-        .unwrap();
-
-        // network::Client will not try actually connecting until we send the
-        // first request
-        let err = client.eval("return", &()).await.unwrap_err().to_string();
+        .unwrap_err()
+        .to_string();
         #[rustfmt::skip]
             assert_eq!(err, "server responded with error: PasswordMismatch: User not found or supplied credentials are invalid");
     }
@@ -548,8 +542,6 @@ async fn tls_md5_auth_method() {
         .await
         .unwrap();
 
-        // network::Client will not try actually connecting until we send the
-        // first request
         client
             .eval("print('\\x1b[32mit works!\\x1b[0m')", &())
             .await
@@ -558,7 +550,8 @@ async fn tls_md5_auth_method() {
 
     // Wrong password
     {
-        let client = Client::connect_with_config_and_tls(
+        // The authentication is a part of the connection.
+        let err = Client::connect_with_config_and_tls(
             "127.0.0.1",
             tls_listen_port(),
             {
@@ -572,18 +565,16 @@ async fn tls_md5_auth_method() {
         )
         .timeout(Duration::from_secs(3))
         .await
-        .unwrap();
-
-        // network::Client will not try actually connecting until we send the
-        // first request
-        let err = client.eval("return", &()).await.unwrap_err().to_string();
+        .unwrap_err()
+        .to_string();
         #[rustfmt::skip]
             assert_eq!(err, "server responded with error: PasswordMismatch: User not found or supplied credentials are invalid");
     }
 
     // Wrong auth method
     {
-        let client = Client::connect_with_config_and_tls(
+        // The authentication is a part of the connection.
+        let err = Client::connect_with_config_and_tls(
             "127.0.0.1",
             tls_listen_port(),
             {
@@ -597,11 +588,8 @@ async fn tls_md5_auth_method() {
         )
         .timeout(Duration::from_secs(3))
         .await
-        .unwrap();
-
-        // network::Client will not try actually connecting until we send the
-        // first request
-        let err = client.eval("return", &()).await.unwrap_err().to_string();
+        .unwrap_err()
+        .to_string();
         #[rustfmt::skip]
             assert_eq!(err, "server responded with error: PasswordMismatch: User not found or supplied credentials are invalid");
     }
@@ -643,8 +631,6 @@ async fn ldap_auth_method() {
         .await
         .unwrap();
 
-        // network::Client will not try actually connecting until we send the
-        // first request
         client
             .eval("print('\\x1b[32mit works!\\x1b[0m')", &())
             .await
@@ -653,7 +639,8 @@ async fn ldap_auth_method() {
 
     // Wrong password
     {
-        let client = Client::connect_with_config("127.0.0.1", listen_port(), {
+        // The authentication is a part of the connection.
+        let err = Client::connect_with_config("127.0.0.1", listen_port(), {
             // cannot use struct update syntax here due to https://rust-lang.github.io/rfcs/2008-non-exhaustive.html#functional-record-updates
             let mut config = protocol::Config::default();
             config.creds = Some((username.into(), "wrong password".into()));
@@ -662,18 +649,16 @@ async fn ldap_auth_method() {
         })
         .timeout(Duration::from_secs(3))
         .await
-        .unwrap();
-
-        // network::Client will not try actually connecting until we send the
-        // first request
-        let err = client.eval("return", &()).await.unwrap_err().to_string();
+        .unwrap_err()
+        .to_string();
         #[rustfmt::skip]
             assert_eq!(err, "server responded with error: PasswordMismatch: User not found or supplied credentials are invalid");
     }
 
     // Wrong auth method
     {
-        let client = Client::connect_with_config("127.0.0.1", listen_port(), {
+        // The authentication is a part of the connection.
+        let err = Client::connect_with_config("127.0.0.1", listen_port(), {
             // cannot use struct update syntax here due to https://rust-lang.github.io/rfcs/2008-non-exhaustive.html#functional-record-updates
             let mut config = protocol::Config::default();
             config.creds = Some((username.into(), password.into()));
@@ -682,11 +667,8 @@ async fn ldap_auth_method() {
         })
         .timeout(Duration::from_secs(3))
         .await
-        .unwrap();
-
-        // network::Client will not try actually connecting until we send the
-        // first request
-        let err = client.eval("return", &()).await.unwrap_err().to_string();
+        .unwrap_err()
+        .to_string();
         #[rustfmt::skip]
             assert_eq!(err, "server responded with error: PasswordMismatch: User not found or supplied credentials are invalid");
     }

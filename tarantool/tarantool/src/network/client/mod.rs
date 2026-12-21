@@ -30,8 +30,9 @@
 //! Internally the client uses [`Protocol`] to get bytes that it needs to send
 //! and push bytes that it gets from the network.
 //!
-//! On creation the client spawns sender and receiver worker threads. Which in turn
-//! use coio based [`TcpStream`] as the transport layer.
+//! On creation the client does the handshake: it reads the greeting and passes
+//! IPROTO_ID and authentication. Then it spawns sender and receiver worker
+//! threads. Which in turn use coio based [`TcpStream`] as the transport layer.
 
 pub mod reconnect;
 pub mod stream;
@@ -39,6 +40,7 @@ pub mod tcp;
 pub mod tls;
 
 use std::collections::HashMap;
+use std::io::Cursor;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -53,6 +55,7 @@ use crate::error;
 use crate::error::BoxError;
 use crate::fiber;
 use crate::fiber::r#async::oneshot;
+use crate::fiber::r#async::timeout::{self, IntoTimeout as _};
 use crate::fiber::r#async::IntoOnDrop as _;
 use crate::fiber::FiberId;
 use crate::fiber::NoYieldsRefCell;
@@ -148,9 +151,11 @@ struct ClientInner {
 }
 
 impl ClientInner {
-    pub fn new(config: protocol::Config, stream: Stream) -> Self {
+    /// `protocol` has passed the handshake, see [`handshake`].
+    pub fn new(protocol: Protocol, stream: Stream) -> Self {
+        debug_assert!(protocol.is_ready());
         Self {
-            protocol: Protocol::with_config(config),
+            protocol,
             awaiting_response: HashMap::new(),
             state: State::Alive,
             stream,
@@ -185,8 +190,14 @@ impl Client {
     /// Creates a new client and tries to establish connection
     /// to `url:port`
     ///
+    /// Returns once the peer has greeted the client and, if the config asks
+    /// for it, accepted IPROTO_ID and authenticated it. So a request is
+    /// written to the connection as soon as it is sent, and never waits in
+    /// the client for the handshake.
+    ///
     /// # Errors
-    /// Error is returned if an attempt to connect failed.
+    /// Error is returned if an attempt to connect failed, the handshake
+    /// included: always [`ClientError::ConnectionClosed`].
     pub async fn connect(url: &str, port: u16) -> Result<Self, ClientError> {
         Self::connect_with_config(url, port, Default::default()).await
     }
@@ -208,28 +219,46 @@ impl Client {
         Self::connect_with_config_and_tls(url, port, config, None).await
     }
 
+    /// Same as [`Client::connect_with_config`], over TLS if `tls_connector` is
+    /// given. [`protocol::Config::connect_timeout`] covers the TLS handshake
+    /// and the iproto handshake too.
     pub async fn connect_with_config_and_tls(
         url: &str,
         port: u16,
         config: protocol::Config,
         tls_connector: Option<TlsConnector>,
     ) -> Result<Self, ClientError> {
+        let deadline = config
+            .connect_timeout
+            .map(|timeout| fiber::clock().saturating_add(timeout));
         let timeout = config.connect_timeout.unwrap_or(Duration::MAX);
         let tcp_stream = TcpStream::connect_timeout_async(url, port, timeout)
             .await
-            .map_err(|e| ClientError::ConnectionClosed(Arc::new(e.into())))?;
+            .map_err(connection_closed)?;
 
-        let stream = match tls_connector {
-            Some(tls_connector) => {
-                let tls_stream = TlsStream::connect(&tls_connector, tcp_stream, url)
-                    .await
-                    .map_err(|e| ClientError::ConnectionClosed(Arc::new(e.into())))?;
-                Stream::Secure(tls_stream)
-            }
-            None => Stream::Plain(tcp_stream),
+        let mut protocol = Protocol::with_config(config);
+        let establish = async {
+            let mut stream = match tls_connector {
+                Some(tls_connector) => {
+                    let tls_stream = TlsStream::connect(&tls_connector, tcp_stream, url)
+                        .await
+                        .map_err(connection_closed)?;
+                    Stream::Secure(tls_stream)
+                }
+                None => Stream::Plain(tcp_stream),
+            };
+            handshake(&mut stream, &mut protocol).await?;
+            Ok::<_, ClientError>(stream)
+        };
+        let stream = match deadline {
+            Some(deadline) => establish.deadline(deadline).await.map_err(|e| match e {
+                timeout::Error::Expired => connection_closed(tcp::Error::Timeout),
+                timeout::Error::Failed(e) => e,
+            })?,
+            None => establish.await?,
         };
 
-        let client = ClientInner::new(config, stream.clone());
+        let client = ClientInner::new(protocol, stream.clone());
         let client = Rc::new(NoYieldsRefCell::new(client));
 
         let receiver_fiber_id = fiber::Builder::new()
@@ -345,6 +374,39 @@ impl AsClient for Client {
             .expect("Channel should be open")?;
         R::decode_prepared_response(body).map_err(response_error)
     }
+}
+
+fn connection_closed(e: impl Into<error::Error>) -> ClientError {
+    ClientError::ConnectionClosed(Arc::new(e.into()))
+}
+
+/// Reads the greeting and passes IPROTO_ID and authentication, if `protocol`
+/// is configured for them, so that `protocol` [`Protocol::is_ready`].
+///
+/// Done before the client is created, so no request is encoded before it. A
+/// request encoded while the handshake was in progress would wait for it in
+/// the client, and go out once it is done, even if its future had been dropped
+/// by then: its caller may have reported it failed already.
+async fn handshake(stream: &mut Stream, protocol: &mut Protocol) -> Result<(), ClientError> {
+    let mut buf = Vec::new();
+    while !protocol.is_ready() {
+        let outgoing = protocol.take_outgoing_data();
+        if !outgoing.is_empty() {
+            stream
+                .write_all(&outgoing)
+                .await
+                .map_err(connection_closed)?;
+        }
+        buf.resize(protocol.read_size_hint(), 0);
+        stream
+            .read_exact(&mut buf)
+            .await
+            .map_err(connection_closed)?;
+        protocol
+            .process_incoming(&mut Cursor::new(&buf[..]))
+            .map_err(connection_closed)?;
+    }
+    Ok(())
 }
 
 /// Converts an error of preparing or decoding a response. A decoder may return
@@ -539,9 +601,8 @@ async fn receiver(
                 crate::say_warn!("received unwaited message for {sync:?}");
             }
         }
-
-        // Wake sender to handle the greeting we may have just received
-        maybe_wake_sender(&client);
+        // A response puts nothing to send, as the handshake is done before
+        // the receiver starts, so the sender is not woken here.
     }
 }
 
@@ -549,7 +610,7 @@ async fn receiver(
 mod tests {
     use super::*;
     use crate::error::TarantoolErrorCode;
-    use crate::fiber::r#async::timeout::{self, IntoTimeout as _};
+    use crate::fiber::r#async::timeout;
     use crate::space::Space;
     use crate::test::util::listen_port;
     #[cfg(feature = "picodata")]
@@ -626,6 +687,83 @@ mod tests {
         } else {
             assert_eq!(res.to_string(), "connect timeout");
         }
+    }
+
+    /// `connect` returns only once the peer has greeted the client, so that no
+    /// request waits in the client for the handshake. `connect_timeout` covers
+    /// the wait for the greeting.
+    #[crate::test(tarantool = "crate")]
+    async fn connect_waits_for_greeting() {
+        use std::io::Write;
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let greet_after = Duration::from_millis(300);
+        let server = std::thread::spawn(move || {
+            // The first connection is never greeted, though the kernel has
+            // completed its TCP handshake, so it is connected for the client.
+            let (silent, _) = listener.accept().unwrap();
+            let (mut stream, _) = listener.accept().unwrap();
+            std::thread::sleep(greet_after);
+            let mut greeting = [b' '; 128];
+            greeting[64..108].fill(b'A'); // base64 salt
+            stream.write_all(&greeting).unwrap();
+            (silent, stream)
+        });
+        let config = |timeout| {
+            let mut config = protocol::Config::default();
+            config.connect_timeout = Some(timeout);
+            config
+        };
+
+        // The deadline of `connect` is counted by the fiber clock.
+        let elapsed = |started: crate::time::Instant| fiber::clock().duration_since(started);
+        let started = fiber::clock();
+        let timeout = Duration::from_millis(100);
+        let err = Client::connect_with_config("127.0.0.1", port, config(timeout))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ClientError::ConnectionClosed(_)), "{err:?}");
+        assert_eq!(err.to_string(), "connect timeout");
+        assert!(elapsed(started) >= timeout);
+
+        let started = fiber::clock();
+        let client = Client::connect_with_config("127.0.0.1", port, config(Duration::from_secs(3)))
+            .await
+            .unwrap();
+        assert!(elapsed(started) >= greet_after - timeout);
+        drop(client);
+        server.join().unwrap();
+    }
+
+    /// A fiber cancelled while it waits for the greeting yields, so that
+    /// `connect_timeout` expires. Before, the fiber polled the socket again
+    /// and again without yielding, and the thread hung until the peer wrote or
+    /// closed the connection.
+    #[crate::test(tarantool = "crate")]
+    fn cancelled_connect_yields() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        // The kernel completes the TCP handshake, and nobody greets. Closing
+        // the listener resets the connection.
+        let close_after = Duration::from_secs(1);
+        let server = std::thread::spawn(move || {
+            std::thread::sleep(close_after);
+            drop(listener);
+        });
+
+        let started = std::time::Instant::now();
+        let connect = fiber::start(move || {
+            let mut config = protocol::Config::default();
+            config.connect_timeout = Some(Duration::from_millis(100));
+            fiber::block_on(Client::connect_with_config("127.0.0.1", port, config))
+        });
+        fiber::sleep(Duration::from_millis(20));
+        connect.cancel();
+        let err = connect.join().unwrap_err();
+        assert_eq!(err.to_string(), "connect timeout");
+        assert!(started.elapsed() < close_after);
+        server.join().unwrap();
     }
 
     #[crate::test(tarantool = "crate")]

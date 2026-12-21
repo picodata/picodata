@@ -14,6 +14,7 @@ pub use codec::*;
 use crate::auth::AuthMethod;
 use crate::error;
 use crate::error::TarantoolError;
+use crate::uuid::Uuid;
 use std::collections::HashMap;
 use std::io::{Cursor, Read, Seek};
 use std::time::Duration;
@@ -39,6 +40,12 @@ pub enum ProtocolError {
 
     #[error("{0} bytes past the value of DATA in iproto response body")]
     TrailingData(usize),
+
+    #[error("invalid greeting: {0}")]
+    InvalidGreeting(String),
+
+    #[error("the peer is instance {peer}, not {expected}")]
+    UnexpectedInstance { expected: Uuid, peer: Uuid },
 }
 
 /// Unique identifier of the sent message on this connection.
@@ -84,10 +91,17 @@ pub struct Config {
     pub creds: Option<(String, String)>,
     /// Authentication method. Only useful in picodata.
     pub auth_method: AuthMethod,
-    /// Connection establishment timeout.
+    /// Connection establishment timeout. For `network::client::Client` it
+    /// covers the TCP connection, the TLS handshake and the iproto handshake:
+    /// the greeting, IPROTO_ID and authentication.
     pub connect_timeout: Option<Duration>,
     /// Optional cluster uuid to pass via IPROTO_ID after auth.
     pub cluster_uuid: Option<String>,
+    /// The uuid of the instance expected at the address. A peer whose
+    /// greeting names another instance fails the handshake with
+    /// [`ProtocolError::UnexpectedInstance`]. A greeting without a uuid, or
+    /// with the nil one, is accepted.
+    pub instance_uuid: Option<Uuid>,
     // TODO: add buffer limits here
 }
 
@@ -120,6 +134,8 @@ pub struct Protocol {
     cluster_uuid: Option<String>,
     /// Greeting salt captured from server greeting to be used for Auth after ID.
     greeting_salt: Option<Vec<u8>>,
+    /// See [`Config::instance_uuid`].
+    instance_uuid: Option<Uuid>,
 }
 
 impl Default for Protocol {
@@ -143,6 +159,7 @@ impl Protocol {
             msg_size_hint: Some(128),
             cluster_uuid: None,
             greeting_salt: None,
+            instance_uuid: None,
         }
     }
 
@@ -152,6 +169,7 @@ impl Protocol {
         protocol.creds = config.creds;
         protocol.auth_method = config.auth_method;
         protocol.cluster_uuid = config.cluster_uuid;
+        protocol.instance_uuid = config.instance_uuid;
         protocol
     }
 
@@ -344,7 +362,13 @@ impl Protocol {
     ) -> Result<Option<SyncIndex>, error::Error> {
         let sync = match self.state {
             State::Init => {
-                let salt = codec::decode_greeting(message)?;
+                let (salt, peer) = codec::decode_greeting_with_uuid(message)?;
+                if let (Some(expected), Some(peer)) = (self.instance_uuid, peer) {
+                    // An instance that has not got its uuid yet greets with the nil one.
+                    if peer != expected && !peer.is_nil() {
+                        return Err(ProtocolError::UnexpectedInstance { expected, peer }.into());
+                    }
+                }
                 self.greeting_salt = Some(salt.clone());
                 if self.cluster_uuid.is_some() {
                     self.state = State::Id;
@@ -499,6 +523,44 @@ mod tests {
         }
         greeting.push(b'\n');
         greeting
+    }
+
+    fn greeting_of(uuid: &str, salt: &[u8]) -> Vec<u8> {
+        let mut greeting = format!("Tarantool 2.11.8 (Binary) {uuid}").into_bytes();
+        greeting.resize(63, b' ');
+        greeting.push(b'\n');
+        greeting.extend(salt);
+        greeting.resize(127, b' ');
+        greeting.push(b'\n');
+        greeting
+    }
+
+    #[crate::test(tarantool = "crate")]
+    fn greeting_names_expected_instance() {
+        let expected = "8b9a5b31-2c79-4c0b-9b6b-f0d4b7f7e0a1";
+        let other = "1d9f3b4c-5e6a-4b7c-8d9e-0f1a2b3c4d5e";
+        let nil = "00000000-0000-0000-0000-000000000000";
+        let salt = b"QK2HoFZGXTXBq2vFj7soCsHqTo6PGTF575ssUBAJLAI=";
+        let greet = |greeting: Vec<u8>| {
+            let mut conn = Protocol::with_config(Config {
+                instance_uuid: Some(crate::uuid::Uuid::parse_str(expected).unwrap()),
+                ..Default::default()
+            });
+            conn.process_incoming(&mut Cursor::new(greeting))
+                .map(|_| conn.is_ready())
+        };
+
+        assert!(greet(greeting_of(expected, salt)).unwrap());
+        // An instance that has not got its uuid yet, and a greeting without one.
+        assert!(greet(greeting_of(nil, salt)).unwrap());
+        assert!(greet(fake_greeting()).unwrap());
+        let err = greet(greeting_of(other, salt)).unwrap_err().to_string();
+        assert_eq!(err, format!("the peer is instance {other}, not {expected}"));
+        // Not a panic.
+        let err = greet(greeting_of(expected, &[b'!'; 44]))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("invalid greeting"), "{err}");
     }
 
     #[crate::test(tarantool = "crate")]

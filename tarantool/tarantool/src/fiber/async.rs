@@ -257,15 +257,27 @@ pub fn block_on<F: Future>(f: F) -> F::Output {
             None => Duration::MAX,
         };
 
-        if let Some((fd, event)) = cx.coio_wait {
-            unsafe {
-                crate::ffi::tarantool::coio_wait(fd, event.bits(), timeout.as_secs_f64());
+        match cx.coio_wait {
+            // `coio_wait` returns at once in a cancelled fiber, and polling the
+            // future again without a yield would hang the thread: the fiber
+            // clock stands still, so not even a timeout of the future expires.
+            Some(_) if super::is_cancelled() => {
+                rcw.cond()
+                    .wait_timeout(timeout.min(CANCELLED_FIBER_POLL_INTERVAL));
             }
-        } else {
-            rcw.cond().wait_timeout(timeout);
+            Some((fd, event)) => unsafe {
+                crate::ffi::tarantool::coio_wait(fd, event.bits(), timeout.as_secs_f64());
+            },
+            None => {
+                rcw.cond().wait_timeout(timeout);
+            }
         }
     }
 }
+
+/// How often [`block_on`] polls a future that waits for a file descriptor in
+/// a cancelled fiber, where it cannot wait for the descriptor itself.
+const CANCELLED_FIBER_POLL_INTERVAL: Duration = Duration::from_millis(10);
 
 /// An async friendly version of [fiber::sleep](crate::fiber::sleep). Prefer this version when working in async
 /// contexts.

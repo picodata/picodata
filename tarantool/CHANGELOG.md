@@ -58,6 +58,28 @@
   descriptor of the dropped future: the fiber missed wakeups until the
   descriptor became ready, and a debug build of tarantool aborted if the
   descriptor was closed.
+- `fiber::async::Mutex` queues a waiting task once. Before, every poll of a
+  waiting `lock()` future queued its waker again, and an unlock takes out one,
+  so a task that polled its futures while another one held the lock, e.g.
+  a connection pool worker during a handshake, grew the queue without bound.
+- `fiber::block_on` yields in a cancelled fiber whose future waits for a file
+  descriptor, and polls the future every 10 ms. Before, `coio_wait` returned at
+  once in such a fiber, and `block_on` polled the future again and again
+  without yielding: the thread hung until the descriptor became ready, e.g. in
+  `network::Client::connect` to a peer that does not greet, as even a timeout
+  of the future did not expire with the fiber clock standing still.
+
+### Breaking
+
+- `network::Client::connect*` returns once the handshake is done: the peer has
+  greeted the client and, if the config asks for them, accepted IPROTO_ID and
+  authenticated it. A failed handshake, a rejected authentication included,
+  fails the connect with `ClientError::ConnectionClosed`, where it failed the
+  first request before. `Config::connect_timeout` covers the TLS and the iproto
+  handshakes too. Before, a request sent during the handshake waited for it in
+  the client, and went out once it was done, even if its future had been
+  dropped by then. `network::ReconnClient` caches a failed handshake as a failed
+  connection attempt.
 
 ### Added (picodata)
 
@@ -69,6 +91,12 @@
 - `transaction::active_id` gives the id of the current transaction, or an
   error if there is no transaction, or if it is aborted, is committing or has
   ended.
+- `network::protocol::Config::instance_uuid`: the uuid of the instance
+  expected at the address. A peer that greets with another uuid fails the
+  handshake with `ProtocolError::UnexpectedInstance`, as net.box connections of
+  vshard do. `network::protocol::codec::decode_greeting_with_uuid` returns the
+  uuid of a greeting. A greeting with a malformed salt fails the handshake with
+  `ProtocolError::InvalidGreeting` instead of a panic.
 - `network::ReconnClient::ensure_connected` establishes the connection
   without sending a request, so that a caller can retry a failed connection
   attempt knowing that nothing has been sent.
