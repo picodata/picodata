@@ -276,7 +276,7 @@ pub async fn do_action(
         }) => {
             tlog!(
                 Debug,
-                "resharder_status = '{action_kind}' (_pico_replicaset set current_bucket_state_version = {version}, target_bucket_state_version = {})", version + 1
+                "resharder_status = '{action_kind}' (_pico_replicaset set current_bucket_state_version = {}, target_bucket_state_version = {version})", version - 1
             );
 
             platform.do_cas(applied, version_bump.into_iter().collect(), cas_timeout)?;

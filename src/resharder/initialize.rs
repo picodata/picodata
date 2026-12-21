@@ -10,6 +10,7 @@ use crate::resharder::find_sharded_bucket_updates::find_sharded_bucket_updates;
 use crate::simulation::platform::Platform;
 use crate::tlog;
 use crate::tlog_ratelimited;
+use crate::vshard::MoveState;
 use crate::vshard::VshardBucketState as VBS;
 use crate::Result;
 
@@ -22,6 +23,7 @@ pub fn initialize_sharded_states(
     this_replicaset: &Replicaset,
     topology_ref: &CatalogCacheRef,
 ) -> Result<ReshardingAction> {
+    let move_state = platform.sched_move_state()?;
     let bucket_ranges = &topology_ref.buckets_info(&this_replicaset.tier)?.ranges;
 
     let mut ranges: Vec<BucketIdRange> = vec![];
@@ -71,6 +73,11 @@ pub fn initialize_sharded_states(
         )?;
         let changes = debug_assert_ok(res)?;
         if !changes.is_empty() {
+            if move_state != MoveState::Started {
+                // Acquire move lock before making any changes to local state.
+                return Ok(AcquireVshardMoveLock {}.into());
+            }
+
             return Ok(UpdateLocalBucketState {
                 from_state,
                 to_state,
@@ -94,6 +101,11 @@ pub fn initialize_sharded_states(
         )?;
         let changes = debug_assert_ok(res)?;
         if !changes.is_empty() {
+            if move_state != MoveState::Started {
+                // Acquire move lock before making any changes to local state.
+                return Ok(AcquireVshardMoveLock {}.into());
+            }
+
             return Ok(UpdateLocalBucketState {
                 from_state,
                 to_state,
@@ -108,6 +120,11 @@ pub fn initialize_sharded_states(
     //
     // All _bucket states are up to date with _pico_bucket
     //
+
+    if move_state != MoveState::None {
+        // All local buckets are active. Don't block readers during finalization.
+        return Ok(ReleaseVshardMoveLock {}.into());
+    }
 
     let local_bucket_state_version = platform.local_bucket_state_version()?;
     if local_bucket_state_version != this_replicaset.target_bucket_state_version {

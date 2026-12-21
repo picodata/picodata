@@ -310,10 +310,9 @@ fn do_simulation_sent_bucket_range_activation(params: ReshardingTestParameters) 
     // is a story of its own.
     request_resharding_status(&cluster, sender, ReshardingStatus::Idle);
 
-    // The initial distribution isn't a transfer.
-    for instance in cluster.instances() {
-        assert_eq!(instance.move_lock_acquired_count.get(), 0);
-    }
+    // Only the sender owned buckets during initialization.
+    assert_eq!(cluster.instance(sender).move_lock_acquired_count.get(), 1);
+    assert_eq!(cluster.instance(receiver).move_lock_acquired_count.get(), 0);
 
     commit_sent_bucket_range(
         &cluster,
@@ -343,7 +342,7 @@ fn do_simulation_sent_bucket_range_activation(params: ReshardingTestParameters) 
         sent_range(),
         VshardBucketState::Sending,
     ));
-    assert_eq!(cluster.instance(sender).move_lock_acquired_count.get(), 0);
+    assert_eq!(cluster.instance(sender).move_lock_acquired_count.get(), 1);
 }
 
 #[::tarantool::test]
@@ -579,10 +578,8 @@ fn do_simulation_sent_bucket_range_cleanup(params: ReshardingTestParameters) {
         Some((5, "storage_2_2")),
     );
 
-    // The initial distribution isn't a transfer.
-    for instance in cluster.instances() {
-        assert_eq!(instance.move_lock_acquired_count.get(), 0);
-    }
+    let before_cleanup = [sender, receiver]
+        .map(|name| (name, cluster.instance(name).move_lock_acquired_count.get()));
 
     commit_sent_bucket_range(
         &cluster,
@@ -607,9 +604,9 @@ fn do_simulation_sent_bucket_range_cleanup(params: ReshardingTestParameters) {
 
     // Each side changes its `_bucket` under the storage move lock, and gives
     // the lock back once its part is done.
-    for name in [sender, receiver] {
+    for (name, before) in before_cleanup {
         assert!(
-            cluster.instance(name).move_lock_acquired_count.get() > 0,
+            cluster.instance(name).move_lock_acquired_count.get() > before,
             "[{name}] changed its `_bucket` without taking the storage move lock\n{}",
             cluster.dump_state(),
         );
@@ -1430,6 +1427,59 @@ fn simulation_storage_ref_holds_up_cleanup_fixed() {
 #[::tarantool::test]
 fn simulation_storage_ref_holds_up_cleanup_random() {
     do_simulation_storage_ref_holds_up_cleanup(ReshardingTestParameters::with_fresh_seed());
+}
+
+/// Initialization must wait for readers before creating _bucket entries and
+/// again if a restart loses the move lock between receiving and active.
+#[::tarantool::test]
+fn simulation_storage_ref_holds_up_initialization_across_restart() {
+    let (master, count) = ("storage_1_1", 12);
+    let cluster = setup_by_spec(
+        1770229753053209,
+        &[(
+            "storage",
+            count,
+            &[("storage_1", (2, master), &[], full_range(count))],
+        )],
+    );
+    let instance = cluster.instance(master);
+    request_storage_ref(&cluster, master);
+    request_resharding_status(&cluster, master, ReshardingStatus::Initialize);
+    run_until_move_waits_for_storage_refs(&cluster, master);
+    assert!(instance.local_buckets.borrow().is_empty());
+    assert_eq!(instance.sched_move_state().unwrap(), MoveState::Enqueued);
+    drop_storage_ref(&cluster, master);
+
+    // Crash after the first WAL commit, before the next write is submitted.
+    let receiving = || {
+        local_buckets_are_in_state(
+            &cluster,
+            master,
+            full_range(count),
+            VshardBucketState::Receiving,
+        )
+    };
+    run_until(
+        &cluster,
+        || receiving() && instance.unstable_wal.borrow().is_empty(),
+        "initialization never persisted the receiving buckets",
+    );
+    assert_eq!(instance.sched_move_state().unwrap(), MoveState::Started);
+    crash_instance(&cluster, master);
+    restart_instance(&cluster, master);
+    assert!(receiving());
+
+    request_storage_ref(&cluster, master);
+    request_resharding_status(&cluster, master, ReshardingStatus::Initialize);
+    run_until_move_waits_for_storage_refs(&cluster, master);
+    assert!(receiving());
+    assert_eq!(instance.sched_move_state().unwrap(), MoveState::Enqueued);
+    drop_storage_ref(&cluster, master);
+
+    run_until_converged(&cluster);
+    assert_bucket_partition(&cluster, "storage", count);
+    assert_eq!(instance.move_lock_acquired_count.get(), 2);
+    assert_eq!(instance.sched_move_state().unwrap(), MoveState::None);
 }
 
 ////////////////////////////////////////////////////////////////////////////////
