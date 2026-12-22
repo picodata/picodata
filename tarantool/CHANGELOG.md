@@ -141,6 +141,11 @@
   once cancelled by `Client::drop`, polled it again and again without
   yielding, as `coio_wait` returns at once in a cancelled fiber.
 
+### Fixed (picodata)
+
+- `cbus::sync::std::Sender::send` no longer misses a wakeup if the receiver
+  frees space or disconnects just before the sender starts waiting.
+
 # [12.0.0] Dec 14 2026
 
 ### Added

@@ -24,7 +24,9 @@ impl Thread {
     }
 
     fn park(&self) {
-        if !self.flag.load(Ordering::Acquire) {
+        // A spurious return (or a token from a previous unpark) must not
+        // leave a stale waiter in the queue to consume the next wakeup.
+        while !self.flag.load(Ordering::Acquire) {
             thread::park();
         }
     }
@@ -50,26 +52,37 @@ impl ThreadWaker {
         }
     }
 
-    /// Lock until waker is woken up.
-    /// In context of sync-channels, return from this function mean that there's some free
-    /// space in message buffer, or receiver is disconnected.
-    fn wait(&self, disconnected: &AtomicBool) {
-        if disconnected.load(Ordering::Acquire) {
-            return;
-        }
+    /// Register the current thread after a failed push, before parking it.
+    fn register<T>(&self, chan: &Channel<T>) -> Thread {
         let t = Thread::current();
         self.list.push(t.clone());
-        t.park();
+        // The receiver may have freed a slot or disconnected between the
+        // failed push and registration. Recheck only after publishing the
+        // waiter so a later receive or disconnect cannot miss it. Wake via
+        // the queue rather than bypassing an earlier waiter.
+        //
+        // Note: SeqCst is needed to prevent the sender and receiver from
+        // missing each other's updates: the sender could observe disconnected
+        // == false while the receiver's wakeup_all() observes an empty waiter
+        // queue, leaving the sender parked forever. This relies on SegQueue's
+        // SeqCst CAS in push() and SeqCst fence before the empty check in
+        // pop().
+        if chan.disconnected.load(Ordering::SeqCst) {
+            self.wakeup_all();
+        } else if !chan.list.is_full() {
+            self.wakeup_one();
+        }
+        t
     }
 
-    /// Send wakeup signal to a single [`ThreadWaker::wait`] caller.
+    /// Wake one registered producer.
     fn wakeup_one(&self) {
         if let Some(thread) = self.list.pop() {
             thread.unpark();
         }
     }
 
-    /// Send wakeup signal to all [`ThreadWaker::wait`] callers.
+    /// Wake all registered producers.
     fn wakeup_all(&self) {
         while let Some(thread) = self.list.pop() {
             thread.unpark();
@@ -242,7 +255,7 @@ impl<T> Sender<T> {
             // always releases the last reference (see `arc_guard`).
             drop(waker);
             drop(crit_section);
-            self.thread_waker.wait(&self.inner.chan.disconnected);
+            self.thread_waker.register(&self.inner.chan).park();
         }
     }
 }
@@ -447,6 +460,37 @@ mod tests {
 
         thread.join().unwrap();
         assert!(fiber::cancel(cbus_fiber_id));
+    }
+
+    // Reproduce the gap in send() between a failed push and registering the
+    // waiter. Inspect the wakeup flag instead of parking forever on failure.
+    fn check_missed_wakeup(endpoint: &'static str, drop_receiver: bool) {
+        let cbus_fiber_id = run_cbus_endpoint(endpoint);
+        let (tx, rx) = sync::std::channel(endpoint, NonZeroUsize::new(1).unwrap());
+        tx.inner.chan.list.push(1).unwrap();
+        assert_eq!(tx.inner.chan.list.push(2), Err(2));
+
+        if drop_receiver {
+            drop(rx);
+        } else {
+            assert!(matches!(rx.receive(), Ok(1)));
+        }
+
+        let waiter = thread::spawn(move || tx.thread_waker.register(&tx.inner.chan))
+            .join()
+            .unwrap();
+        assert!(fiber::cancel(cbus_fiber_id));
+        assert!(waiter.flag.load(Ordering::Acquire));
+    }
+
+    #[crate::test(tarantool = "crate")]
+    pub fn sender_missed_receive() {
+        check_missed_wakeup("std_sender_missed_receive", false);
+    }
+
+    #[crate::test(tarantool = "crate")]
+    pub fn sender_missed_disconnect() {
+        check_missed_wakeup("std_sender_missed_disconnect", true);
     }
 
     #[crate::test(tarantool = "crate")]
