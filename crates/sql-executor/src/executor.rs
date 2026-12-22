@@ -77,15 +77,6 @@ pub enum PortType {
 pub trait Port<'p>: io::Write {
     fn add_mp(&mut self, data: &[u8]);
 
-    fn process_stmt(
-        &mut self,
-        stmt: &SharedStmt,
-        params: &[Value],
-        max_vdbe: u64,
-    ) -> Result<ExecutionInsight, SqlError>
-    where
-        Self: Sized;
-
     /// The caller runs as admin, see [`SharedStmt::execute_with_raw_params`].
     fn process_stmt_with_raw_params(
         &mut self,

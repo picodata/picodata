@@ -229,16 +229,6 @@ pub trait QueryCache {
     /// `true` if cache can provide a schema version for given table.
     fn provides_versions(&self) -> bool;
 
-    /// Return current schema version of given table.
-    ///
-    /// Must be called only if `provides_versions` returns
-    /// `true`.
-    ///
-    /// # Errors
-    /// - table was not found in system space
-    /// - could not access the system space
-    fn get_table_version(&self, _: &str) -> Result<u64, SbroadError>;
-
     /// Return current schema version of given index.
     ///
     /// Must be called only if `provides_versions` returns
@@ -258,8 +248,6 @@ pub trait QueryCache {
     /// - table was not found in system space
     /// - could not access the system space
     fn get_table_version_by_id(&self, _: SpaceId) -> Result<u64, SbroadError>;
-
-    fn get_table_name_and_version(&self, _: SpaceId) -> Result<(SmolStr, u64), SbroadError>;
 }
 
 /// The key of the router plan cache, see [`query_id`].

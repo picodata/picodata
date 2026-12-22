@@ -95,18 +95,6 @@ impl Port<'_> for PortMocked {
         self.tuples.push(data.to_vec());
     }
 
-    fn process_stmt(
-        &mut self,
-        _stmt: &SharedStmt,
-        _params: &[Value],
-        _max_vdbe: u64,
-    ) -> Result<ExecutionInsight, SqlError>
-    where
-        Self: Sized,
-    {
-        unreachable!();
-    }
-
     fn process_stmt_with_raw_params(
         &mut self,
         _stmt: &SharedStmt,
@@ -1339,19 +1327,11 @@ impl QueryCache for RouterRuntimeMock {
         false
     }
 
-    fn get_table_version(&self, _: &str) -> Result<u64, SbroadError> {
-        Err(SbroadError::DoSkip())
-    }
-
     fn get_index_version_by_pk(&self, _: u32, _: u32) -> Result<u64, SbroadError> {
         Err(SbroadError::DoSkip())
     }
 
     fn get_table_version_by_id(&self, _: SpaceId) -> Result<u64, SbroadError> {
-        Err(SbroadError::DoSkip())
-    }
-
-    fn get_table_name_and_version(&self, _: SpaceId) -> Result<(SmolStr, u64), SbroadError> {
         Err(SbroadError::DoSkip())
     }
 }

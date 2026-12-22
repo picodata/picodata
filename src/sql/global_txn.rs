@@ -333,18 +333,6 @@ impl<'p> Port<'p> for DryRunPort {
         self.rows.push(data.to_vec());
     }
 
-    fn process_stmt(
-        &mut self,
-        _stmt: &SharedStmt,
-        _params: &[Value],
-        _max_vdbe: u64,
-    ) -> Result<ExecutionInsight, SqlError>
-    where
-        Self: Sized,
-    {
-        unreachable!("dry-run port only executes transactional blocks")
-    }
-
     fn process_stmt_with_raw_params(
         &mut self,
         _stmt: &SharedStmt,

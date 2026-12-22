@@ -263,27 +263,6 @@ pub fn get_index_version_by_pk(space_id: u32, index_id: u32) -> Result<u64, Sbro
 /// Get the schema version for the given table.
 ///
 /// # Arguments:
-/// * `table_name` - name of the table. The name must not
-///   be enclosed in quotes as in sql. If in sql user uses
-///   `"t"`, here `t` must be passed.
-///
-/// # Errors:
-/// - errors on access to system table
-/// - table with given name not found
-pub fn get_table_version(table_name: &str) -> Result<u64, SbroadError> {
-    let cache = catalog_cache()?;
-    let Some(table_def) = cache.table_by_name(table_name) else {
-        return Err(SbroadError::NotFound(
-            Entity::SpaceMetadata,
-            format_smolstr!("for table: {}", table_name),
-        ));
-    };
-    Ok(table_def.schema_version)
-}
-
-/// Get the schema version for the given table.
-///
-/// # Arguments:
 /// * `id` - id of the table
 ///
 /// # Errors:
@@ -339,15 +318,12 @@ pub fn get_table_name_and_version(id: SpaceId) -> Result<(SmolStr, u64), SbroadE
     Ok((table_def.name.clone(), table_def.schema_version))
 }
 
-type IsAuditEnabledFunc = fn(&Plan) -> Result<bool, SbroadError>;
-
 #[allow(clippy::module_name_repetitions)]
 pub struct RouterRuntime {
     /// Each runtime is used by one fiber only, so a `RefCell` is enough. A
     /// fiber `Mutex` would allocate a latch for each runtime.
     metadata: RefCell<RouterMetadata>,
     ir_cache: Rc<Mutex<PicoRouterCache>>,
-    is_audit_enabled_func: IsAuditEnabledFunc,
 }
 
 impl RouterRuntime {
@@ -360,7 +336,6 @@ impl RouterRuntime {
         let runtime = PLAN_CACHE.with(|cache| RouterRuntime {
             metadata: RefCell::new(RouterMetadata),
             ir_cache: cache.clone(),
-            is_audit_enabled_func: audit::policy::is_dml_audit_enabled_for_user,
         });
         runtime
     }
@@ -461,20 +436,12 @@ impl QueryCache for RouterRuntime {
         true
     }
 
-    fn get_table_version(&self, table_name: &str) -> Result<u64, SbroadError> {
-        get_table_version(table_name)
-    }
-
     fn get_table_version_by_id(&self, table_id: SpaceId) -> Result<u64, SbroadError> {
         get_table_version_by_id(table_id)
     }
 
     fn get_index_version_by_pk(&self, space_id: u32, index_id: u32) -> Result<u64, SbroadError> {
         get_index_version_by_pk(space_id, index_id)
-    }
-
-    fn get_table_name_and_version(&self, table_id: SpaceId) -> Result<(SmolStr, u64), SbroadError> {
-        get_table_name_and_version(table_id)
     }
 }
 
@@ -528,7 +495,7 @@ impl Router for RouterRuntime {
     }
 
     fn is_audit_enabled(&self, plan: &Plan) -> Result<bool, SbroadError> {
-        (self.is_audit_enabled_func)(plan)
+        audit::policy::is_dml_audit_enabled_for_user(plan)
     }
 
     fn is_sql_log_enabled(&self, plan: &Plan) -> Result<bool, SbroadError> {
@@ -1050,7 +1017,7 @@ mod tests {
         let index = IndexDef::for_tests();
         storage.pico_table.put(&table, cache).unwrap();
         storage.indexes.put(&index, cache).unwrap();
-        assert_eq!(get_table_version(&table.name).unwrap(), 420);
+        assert_eq!(get_table_version_by_id(table.id).unwrap(), 420);
 
         storage
             .pico_table
@@ -1060,7 +1027,6 @@ mod tests {
             .indexes
             .update_schema_version(index.table_id, index.id, 422, cache)
             .unwrap();
-        assert_eq!(get_table_version(&table.name).unwrap(), 421);
         assert_eq!(get_table_version_by_id(table.id).unwrap(), 421);
         assert_eq!(
             get_table_name_and_version(table.id).unwrap(),

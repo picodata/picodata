@@ -286,7 +286,7 @@ impl<'a> ExplainQuery<'a> {
                 let mut tmp_port = PicoPortOwned::new();
                 // `0` is passed since it should always be possible to execute
                 // EXPLAIN(RAW).
-                tmp_port.process_stmt(&SharedStmt::new(stmt), params, 0)?;
+                SharedStmt::new(stmt).execute(params, 0, tmp_port.port_c_mut())?;
 
                 let tuples = decode_vdbe_plan(&tmp_port)?;
                 Ok(tuples)

@@ -25,14 +25,14 @@ impl From<LockError> for SbroadError {
 }
 
 impl TempTableLock {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             locked: Cell::new(false),
             cond: Cond::new(),
         }
     }
 
-    fn acquire(lock: &TempTableLockRef) -> Result<TempTableLease, LockError> {
+    pub(crate) fn acquire(lock: &TempTableLockRef) -> Result<TempTableLease, LockError> {
         while lock.locked.get() {
             metrics::record_sql_temp_table_lock_waits_total();
             if !lock.cond.wait() {
@@ -42,7 +42,7 @@ impl TempTableLock {
         Ok(Self::acquire_now(lock))
     }
 
-    fn try_acquire(lock: &TempTableLockRef) -> Option<TempTableLease> {
+    pub(crate) fn try_acquire(lock: &TempTableLockRef) -> Option<TempTableLease> {
         if lock.locked.get() {
             return None;
         }
@@ -70,16 +70,4 @@ impl Drop for TempTableLease {
         self.lock.locked.set(false);
         self.lock.cond.signal();
     }
-}
-
-pub(crate) fn new_temp_table_lock() -> TempTableLockRef {
-    Rc::new(TempTableLock::new())
-}
-
-pub(crate) fn lock_temp_table(lock: &TempTableLockRef) -> Result<TempTableLease, LockError> {
-    TempTableLock::acquire(lock)
-}
-
-pub(crate) fn try_lock_temp_table(lock: &TempTableLockRef) -> Option<TempTableLease> {
-    TempTableLock::try_acquire(lock)
 }

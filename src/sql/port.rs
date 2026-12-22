@@ -165,18 +165,6 @@ impl SqlPort<'_> for PicoPortOwned {
         unsafe { self.port.as_mut_port_c().add_mp(data) }
     }
 
-    fn process_stmt(
-        &mut self,
-        stmt: &SharedStmt,
-        params: &[Value],
-        max_vdbe: u64,
-    ) -> Result<ExecutionInsight, SqlError>
-    where
-        Self: Sized,
-    {
-        stmt.execute(params, max_vdbe, self.port_c_mut())
-    }
-
     fn process_stmt_with_raw_params(
         &mut self,
         stmt: &SharedStmt,
@@ -255,18 +243,6 @@ impl<'p> SqlPort<'p> for PicoPortC<'p> {
         unsafe { self.port.add_mp(data) };
     }
 
-    fn process_stmt(
-        &mut self,
-        stmt: &SharedStmt,
-        params: &[Value],
-        max_vdbe: u64,
-    ) -> Result<ExecutionInsight, SqlError>
-    where
-        Self: Sized,
-    {
-        stmt.execute(params, max_vdbe, self.port)
-    }
-
     fn process_stmt_with_raw_params(
         &mut self,
         stmt: &SharedStmt,
@@ -308,28 +284,6 @@ impl<'p> SqlPort<'p> for PicoPortC<'p> {
 impl Write for PicoPortC<'_> {
     fn write(&mut self, buf: &[u8]) -> IoResult<usize> {
         self.add_mp(buf);
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> IoResult<()> {
-        Ok(())
-    }
-}
-
-pub struct PortWriter<'p> {
-    port: &'p mut PortC,
-}
-
-impl<'p> PortWriter<'p> {
-    #[inline]
-    pub fn new(port: &'p mut PortC) -> Self {
-        Self { port }
-    }
-}
-
-impl Write for PortWriter<'_> {
-    fn write(&mut self, buf: &[u8]) -> IoResult<usize> {
-        unsafe { self.port.add_mp(buf) };
         Ok(buf.len())
     }
 

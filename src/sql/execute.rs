@@ -4,7 +4,7 @@ use crate::metrics::{
 use crate::preemption::scheduler_options;
 use crate::schema;
 use crate::sql::explain::ExplainQuery;
-use crate::sql::lock::{lock_temp_table, try_lock_temp_table, TempTableLease};
+use crate::sql::lock::{TempTableLease, TempTableLock};
 use crate::sql::port::PicoPortOwned;
 use crate::sql::proc_query_metadata;
 use crate::sql::router::{
@@ -341,7 +341,7 @@ fn acquire_plan_guard(runtime: &StorageRuntime, plan_id: u64) -> Result<PlanGuar
         let mut cache_guarded = runtime.cache().lock();
         cache_guarded.get_or_create_table_lock(plan_id)
     };
-    let table_lease = lock_temp_table(&plan_lock)?;
+    let table_lease = TempTableLock::acquire(&plan_lock)?;
     Ok(PlanGuard::new(plan_id, table_lease))
 }
 
@@ -358,7 +358,7 @@ pub(crate) fn acquire_cached_stmt_or_retry(
             return Ok(Some((cached.stmt, None)));
         };
         // A free lock is taken without a yield, so the entry just read is current.
-        if let Some(lease) = try_lock_temp_table(&table_lock) {
+        if let Some(lease) = TempTableLock::try_acquire(&table_lock) {
             return Ok(Some((cached.stmt, Some(PlanGuard::new(plan_id, lease)))));
         }
     }

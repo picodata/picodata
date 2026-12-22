@@ -52,9 +52,7 @@ use crate::sql::execute::{
     LendingTupleIterator,
 };
 use crate::sql::explain::{append_query_entry_to_port, block_compile_error};
-use crate::sql::lock::{
-    new_temp_table_lock, try_lock_temp_table, TempTableLockRef, TempTableLockWeak,
-};
+use crate::sql::lock::{TempTableLock, TempTableLockRef, TempTableLockWeak};
 use crate::tlog;
 use crate::vdbe::txn::compile_transactional_block;
 use sql::executor::engine::{block_vdbe_key, BlockExecData};
@@ -177,7 +175,7 @@ pub fn init_statement_cache(count_max: usize, size_max: usize) {
 /// finalize their retired generations in `PlanGuard::drop`.
 pub fn process_deferred_evictions() -> Result<(), SbroadError> {
     for retired in take_recently_retired() {
-        if let Some(_lease) = try_lock_temp_table(&retired.table_lock) {
+        if let Some(_lease) = TempTableLock::try_acquire(&retired.table_lock) {
             finalize_retired_plan(retired.plan_id);
         }
     }
@@ -313,7 +311,7 @@ impl PicoStorageCache {
         }
         drop(locks);
 
-        let lock = new_temp_table_lock();
+        let lock = Rc::new(TempTableLock::new());
         self.table_locks
             .borrow_mut()
             .insert(plan_id, Rc::downgrade(&lock));
