@@ -255,12 +255,15 @@ where
     /// - Relational nodes contain invalid children.
     #[allow(clippy::too_many_lines)]
     pub fn bucket_discovery(&mut self, top_id: NodeId) -> Result<Buckets, SbroadError> {
-        if let Some(buckets) = self.bind_block_insert_buckets(top_id)? {
-            return Ok(buckets);
+        let mut top = self.exec_plan.get_ir_plan().get_relation_node(top_id)?;
+        if let Relational::Insert(_) = top {
+            if let Some(buckets) = self.bind_block_insert_buckets(top_id)? {
+                return Ok(buckets);
+            }
+            top = self.exec_plan.get_ir_plan().get_relation_node(top_id)?;
         }
 
         let ir_plan = self.exec_plan.get_ir_plan();
-        let top = ir_plan.get_relation_node(top_id)?;
         // A top with `Distribution::Single` runs on one node. It is checked
         // before `references_buckets`, as it needs no walk and both give
         // `Any`. `Insert` and `DELETE` without `WHERE` have no distribution:
