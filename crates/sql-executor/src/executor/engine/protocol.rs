@@ -3,10 +3,9 @@ use crate::errors::{Entity, SbroadError};
 use crate::executor::engine::helpers::{
     table_name, write_insert_args, TupleBuilderCommand, TupleBuilderPattern,
 };
-use crate::executor::engine::VersionMap;
 use crate::executor::ir::ExecutionPlan;
+use crate::executor::protocol::SchemaInfo;
 use crate::executor::vtable::{VTableTuple, VirtualTable, VirtualTableTupleEncoder};
-use crate::ir::helpers::RepeatableState;
 use crate::ir::node::NodeId;
 use crate::ir::relation::Column;
 use crate::ir::tree::Snapshot;
@@ -602,20 +601,11 @@ pub type UpdateLocalProtocolPacket<'a> = UpdateLocalPacket<
     DqlProtocolPacket<'a>,
 >;
 
-/// Schema versions included in a DQL cache-miss response.
-#[derive(Default)]
-pub struct PlanVersion {
-    /// Table version map observed when the SQL was generated.
-    pub table_version_map: VersionMap,
-    /// Index version map observed when the SQL was generated.
-    pub index_version_map: HashMap<[u32; 2], u64, RepeatableState>,
-}
-
 /// Data used to populate a DQL cache-miss response.
 #[derive(Default)]
 pub struct ExecutionCacheMissData {
     /// Schema versions required to validate the cached SQL.
-    pub schema_info: PlanVersion,
+    pub schema_info: SchemaInfo,
     /// Metadata for virtual tables referenced by the generated SQL.
     pub vtables_meta: HashMap<SmolStr, VTableMeta>,
     /// Local SQL rendered for the cache miss.
@@ -658,10 +648,10 @@ impl TryFrom<&DqlProtocol> for ExecutionCacheMissData {
         };
 
         let plan = value.plan.get_ir_plan();
-        let schema_info = PlanVersion {
-            table_version_map: (*plan.table_version_map).clone(),
-            index_version_map: (*plan.index_version_map).clone(),
-        };
+        let schema_info = SchemaInfo::new(
+            (*plan.table_version_map).clone(),
+            (*plan.index_version_map).clone(),
+        );
         Ok(Self {
             schema_info,
             vtables_meta: vtables_metadata(&value.vtables),

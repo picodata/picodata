@@ -620,12 +620,8 @@ pub(crate) fn dql_execute_locally_from_plan<'p>(
         "local",
         |runtime, info, port| {
             let miss = ExecutionCacheMissData::try_from(dql)?;
-            let schema_info = SchemaInfo::new(
-                miss.schema_info.table_version_map,
-                miss.schema_info.index_version_map,
-            );
             let miss_info = ExpandedLocalExecutionInfo::new(
-                schema_info,
+                miss.schema_info,
                 dql.plan_id(),
                 dql.vtables(),
                 miss.sql,
