@@ -61,6 +61,7 @@ from framework.util.version import parse_version_exc
 from framework.util.asan import get_configured_asan_exit_code
 from framework.util import BASE_HOST
 from framework.util import ExpectedError
+from framework.util import is_in_ci
 
 pytest_plugins = "framework.sqltester"
 
@@ -413,6 +414,24 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
 
     if collect_versions:
         setattr(config, "required_rolling_versions", collected_versions)
+
+
+# A replica can hang during bootstrap in any cluster test, see
+# https://git.picodata.io/core/picodata/-/work_items/3009.
+_BOOTSTRAP_RETRY = pytest.mark.flaky(
+    reruns=3, only_rerun=r"^NetworkError: \(116, .*Instance bootstrap hasn't finished yet"
+)
+
+
+def pytest_collection_finish(session: pytest.Session):
+    # Apply the default after -m selection. A global --only-rerun would
+    # also restrict tests that already have their own flaky marker.
+    if not is_in_ci() or session.config.option.usepdb:
+        return
+
+    for item in session.items:
+        if item.get_closest_marker("flaky") is None:
+            item.add_marker(_BOOTSTRAP_RETRY)
 
 
 def pytest_terminal_summary(terminalreporter, exitstatus: pytest.ExitCode, config: pytest.Config):
@@ -3935,7 +3954,12 @@ def _test_group_nodeid(node: pytest.Item | pytest.Class) -> str:
 
 
 def _test_attempt(node: pytest.Item | pytest.Class) -> int | None:
-    return getattr(node, "execution_count", None)
+    attempt = getattr(node, "execution_count", None)
+    # Keep the original artifact key on the first attempt, including for
+    # class-scoped clusters whose fixture node has no execution_count.
+    if attempt == 1 and node.get_closest_marker("flaky") is _BOOTSTRAP_RETRY.mark:
+        return None
+    return attempt
 
 
 def _register_cluster_data_dir(request: pytest.FixtureRequest, cluster: Cluster):
@@ -4035,17 +4059,11 @@ def _report_flaky_test_retry_to_gitlab(project, node_id: str, job_url: str):
 
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo):
-    attempt = None
-    if not hasattr(item, "execution_count"):  # mypy
-        # reruns are not stamped for all tests blindly, only if global setting is passed or item has `flaky` mark
-        # https://github.com/pytest-dev/pytest-rerunfailures/blob/d0ff1d4337993cb0f74a46e59f1e6bed0857a0a6/src/pytest_rerunfailures.py#L546
-        pass
-    else:
-        assert item.execution_count >= 1
-        attempt = item.execution_count
-
-        if item.execution_count > 1 and item.get_closest_marker("flaky") is not None:
-            _flaky_test_retries.add(item.nodeid)
+    attempt = _test_attempt(item)
+    # Only explicitly marked tests have individual flaky-test tickets.
+    marker = item.get_closest_marker("flaky")
+    if attempt is not None and attempt > 1 and marker is not None and marker is not _BOOTSTRAP_RETRY.mark:
+        _flaky_test_retries.add(item.nodeid)
 
     outcome = yield
     report: pytest.TestReport = outcome.get_result()
