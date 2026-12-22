@@ -1,7 +1,6 @@
-use crate::backend::sql::tree::{OrderedSyntaxNodes, SyntaxPlan};
 use crate::errors::{Entity, SbroadError};
 use crate::executor::engine::helpers::{
-    table_name, write_insert_args, TupleBuilderCommand, TupleBuilderPattern,
+    write_insert_args, TupleBuilderCommand, TupleBuilderPattern,
 };
 use crate::executor::ir::ExecutionPlan;
 use crate::executor::protocol::SchemaInfo;
@@ -10,6 +9,7 @@ use crate::ir::node::NodeId;
 use crate::ir::relation::Column;
 use crate::ir::tree::Snapshot;
 use crate::ir::value::Value;
+use crate::ir::Plan;
 use rmp::encode::write_array_len;
 use smol_str::{format_smolstr, SmolStr};
 use sql_protocol::dml::delete::DeleteFilteredPacket;
@@ -151,6 +151,17 @@ impl DqlProtocol {
             .get_ir_plan()
             .effective_options
             .to_protocol_options()
+    }
+
+    /// Renders the local SQL of this DQL.
+    pub fn local_sql(&self) -> Result<String, SbroadError> {
+        self.plan
+            .generate_local_sql(self.sql_top_id, self.plan_id, &self.constant_ids)
+    }
+
+    /// The plan that this DQL is a part of.
+    pub fn ir_plan(&self) -> &Plan {
+        self.plan.get_ir_plan()
     }
 
     /// Encodes local SQL parameter values as msgpack.
@@ -637,16 +648,7 @@ impl TryFrom<&DqlProtocol> for ExecutionCacheMissData {
     type Error = SbroadError;
 
     fn try_from(value: &DqlProtocol) -> Result<Self, Self::Error> {
-        let sql = {
-            let plan_id = value.plan_id();
-            let sp = SyntaxPlan::new(&value.plan, value.sql_top_id, Snapshot::Oldest)?;
-            let on = OrderedSyntaxNodes::try_from(sp)?;
-            let a = on.to_syntax_data()?;
-            value
-                .plan
-                .generate_sql(&a, plan_id, table_name, Some(value.constant_ids.as_slice()))?
-        };
-
+        let sql = value.local_sql()?;
         let plan = value.plan.get_ir_plan();
         let schema_info = SchemaInfo::new(
             (*plan.table_version_map).clone(),

@@ -8,11 +8,8 @@ use crate::sql::router::{
 };
 use crate::traft::node;
 use serde::{Deserialize, Serialize};
-use sql::backend::sql::tree::{OrderedSyntaxNodes, SyntaxPlan};
 use sql::errors::{Entity, SbroadError};
-use sql::executor::engine::helpers::{
-    set_block_pattern_cache_hooks, table_name, BlockPatternCacheHooks,
-};
+use sql::executor::engine::helpers::{set_block_pattern_cache_hooks, BlockPatternCacheHooks};
 use sql::executor::engine::{CachedStmt, KeyBuf, Sharding};
 use sql::executor::ir::ExecutionPlan;
 use sql::executor::lru::{Cache, EvictFn, LRUCache};
@@ -33,23 +30,23 @@ use crate::metrics::{
 };
 use smol_str::{format_smolstr, SmolStr};
 use sql::executor::vdbe::{SharedStmt, SqlStmt};
-use sql::executor::vtable::{VirtualTable, VirtualTableTupleEncoder};
+use sql::executor::vtable::VirtualTable;
 use sql::explain::executor::MotionInfo;
 use sql::ir::node::NodeId;
 use sql::ir::tree::Snapshot;
 use sql::ir::value::Value;
+use sql::ir::Plan;
 use sql_protocol::decode::{ProtocolMessage, ProtocolMessageType};
 use sql_protocol::dql::{DecodedDqlPacket, VTableMetadata};
-use sql_protocol::error::ProtocolError;
-use sql_protocol::iterators::TupleIterator;
+use sql_protocol::dql_encoder::DQLOptions;
+use sql_protocol::iterators::{MsgpackMapIterator, TupleIterator};
 use std::collections::{hash_map::Entry, HashMap};
 use std::rc::Rc;
 
 use crate::schema::SPACE_ID_TEMPORARY_MIN;
 use crate::sql::execute::{
-    dml_execute, dql_execute, drop_temp_tables, execute_dql_with_cache, explain_execute,
-    report_cached_stmt, report_compiled_stmt, sql_execute, LazyVirtualTableEncoder,
-    LendingTupleIterator,
+    dml_execute, dql_execute, drop_temp_tables, execute_local_dql, explain_execute,
+    report_cached_stmt, report_compiled_stmt,
 };
 use crate::sql::explain::{append_query_entry_to_port, block_compile_error};
 use crate::sql::lock::{TempTableLock, TempTableLockRef, TempTableLockWeak};
@@ -75,18 +72,6 @@ struct RetiredPlan {
 struct RecentlyRetiredPlan {
     plan_id: u64,
     table_lock: TempTableLockRef,
-}
-
-fn generate_local_dql_sql(
-    ex_plan: &ExecutionPlan,
-    top_id: NodeId,
-    plan_id: u64,
-    constant_ids: &[NodeId],
-) -> Result<String, SbroadError> {
-    let sp = SyntaxPlan::new(ex_plan, top_id, Snapshot::Oldest)?;
-    let ordered = OrderedSyntaxNodes::try_from(sp)?;
-    let nodes = ordered.to_syntax_data()?;
-    ex_plan.generate_sql(&nodes, plan_id, table_name, Some(constant_ids))
 }
 
 fn take_recently_retired() -> Vec<RecentlyRetiredPlan> {
@@ -324,15 +309,16 @@ impl PicoStorageCache {
         &mut self,
         plan_id: u64,
         stmt: SqlStmt,
-        schema_info: &SchemaInfo,
+        table_versions: &VersionMap,
+        index_versions: &HashMap<[u32; 2], u64, RepeatableState>,
         table_names: Vec<SmolStr>,
     ) -> Result<(), SbroadError> {
         let mut table_version_map =
-            HashMap::with_capacity_and_hasher(schema_info.table_version_map.len(), RepeatableState);
+            HashMap::with_capacity_and_hasher(table_versions.len(), RepeatableState);
         let mut index_version_map =
-            HashMap::with_capacity_and_hasher(schema_info.index_version_map.len(), RepeatableState);
+            HashMap::with_capacity_and_hasher(index_versions.len(), RepeatableState);
         let catalog = catalog_cache()?;
-        for table_id in schema_info.table_version_map.keys() {
+        for table_id in table_versions.keys() {
             let Some(table_def) = catalog.table(*table_id) else {
                 return Err(SbroadError::NotFound(
                     Entity::SpaceMetadata,
@@ -343,7 +329,7 @@ impl PicoStorageCache {
         }
         drop(catalog);
 
-        for index in schema_info.index_version_map.keys() {
+        for index in index_versions.keys() {
             let current_version = get_index_version_by_pk(index[0], index[1])?;
             index_version_map.insert(*index, current_version);
         }
@@ -437,157 +423,64 @@ impl FullDeleteInfo {
     }
 }
 
-impl PlanInfo for FullDeleteInfo {
-    fn vtables(
-        &self,
-    ) -> impl ExactSizeIterator<Item = Result<(&str, impl LendingTupleIterator), ProtocolError>>
-    {
-        HashMap::<&str, TupleIterator>::new().into_iter().map(Ok)
-    }
-
-    fn sql_vdbe_opcode_max(&self) -> u64 {
-        self.options.sql_vdbe_opcode_max as u64
-    }
-
-    fn sql_motion_row_max(&self) -> u64 {
-        self.options.sql_motion_row_max as u64
-    }
-
-    fn params(&self) -> &[u8] {
-        &[0x90]
-    }
-}
-
-impl ExpandedPlanInfo for FullDeleteInfo {
-    fn schema_info(&self) -> &SchemaInfo {
-        &self.schema_info
-    }
-
-    fn plan_id(&self) -> u64 {
+impl FullDeleteInfo {
+    pub(crate) fn plan_id(&self) -> u64 {
         self.plan_id
     }
 
-    fn vtable_metadata(
-        &self,
-    ) -> impl ExactSizeIterator<Item = Result<(&str, VTableMetadata<'_>), ProtocolError>> {
-        HashMap::new().into_iter().map(Ok)
+    pub(crate) fn stmt_input(&self) -> StmtInput<'_> {
+        StmtInput {
+            vtables: InputVTables::None,
+            params: &[0x90],
+            options: self.options.to_protocol_options(),
+        }
     }
 
-    fn sql(&self) -> &str {
-        self.sql.as_str()
-    }
-}
-
-pub trait PlanInfo {
-    fn vtables(
-        &self,
-    ) -> impl ExactSizeIterator<Item = Result<(&str, impl LendingTupleIterator), ProtocolError>>;
-    fn sql_vdbe_opcode_max(&self) -> u64;
-    fn sql_motion_row_max(&self) -> u64;
-    fn params(&self) -> &[u8];
-}
-
-pub trait ExpandedPlanInfo {
-    fn schema_info(&self) -> &SchemaInfo;
-    fn plan_id(&self) -> u64;
-    #[allow(clippy::type_complexity)]
-    fn vtable_metadata(
-        &self,
-    ) -> impl ExactSizeIterator<Item = Result<(&str, VTableMetadata<'_>), ProtocolError>>;
-    fn sql(&self) -> &str;
-}
-
-pub struct LocalExecutionInfo<'a> {
-    vtables: &'a HashMap<SmolStr, Rc<VirtualTable>>,
-    sql_motion_row_max: u64,
-    sql_vdbe_opcode_max: u64,
-    params: Vec<u8>,
-}
-
-impl<'a> LocalExecutionInfo<'a> {
-    pub fn new(
-        vtables: &'a HashMap<SmolStr, Rc<VirtualTable>>,
-        sql_motion_row_max: u64,
-        sql_vdbe_opcode_max: u64,
-        params: Vec<u8>,
-    ) -> Self {
-        Self {
-            vtables,
-            sql_motion_row_max,
-            sql_vdbe_opcode_max,
-            params,
+    pub(crate) fn stmt_source(&self) -> StmtSource<'_> {
+        StmtSource {
+            plan_id: self.plan_id,
+            table_versions: &self.schema_info.table_version_map,
+            index_versions: &self.schema_info.index_version_map,
+            vtables: Vec::new(),
+            sql: &self.sql,
         }
     }
 }
 
-impl PlanInfo for LocalExecutionInfo<'_> {
-    fn vtables(
-        &self,
-    ) -> impl ExactSizeIterator<Item = Result<(&str, impl LendingTupleIterator), ProtocolError>>
-    {
-        self.vtables.iter().map(|(name, table)| {
-            Ok((
-                name.as_str(),
-                LazyVirtualTableEncoder::new(
-                    table
-                        .get_tuples()
-                        .iter()
-                        .enumerate()
-                        .map(|(idx, tuple)| VirtualTableTupleEncoder::new(tuple, idx as u64)),
-                ),
-            ))
-        })
-    }
-
-    fn params(&self) -> &[u8] {
-        self.params.as_slice()
-    }
-
-    fn sql_vdbe_opcode_max(&self) -> u64 {
-        self.sql_vdbe_opcode_max
-    }
-
-    fn sql_motion_row_max(&self) -> u64 {
-        self.sql_motion_row_max
-    }
+/// What a run of a cached statement needs.
+pub(crate) struct StmtInput<'a> {
+    pub vtables: InputVTables<'a>,
+    /// The parameters, a msgpack array.
+    pub params: &'a [u8],
+    pub options: DQLOptions,
 }
 
-pub struct ExpandedLocalExecutionInfo<'a> {
-    schema_info: SchemaInfo,
-    plan_id: u64,
-    vtables: &'a HashMap<SmolStr, Rc<VirtualTable>>,
-    sql: String,
+/// The rows for the temporary tables of a statement, by table name.
+pub(crate) enum InputVTables<'a> {
+    None,
+    Local(&'a HashMap<SmolStr, Rc<VirtualTable>>),
+    Packet(MsgpackMapIterator<'a, &'a str, TupleIterator<'a>>),
 }
 
-impl<'a> ExpandedLocalExecutionInfo<'a> {
-    pub fn new(
-        schema_info: SchemaInfo,
+/// What a storage needs to compile a statement that is not in its cache.
+pub(crate) struct StmtSource<'a> {
+    pub plan_id: u64,
+    pub table_versions: &'a VersionMap,
+    pub index_versions: &'a HashMap<[u32; 2], u64, RepeatableState>,
+    /// The temporary tables to create, by name.
+    pub vtables: Vec<(&'a str, VTableMetadata<'a>)>,
+    pub sql: &'a str,
+}
+
+impl<'a> StmtSource<'a> {
+    /// The source of a subtree of `plan` that this node runs itself.
+    pub(crate) fn new_local(
+        plan: &'a Plan,
         plan_id: u64,
         vtables: &'a HashMap<SmolStr, Rc<VirtualTable>>,
-        sql: String,
+        sql: &'a str,
     ) -> Self {
-        Self {
-            schema_info,
-            plan_id,
-            vtables,
-            sql,
-        }
-    }
-}
-
-impl ExpandedPlanInfo for ExpandedLocalExecutionInfo<'_> {
-    fn schema_info(&self) -> &SchemaInfo {
-        &self.schema_info
-    }
-
-    fn plan_id(&self) -> u64 {
-        self.plan_id
-    }
-
-    fn vtable_metadata(
-        &self,
-    ) -> impl ExactSizeIterator<Item = Result<(&str, VTableMetadata<'_>), ProtocolError>> {
-        self.vtables.iter().map(|(name, table)| {
+        let vtables = vtables.iter().map(|(name, table)| {
             let columns = table
                 .get_columns()
                 .iter()
@@ -597,12 +490,15 @@ impl ExpandedPlanInfo for ExpandedLocalExecutionInfo<'_> {
                 columns,
                 temp_table_key: table.temp_table_key().to_vec(),
             };
-            Ok((name.as_str(), metadata))
-        })
-    }
-
-    fn sql(&self) -> &str {
-        self.sql.as_str()
+            (name.as_str(), metadata)
+        });
+        Self {
+            plan_id,
+            table_versions: &plan.table_version_map,
+            index_versions: &plan.index_version_map,
+            vtables: vtables.collect(),
+            sql,
+        }
     }
 }
 
@@ -650,42 +546,14 @@ impl StorageRuntime {
         let plan_id = ex_plan.get_plan_id()?;
         let vtables = ex_plan.subtree_vtables(top_id, plan_id)?;
         let sql_params = ex_plan.local_sql_params(top_id, Snapshot::Oldest)?;
-        let info = LocalExecutionInfo::new(
-            &vtables,
-            plan.effective_options.sql_motion_row_max as u64,
-            plan.effective_options.sql_vdbe_opcode_max as u64,
-            msgpack::encode(&sql_params.params()),
-        );
-
-        // Transaction rollbacks are very expensive in Tarantool, so we're going to
-        // avoid transactions for DQL queries. We can achieve atomicity by truncating
-        // temporary tables. Isolation is guaranteed by a lock tied to plan_id
-        // when the plan has temporary tables.
-        execute_dql_with_cache(
+        execute_local_dql(
             self,
+            plan,
             plan_id,
-            &info,
+            &vtables,
+            &msgpack::encode(&sql_params.params()),
+            || ex_plan.generate_local_sql(top_id, plan_id, sql_params.constant_ids()),
             port,
-            "local",
-            |runtime, info, port| {
-                let local_sql =
-                    generate_local_dql_sql(ex_plan, top_id, plan_id, sql_params.constant_ids())?;
-                let miss_info = ExpandedLocalExecutionInfo {
-                    plan_id,
-                    schema_info: SchemaInfo::new(
-                        (*plan.table_version_map).clone(),
-                        (*plan.index_version_map).clone(),
-                    ),
-                    vtables: &vtables,
-                    sql: local_sql,
-                };
-                report_compiled_stmt(
-                    "dql",
-                    "local",
-                    sql_execute(runtime, info, &miss_info, port)?,
-                );
-                Ok(())
-            },
         )
     }
 
@@ -707,20 +575,11 @@ impl StorageRuntime {
          -> Result<_, SbroadError> {
             let sql_params = sub_plan.local_sql_params(top_id, Snapshot::Oldest)?;
             let ids = sql_params.constant_ids();
-            let sql = generate_local_dql_sql(sub_plan, top_id, plan_id, ids)?;
+            let sql = sub_plan.generate_local_sql(top_id, plan_id, ids)?;
             let vtables = sub_plan.subtree_vtables(top_id, plan_id)?;
-            let miss_info = ExpandedLocalExecutionInfo {
-                schema_info: SchemaInfo::new(
-                    (*plan.table_version_map).clone(),
-                    (*plan.index_version_map).clone(),
-                ),
-                plan_id,
-                vtables: &vtables,
-                sql,
-            };
             explain_execute(
                 self,
-                miss_info,
+                StmtSource::new_local(plan, plan_id, &vtables, &sql),
                 sql_params.params(),
                 buckets,
                 MotionInfo::new_for_query(has_segment_motion, skips_global_part),
@@ -837,11 +696,15 @@ impl StorageRuntime {
         } else {
             let stmt = compile_transactional_block(&block.statements, &block.table_versions)
                 .map_err(block_compile_error)?;
-            let schema_info =
-                SchemaInfo::new(block.table_versions.clone(), block.index_versions.clone());
             let cached = {
                 let mut cache = self.cache.lock();
-                cache.put(key, stmt, &schema_info, vec![])?;
+                cache.put(
+                    key,
+                    stmt,
+                    &block.table_versions,
+                    &block.index_versions,
+                    vec![],
+                )?;
                 cache.get(&key)?.expect("just inserted")
             };
             process_deferred_evictions()?;

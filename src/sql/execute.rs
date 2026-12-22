@@ -11,8 +11,7 @@ use crate::sql::router::{
     get_index_version_by_pk, get_table_name_and_version, get_table_version_by_id, VersionMap,
 };
 use crate::sql::storage::{
-    CachedStmtRef, ExpandedLocalExecutionInfo, ExpandedPlanInfo, FullDeleteInfo,
-    LocalExecutionInfo, PlanInfo, StorageRuntime,
+    CachedStmtRef, FullDeleteInfo, InputVTables, StmtInput, StmtSource, StorageRuntime,
 };
 use crate::tlog;
 use crate::traft::node;
@@ -25,7 +24,7 @@ use sql::executor::engine::helpers::{
     build_delete_args, build_insert_args, build_update_args, write_shared_update_args,
     TupleBuilderCommand, TupleBuilderPattern,
 };
-use sql::executor::engine::protocol::{DqlProtocol, ExecutionCacheMissData};
+use sql::executor::engine::protocol::DqlProtocol;
 use sql::executor::engine::{CachedStmt, Sharding};
 use sql::executor::preemption::Scheduler;
 use sql::executor::protocol::SchemaInfo;
@@ -42,6 +41,7 @@ use sql::ir::options::Options;
 use sql::ir::relation::SpaceEngine;
 use sql::ir::relation::{Column, ColumnRole};
 use sql::ir::value::Value;
+use sql::ir::Plan;
 use sql_protocol::decode::{ProtocolMessage, ProtocolMessageType};
 use sql_protocol::dml::delete::{DecodedDeleteFilteredPacket, DeleteFullPacket};
 use sql_protocol::dml::dml_type::DMLType;
@@ -50,14 +50,14 @@ use sql_protocol::dml::insert::{
 };
 use sql_protocol::dml::update::{DecodedUpdateLocalPacket, DecodedUpdateSharedKeyPacket};
 use sql_protocol::dml::RawDmlPacket;
-use sql_protocol::dql::{
-    DecodedDqlCacheMissPacket, DecodedDqlPacket, VTableMetadata, VTablesMetadata,
-};
+use sql_protocol::dql::{DecodedDqlCacheMissPacket, DecodedDqlPacket, VTableMetadata};
 use sql_protocol::dql_encoder::{ColumnType, DQLOptions, MsgpackEncode};
-use sql_protocol::error::ProtocolError;
-use sql_protocol::iterators::{MsgpackArrayIterator, MsgpackMapIterator, TupleIterator};
+use sql_protocol::iterators::{MsgpackArrayIterator, TupleIterator};
 use std::collections::HashMap;
 use std::io::{Cursor, Write};
+use std::iter::Enumerate;
+use std::rc::Rc;
+use std::slice;
 use std::time::Duration;
 use tarantool::error::{Error, TarantoolErrorCode};
 use tarantool::fiber;
@@ -68,57 +68,35 @@ use tarantool::space::{Field, Space, SpaceCreateOptions, SpaceType};
 use tarantool::transaction::transaction;
 use tarantool::tuple::{RawByteBuf, RawBytes, ToTupleBuffer};
 
-pub trait LendingTupleIterator {
-    fn next_tuple(&mut self) -> Option<Result<&RawBytes, SbroadError>>;
+/// The rows of one temporary table: rows of a virtual table of this node, or
+/// encoded rows of a packet.
+enum TempTableRows<'a> {
+    Local(Enumerate<slice::Iter<'a, VTableTuple>>),
+    Packet(TupleIterator<'a>),
 }
 
-impl LendingTupleIterator for TupleIterator<'_> {
-    fn next_tuple(&mut self) -> Option<Result<&RawBytes, SbroadError>> {
-        let res = self.next()?;
-        Some(res.map(RawBytes::new).map_err(SbroadError::ProtocolError))
-    }
-}
-
-#[derive(Clone)]
-pub struct LazyVirtualTableEncoder<'e, T>
-where
-    T: Iterator<Item = VirtualTableTupleEncoder<'e>>,
-{
-    buffer: Vec<u8>,
-    iter: T,
-}
-
-impl<'e, T> LazyVirtualTableEncoder<'e, T>
-where
-    T: Iterator<Item = VirtualTableTupleEncoder<'e>>,
-{
-    pub fn new(iter: T) -> Self {
-        LazyVirtualTableEncoder {
-            buffer: Vec::new(),
-            iter,
+impl TempTableRows<'_> {
+    /// Returns the next row. A row of a virtual table is encoded into `buf`.
+    fn next<'b>(&'b mut self, buf: &'b mut Vec<u8>) -> Option<Result<&'b RawBytes, SbroadError>> {
+        match self {
+            Self::Local(rows) => {
+                let (pk, tuple) = rows.next()?;
+                buf.clear();
+                let res = VirtualTableTupleEncoder::new(tuple, pk as u64).encode_into(buf);
+                Some(match res {
+                    Ok(()) => Ok(RawBytes::new(buf)),
+                    Err(e) => Err(SbroadError::DispatchError(e.to_smolstr())),
+                })
+            }
+            Self::Packet(rows) => {
+                let row = rows.next()?;
+                Some(row.map(RawBytes::new).map_err(SbroadError::ProtocolError))
+            }
         }
     }
 }
 
-impl<'e, T> LendingTupleIterator for LazyVirtualTableEncoder<'e, T>
-where
-    T: Iterator<Item = VirtualTableTupleEncoder<'e>>,
-{
-    fn next_tuple(&mut self) -> Option<Result<&RawBytes, SbroadError>> {
-        let val = self.iter.next()?;
-        self.buffer.clear();
-        Some(
-            val.encode_into(&mut self.buffer)
-                .map_err(|e| SbroadError::DispatchError(e.to_smolstr()))
-                .map(|_| RawBytes::new(self.buffer.as_slice())),
-        )
-    }
-}
-
-fn populate_table(
-    table_name: &str,
-    mut tuples: impl LendingTupleIterator,
-) -> Result<(), SbroadError> {
+fn populate_table(table_name: &str, mut rows: TempTableRows) -> Result<(), SbroadError> {
     with_su(ADMIN_ID, || -> Result<(), SbroadError> {
         let space = Space::find(table_name).ok_or_else(|| {
             // See https://git.picodata.io/core/picodata/-/issues/1859.
@@ -133,7 +111,8 @@ fn populate_table(
         let scheduler_opts = scheduler_options();
         let mut ys = Scheduler::new(&scheduler_opts);
         let mut inserted_rows = 0usize;
-        while let Some(tuple) = tuples.next_tuple() {
+        let mut buf = Vec::new();
+        while let Some(tuple) = rows.next(&mut buf) {
             if inserted_rows > 0 {
                 crate::error_injection!(block_cancellable "BLOCK_POPULATE_TABLE_BEFORE_YIELD");
             }
@@ -196,77 +175,34 @@ pub(crate) fn dml_execute<'p>(
     Ok(())
 }
 
-pub struct ProtocolExecutionInfo<'b> {
-    vtables: MsgpackMapIterator<'b, &'b str, TupleIterator<'b>>,
-    options: DQLOptions,
-    params: &'b [u8],
-}
-
-impl PlanInfo for ProtocolExecutionInfo<'_> {
-    fn vtables(
-        &self,
-    ) -> impl ExactSizeIterator<Item = Result<(&str, impl LendingTupleIterator), ProtocolError>>
-    {
-        self.vtables.clone()
-    }
-
-    fn params(&self) -> &[u8] {
-        self.params
-    }
-
-    fn sql_vdbe_opcode_max(&self) -> u64 {
-        self.options.sql_vdbe_opcode_max
-    }
-
-    fn sql_motion_row_max(&self) -> u64 {
-        self.options.sql_motion_row_max
-    }
-}
-
-struct ProtocolCacheMissExecution<'b> {
-    schema_info: SchemaInfo,
-    plan_id: u64,
-    vtable_metadata: VTablesMetadata<'b>,
-    sql: &'b str,
-}
-
-impl ExpandedPlanInfo for ProtocolCacheMissExecution<'_> {
-    fn schema_info(&self) -> &SchemaInfo {
-        &self.schema_info
-    }
-
-    fn plan_id(&self) -> u64 {
-        self.plan_id
-    }
-
-    fn vtable_metadata(
-        &self,
-    ) -> impl ExactSizeIterator<Item = Result<(&str, VTableMetadata<'_>), ProtocolError>> {
-        self.vtable_metadata.clone()
-    }
-
-    fn sql(&self) -> &str {
-        self.sql
-    }
-}
-
 // a plan with temporary tables must be executed under its plan lock
-pub fn stmt_execute<'p, 'b>(
+pub(crate) fn stmt_execute<'p>(
     stmt: &SharedStmt,
-    info: &impl PlanInfo,
+    input: &StmtInput,
     port: &mut impl Port<'p>,
 ) -> Result<ExecutionInsight, SbroadError> {
     let rows_before = port.size();
-    let vtables = info.vtables();
-    let sql_motion_row_max = info.sql_motion_row_max();
-    let mut tables_names = Vec::with_capacity(vtables.len());
-    let populate = || -> Result<(), SbroadError> {
-        for vtable_data in vtables {
-            let (vtable, tuples) = vtable_data?;
-            // Register the current temp table before population starts so
-            // cleanup still truncates it if populate_table() aborts mid-stream.
-            tables_names.push(vtable);
-            populate_table(vtable, tuples)?;
+    let sql_motion_row_max = input.options.sql_motion_row_max;
+    let mut temp_tables = Vec::new();
+    // Register the current temp table before population starts so
+    // cleanup still truncates it if populate_table() aborts mid-stream.
+    let mut populate = || -> Result<(), SbroadError> {
+        match &input.vtables {
+            InputVTables::None => {}
+            InputVTables::Local(vtables) => {
+                for (name, vtable) in vtables.iter() {
+                    temp_tables.push(name.as_str());
+                    let rows = vtable.get_tuples().iter().enumerate();
+                    populate_table(name, TempTableRows::Local(rows))?;
+                }
+            }
+            InputVTables::Packet(vtables) => {
+                for vtable in vtables.clone() {
+                    let (name, rows) = vtable?;
+                    temp_tables.push(name);
+                    populate_table(name, TempTableRows::Packet(rows))?;
+                }
+            }
         }
         Ok(())
     };
@@ -278,14 +214,14 @@ pub fn stmt_execute<'p, 'b>(
     let res = with_su(ADMIN_ID, || -> Result<ExecutionInsight, SbroadError> {
         let res = match populated {
             Ok(()) => port
-                .process_stmt_with_raw_params(stmt, info.params(), info.sql_vdbe_opcode_max())
+                .process_stmt_with_raw_params(stmt, input.params, input.options.sql_vdbe_opcode_max)
                 .map_err(SbroadError::from),
             Err(e) => {
                 tlog!(Error, "Failed to populate a temporary table: {e}");
                 Err(e)
             }
         };
-        for name in tables_names {
+        for name in temp_tables {
             if let Some(space) = Space::find(name) {
                 space
                     .truncate()
@@ -379,12 +315,12 @@ pub(crate) fn acquire_cached_stmt_or_retry(
 /// Requests additional data from the router to prepare the query execution plan.
 /// After successful preparation, the plan is added to cache and execution resumes
 /// with cache hit processing.
-fn dql_cache_miss_execute<'p, 'b>(
+fn dql_cache_miss_execute<'p>(
     runtime: &StorageRuntime,
     request_id: &str,
     plan_id: u64,
     raft_id: u64,
-    info: &impl PlanInfo,
+    input: &StmtInput,
     port: &mut impl Port<'p>,
     timeout: Duration,
 ) -> Result<(), SbroadError> {
@@ -429,54 +365,40 @@ fn dql_cache_miss_execute<'p, 'b>(
         index_versions.insert(pk, version);
     }
 
-    execute_dql_with_cache(
-        runtime,
-        plan_id,
-        info,
-        port,
-        "2nd",
-        |runtime, info, port| {
-            let miss_info = ProtocolCacheMissExecution {
-                schema_info: SchemaInfo::new(table_versions, index_versions),
-                plan_id,
-                vtable_metadata: cache_miss_info.vtables_metadata,
-                sql: cache_miss_info.sql,
-            };
-            report_compiled_stmt("dql", "2nd", sql_execute(runtime, info, &miss_info, port)?);
-            Ok(())
-        },
-    )
+    execute_dql_with_cache(runtime, plan_id, input, port, "2nd", |port| {
+        let source = StmtSource {
+            plan_id,
+            table_versions: &table_versions,
+            index_versions: &index_versions,
+            vtables: cache_miss_info.vtables_metadata.collect::<Result<_, _>>()?,
+            sql: cache_miss_info.sql,
+        };
+        report_compiled_stmt("dql", "2nd", sql_execute(runtime, input, &source, port)?);
+        Ok(())
+    })
 }
 
-pub fn sql_execute<'a, 'p>(
+pub(crate) fn sql_execute<'p>(
     runtime: &StorageRuntime,
-    info: &impl PlanInfo,
-    miss_info: &impl ExpandedPlanInfo,
+    input: &StmtInput,
+    source: &StmtSource,
     port: &mut impl Port<'p>,
 ) -> Result<ExecutionInsight, SbroadError> {
-    let plan_guard = acquire_plan_guard(runtime, miss_info.plan_id())?;
+    let plan_guard = acquire_plan_guard(runtime, source.plan_id)?;
 
     // Re-check cache after acquiring the plan lock to avoid duplicate
     // temporary table creation on concurrent cache misses for the same plan.
     let cached = {
         let mut cache_guarded = runtime.cache().lock();
-        cache_guarded.get(&miss_info.plan_id())?
+        cache_guarded.get(&source.plan_id)?
     };
     if let Some(cached) = cached {
         let _plan_guard = plan_guard.for_temp_tables(&cached);
-        return stmt_execute(&cached.stmt, info, port);
+        return stmt_execute(&cached.stmt, input, port);
     }
 
-    let metadata = miss_info.vtable_metadata();
-    let mut tables = TempTablesCleanupGuard::with_capacity(metadata.len());
-    for data in metadata {
-        let (name, meta) = data?;
-        let pk_name = generate_pk_for_tmp_table(name);
-        table_create(name, pk_name.as_str(), &meta)?;
-        tables.push(name.to_smolstr());
-    }
-
-    let sql = miss_info.sql();
+    let mut tables = create_temp_tables(&source.vtables)?;
+    let sql = source.sql;
     let stmt = SqlStmt::compile(sql).inspect_err(|e| {
         tlog!(
             Warning,
@@ -486,12 +408,13 @@ pub fn sql_execute<'a, 'p>(
     let cached = {
         let mut cache_guarded = runtime.cache().lock();
         cache_guarded.put(
-            miss_info.plan_id(),
+            source.plan_id,
             stmt,
-            miss_info.schema_info(),
+            source.table_versions,
+            source.index_versions,
             tables.disarm(),
         )?;
-        let Some(cached) = cache_guarded.get(&miss_info.plan_id())? else {
+        let Some(cached) = cache_guarded.get(&source.plan_id)? else {
             unreachable!("was just added, should be in the cache")
         };
         cached
@@ -500,7 +423,7 @@ pub fn sql_execute<'a, 'p>(
     crate::sql::storage::process_deferred_evictions()?;
     // The plan is published, so a plan without temporary tables runs unlocked.
     let _plan_guard = plan_guard.for_temp_tables(&cached);
-    stmt_execute(&cached.stmt, info, port)
+    stmt_execute(&cached.stmt, input, port)
 }
 
 /// Counts a run of a statement taken from the storage cache. A busy or a
@@ -526,24 +449,19 @@ pub(crate) fn report_compiled_stmt(query_type: &str, rpc_type: &str, insight: Ex
 ///
 /// The query is checked for presence in the cache. If not found, a cache miss
 /// request is performed and the query is added to the cache for future use.
-pub(crate) fn execute_dql_with_cache<'p, I, P, FMiss>(
+fn execute_dql_with_cache<'p, P: Port<'p>>(
     runtime: &StorageRuntime,
     plan_id: u64,
-    info: &I,
+    input: &StmtInput,
     port: &mut P,
     rpc_type: &str,
-    on_miss: FMiss,
-) -> Result<(), SbroadError>
-where
-    I: PlanInfo,
-    P: Port<'p>,
-    FMiss: FnOnce(&StorageRuntime, &I, &mut P) -> Result<(), SbroadError>,
-{
+    on_miss: impl FnOnce(&mut P) -> Result<(), SbroadError>,
+) -> Result<(), SbroadError> {
     if let Some((stmt, _table_lease)) = acquire_cached_stmt_or_retry(runtime, plan_id)? {
-        report_cached_stmt("dql", rpc_type, stmt_execute(&stmt, info, port)?);
+        report_cached_stmt("dql", rpc_type, stmt_execute(&stmt, input, port)?);
         Ok(())
     } else {
-        on_miss(runtime, info, port)
+        on_miss(port)
     }
 }
 
@@ -571,72 +489,53 @@ pub(crate) fn dql_execute<'p, 'b>(
     let plan_id = packet.plan_id;
     let sender_id = packet.sender_id;
 
-    let info = ProtocolExecutionInfo {
-        vtables: packet.vtables,
-        options: packet.options,
+    let input = StmtInput {
+        vtables: InputVTables::Packet(packet.vtables),
         params: packet.params,
+        options: packet.options,
     };
 
-    let res = execute_dql_with_cache(
-        runtime,
-        plan_id,
-        &info,
-        port,
-        "1st",
-        |runtime, info, port| {
-            report_storage_cache_miss("dql", "1st", "true");
-            let res = dql_cache_miss_execute(
-                runtime, request_id, plan_id, sender_id, info, port, timeout,
-            );
-            let result = if res.is_err() { "err" } else { "ok" };
-            record_storage_2nd_request("dql", result);
-            res
-        },
-    );
+    let res = execute_dql_with_cache(runtime, plan_id, &input, port, "1st", |port| {
+        report_storage_cache_miss("dql", "1st", "true");
+        let res = dql_cache_miss_execute(
+            runtime, request_id, plan_id, sender_id, &input, port, timeout,
+        );
+        let result = if res.is_err() { "err" } else { "ok" };
+        record_storage_2nd_request("dql", result);
+        res
+    });
     port.set_type(PortType::ExecuteDql);
     res
 }
 
-pub(crate) fn dql_execute_locally_from_plan<'p>(
+/// Runs a DQL subtree of `plan` on this node. `vtables` and `params` are the
+/// virtual tables and the encoded parameters of the subtree; `local_sql`
+/// renders its SQL if the statement is not in the cache.
+///
+/// Transaction rollbacks are very expensive in Tarantool, so we're going to
+/// avoid transactions for DQL queries. We can achieve atomicity by truncating
+/// temporary tables. Isolation is guaranteed by a lock tied to plan_id
+/// when the plan has temporary tables.
+pub(crate) fn execute_local_dql<'p>(
     runtime: &StorageRuntime,
-    dql: &DqlProtocol,
+    plan: &Plan,
+    plan_id: u64,
+    vtables: &HashMap<SmolStr, Rc<VirtualTable>>,
+    params: &[u8],
+    local_sql: impl FnOnce() -> Result<String, SbroadError>,
     port: &mut impl Port<'p>,
 ) -> Result<(), SbroadError> {
-    validate_dql_source_schema(dql)?;
-
-    let options = dql.options();
-    let info = LocalExecutionInfo::new(
-        dql.vtables(),
-        options.sql_motion_row_max,
-        options.sql_vdbe_opcode_max,
-        dql.encoded_params(),
-    );
-
-    let res = execute_dql_with_cache(
-        runtime,
-        dql.plan_id(),
-        &info,
-        port,
-        "local",
-        |runtime, info, port| {
-            let miss = ExecutionCacheMissData::try_from(dql)?;
-            let miss_info = ExpandedLocalExecutionInfo::new(
-                miss.schema_info,
-                dql.plan_id(),
-                dql.vtables(),
-                miss.sql,
-            );
-
-            report_compiled_stmt(
-                "dql",
-                "local",
-                sql_execute(runtime, info, &miss_info, port)?,
-            );
-            Ok(())
-        },
-    );
-    port.set_type(PortType::ExecuteDql);
-    res
+    let input = StmtInput {
+        vtables: InputVTables::Local(vtables),
+        params,
+        options: plan.effective_options.to_protocol_options(),
+    };
+    execute_dql_with_cache(runtime, plan_id, &input, port, "local", |port| {
+        let sql = local_sql()?;
+        let source = StmtSource::new_local(plan, plan_id, vtables, &sql);
+        report_compiled_stmt("dql", "local", sql_execute(runtime, &input, &source, port)?);
+        Ok(())
+    })
 }
 
 fn validate_dql_source_schema(dql: &DqlProtocol) -> Result<(), SbroadError> {
@@ -711,24 +610,28 @@ impl Drop for TempTablesCleanupGuard {
     }
 }
 
-pub fn explain_execute(
+fn create_temp_tables(
+    vtables: &[(&str, VTableMetadata)],
+) -> Result<TempTablesCleanupGuard, SbroadError> {
+    let mut tables = TempTablesCleanupGuard::with_capacity(vtables.len());
+    for (name, meta) in vtables {
+        table_create(name, &generate_pk_for_tmp_table(name), meta)?;
+        tables.push(name.to_smolstr());
+    }
+    Ok(tables)
+}
+
+pub(crate) fn explain_execute(
     runtime: &StorageRuntime,
-    miss_info: impl ExpandedPlanInfo,
+    source: StmtSource,
     params: &[Value],
     buckets: &Buckets,
     motion_info: MotionInfo,
     tier: Option<&str>,
     format_options: BucketFormatOptions,
 ) -> Result<QueryEntry, SbroadError> {
-    let _plan_guard = acquire_plan_guard(runtime, miss_info.plan_id())?;
-    let metadata = miss_info.vtable_metadata();
-    let mut tables = TempTablesCleanupGuard::with_capacity(metadata.len());
-    for motion_id in metadata {
-        let (table_name, columns) = motion_id?;
-        let pk_name = generate_pk_for_tmp_table(table_name);
-        table_create(table_name, &pk_name, &columns)?;
-        tables.push(table_name.to_smolstr());
-    }
+    let _plan_guard = acquire_plan_guard(runtime, source.plan_id)?;
+    let _tables = create_temp_tables(&source.vtables)?;
 
     let bucket_count = runtime.bucket_count();
     let is_upper_bound = motion_info.has_segment_motion;
@@ -739,7 +642,7 @@ pub fn explain_execute(
         format_options,
     };
 
-    let explain_query = ExplainQuery::new(miss_info.sql());
+    let explain_query = ExplainQuery::new(source.sql);
     explain_query.execute_guarded(
         params,
         &buckets_info,
@@ -901,7 +804,16 @@ pub(crate) fn materialize_from_plan(
 ) -> Result<VirtualTable, SbroadError> {
     let column_types = columns.iter().map(|column| column.r#type.into());
     materialize_with_dql(column_types, |port| {
-        dql_execute_locally_from_plan(runtime, dql, port)
+        validate_dql_source_schema(dql)?;
+        execute_local_dql(
+            runtime,
+            dql.ir_plan(),
+            dql.plan_id(),
+            dql.vtables(),
+            &dql.encoded_params(),
+            || dql.local_sql(),
+            port,
+        )
     })
 }
 
@@ -1398,9 +1310,9 @@ pub fn full_delete_execute(
 ) -> Result<u64, SbroadError> {
     let mut port = PicoPortOwned::new();
     if let Some((stmt, _table_lease)) = acquire_cached_stmt_or_retry(runtime, info.plan_id())? {
-        stmt_execute(&stmt, info, &mut port)?;
+        stmt_execute(&stmt, &info.stmt_input(), &mut port)?;
     } else {
-        sql_execute(runtime, info, info, &mut port)?;
+        sql_execute(runtime, &info.stmt_input(), &info.stmt_source(), &mut port)?;
     }
 
     let mp = port.iter().next().ok_or_else(|| {

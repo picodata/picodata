@@ -17,13 +17,14 @@ use std::io::{self, Write as IoWrite};
 use twox_hash::XxHash3_64;
 
 use crate::errors::{Action, Entity, SbroadError};
+use crate::executor::engine::helpers::table_name;
 use crate::executor::ir::ExecutionPlan;
 use crate::ir::columns::RelColumn;
 use crate::ir::operator::{ConflictDoUpdate, ConflictStrategy, OrderByEntity, OrderByType};
 use crate::ir::tree::Snapshot;
 use crate::ir::Plan;
 
-use super::tree::SyntaxData;
+use super::tree::{OrderedSyntaxNodes, SyntaxData, SyntaxPlan};
 
 fn push_identifier(sql: &mut String, identifier: &str) {
     sql.push('\"');
@@ -884,6 +885,20 @@ impl ExecutionPlan {
         bytes[..8].copy_from_slice(&plan_id.to_ne_bytes());
         bytes[8..].copy_from_slice(&self.parameter_count()?.to_ne_bytes());
         Ok(XxHash3_64::oneshot(&bytes))
+    }
+
+    /// Renders the local SQL of a subtree. `constant_ids` are the constants
+    /// that become its parameters, see [`Self::local_sql_params`].
+    pub fn generate_local_sql(
+        &self,
+        top_id: NodeId,
+        plan_id: u64,
+        constant_ids: &[NodeId],
+    ) -> Result<String, SbroadError> {
+        let sp = SyntaxPlan::new(self, top_id, Snapshot::Oldest)?;
+        let ordered = OrderedSyntaxNodes::try_from(sp)?;
+        let nodes = ordered.to_syntax_data()?;
+        self.generate_sql(&nodes, plan_id, table_name, Some(constant_ids))
     }
 
     /// Renders local SQL for the provided syntax nodes.
