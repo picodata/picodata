@@ -3,7 +3,6 @@ use super::execute::{
     reshard_for_insert, shared_update_from_plan, tuple_insert_from_plan,
 };
 use super::global_txn;
-use super::port::PicoPortOwned;
 use super::router::DEFAULT_QUERY_TIMEOUT;
 use super::storage::StorageRuntime;
 use crate::config::{DEFAULT_SQL_PREEMPTION, DYNAMIC_CONFIG};
@@ -22,7 +21,7 @@ use crate::util::MpValueAsJson;
 use crate::vshard;
 use ahash::AHashMap;
 use futures::stream::{FuturesUnordered, TryStreamExt};
-use rmp::decode::{read_array_len, read_bool, read_int};
+use rmp::decode::{read_array_len, read_bool};
 use rmp::encode::{write_array_len, write_bool, write_f64, write_sint, write_str};
 use smallvec::SmallVec;
 use smol_str::{format_smolstr, SmolStr, ToSmolStr};
@@ -965,7 +964,13 @@ impl DmlRequest {
                 core,
                 plan_id,
                 options,
-            } => full_delete_locally(runtime, &core, plan_id, &options),
+            } => full_delete(
+                runtime,
+                core.space_id,
+                core.space_version,
+                plan_id,
+                &options,
+            ),
             Self::Insert {
                 core,
                 vtable,
@@ -1594,51 +1599,6 @@ fn with_local_bucket_ref<T>(timeout: Duration, f: impl FnOnce() -> SqlResult<T>)
     })?;
     crate::error_injection!(block "BLOCK_STORAGE_REF_TAKEN");
     f()
-}
-
-/// Gives the row count of a full DELETE.
-fn full_delete_locally(
-    runtime: &StorageRuntime,
-    core: &DeleteCoreData,
-    plan_id: u64,
-    options: &DQLOptions,
-) -> SqlResult<u64> {
-    let mut tmp_port = PicoPortOwned::new();
-    full_delete(
-        runtime,
-        core.space_id,
-        core.space_version,
-        plan_id,
-        options,
-        &mut tmp_port,
-    )?;
-    let Some(mp) = tmp_port.iter().next() else {
-        return Err(SbroadError::DispatchError(
-            "local full delete execution returned an empty port".into(),
-        ));
-    };
-    decode_local_dml_row_count(mp)
-}
-
-fn decode_local_dml_row_count(mp: &[u8]) -> SqlResult<u64> {
-    let mut cur = Cursor::new(mp);
-    let len = read_array_len(&mut cur)
-        .map_err(IoError::other)
-        .map_err(|e| {
-            SbroadError::DispatchError(format_smolstr!(
-                "failed to decode local DML response array: {e}"
-            ))
-        })?;
-    if len != 1 {
-        return Err(SbroadError::DispatchError(format_smolstr!(
-            "expected local DML response array of length 1, got {len}"
-        )));
-    }
-    read_int(&mut cur).map_err(IoError::other).map_err(|e| {
-        SbroadError::DispatchError(format_smolstr!(
-            "failed to decode local DML affected row count: {e}"
-        ))
-    })
 }
 
 pub(crate) fn build_cache_miss_dql_packet(request_id: &str, plan_id: u64) -> SqlResult<Tuple> {

@@ -29,7 +29,6 @@ use crate::schema::{MigrationContextRecord, PluginConfigRecord};
 use crate::schema::{PluginDef, INITIAL_SCHEMA_VERSION};
 use crate::schema::{PrivilegeDef, RoutineDef, UserDef};
 use crate::sql::execute::full_delete_execute;
-use crate::sql::port::PicoPortC;
 use crate::sql::storage::StorageRuntime;
 use crate::static_ref;
 use crate::storage::snapshot::SnapshotCache;
@@ -57,7 +56,6 @@ use std::rc::Rc;
 use tarantool::auth::AuthDef;
 use tarantool::error::BoxError;
 use tarantool::error::{Error as TntError, TarantoolErrorCode as TntErrorCode};
-use tarantool::ffi::sql::Port as TarantoolPort;
 use tarantool::index::FieldType as IndexFieldType;
 use tarantool::index::IndexOptions;
 #[allow(unused_imports)]
@@ -550,9 +548,7 @@ pub fn do_dml_on_space(
             ..
         } => {
             let rt = StorageRuntime::new();
-            let mut port = TarantoolPort::new_port_c();
-            let mut pico_port = PicoPortC::from(unsafe { port.as_mut_port_c() });
-            full_delete_execute(&rt, info, &mut pico_port)
+            full_delete_execute(&rt, info)
                 .map_err(|sbroad_err| TntError::Other(format!("{}", sbroad_err).into()))?;
             Ok(None)
         }

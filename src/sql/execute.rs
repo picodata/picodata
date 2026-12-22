@@ -1357,18 +1357,20 @@ fn full_delete_from_proto<'p>(
     let DeleteFullPacket {
         plan_id, options, ..
     } = DeleteFullPacket::decode(raw)?;
-    full_delete(runtime, table_id, version, plan_id, &options, port)
+    let row_count = full_delete(runtime, table_id, version, plan_id, &options)?;
+    port_write_execute_dml(port, row_count);
+    Ok(())
 }
 
 /// Deletes all the rows of a table with local SQL, not with the space API.
-pub(crate) fn full_delete<'p>(
+/// Returns their number.
+pub(crate) fn full_delete(
     runtime: &StorageRuntime,
     table_id: u32,
     version: u64,
     plan_id: u64,
     options: &DQLOptions,
-    port: &mut impl Port<'p>,
-) -> Result<(), SbroadError> {
+) -> Result<u64, SbroadError> {
     let (table_name, current_version) = get_table_name_and_version(table_id)?;
     if current_version != version {
         return Err(SbroadError::OutdatedStorageSchema());
@@ -1386,21 +1388,30 @@ pub(crate) fn full_delete<'p>(
         },
         table_name.as_str(),
     );
-    full_delete_execute(runtime, &info, port)
+    full_delete_execute(runtime, &info)
 }
 
-pub fn full_delete_execute<'p, 'ip>(
+/// Runs a full DELETE and returns the number of the deleted rows.
+pub fn full_delete_execute(
     runtime: &StorageRuntime,
     info: &FullDeleteInfo,
-    port: &mut impl Port<'p>,
-) -> Result<(), SbroadError> {
+) -> Result<u64, SbroadError> {
+    let mut port = PicoPortOwned::new();
     if let Some((stmt, _table_lease)) = acquire_cached_stmt_or_retry(runtime, info.plan_id())? {
-        stmt_execute(&stmt, info, port)?;
+        stmt_execute(&stmt, info, &mut port)?;
     } else {
-        sql_execute(runtime, info, info, port)?;
+        sql_execute(runtime, info, info, &mut port)?;
     }
 
-    Ok(())
+    let mp = port.iter().next().ok_or_else(|| {
+        SbroadError::DispatchError("full delete execution returned an empty port".into())
+    })?;
+    let [row_count]: [u64; 1] = msgpack::decode(mp).map_err(|e| {
+        SbroadError::DispatchError(format_smolstr!(
+            "failed to decode the row count of a full delete: {e}"
+        ))
+    })?;
+    Ok(row_count)
 }
 
 pub fn port_write_execute_dml<'p>(port: &mut impl Port<'p>, changed: u64) {
