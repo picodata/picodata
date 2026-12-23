@@ -2668,6 +2668,14 @@ class Cluster:
             if i.replicaset_master_name() == i.name:
                 lc = log_crawler(i, "Discovery enters idle mode, all buckets are known")
                 log_crawlers.append(lc)
+
+        # During a cold restart raft leader is not known and every instance will
+        # try promoting itself after a random timeout. It's possible that a
+        # split vote will happen and prolong the election longer than the
+        # default wait_online() timeout. So we wait for the election to finish
+        # explicitly
+        self.wait_leader_elected()
+        for i in self.instances:
             i.wait_online()
 
         for lc in log_crawlers:
