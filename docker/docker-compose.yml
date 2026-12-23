@@ -15,8 +15,6 @@ services:
     build:
       context: ../
       dockerfile: docker/picodata.Dockerfile
-      args:
-        - RUST_VERSION=stable
 
   picodata-1-2:
     image: ${REGISTRY:-docker-public.binary.picodata.io}/picodata:master

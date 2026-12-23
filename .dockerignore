@@ -7,3 +7,7 @@
 __pycache__/
 tmp/
 .gitleaks.toml
+webui/node_modules
+tarantool/target
+test/plugins/plug_26_1/target/
+test/plugins/plug_wrong_version/target/

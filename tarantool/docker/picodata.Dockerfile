@@ -12,8 +12,6 @@ RUN cd local_tarantool_build/tarantool-sys && \
 
 
 FROM docker-proxy.binary.picodata.io/rockylinux:8
-ARG RUST_VERSION
-ENV PATH=/root/.cargo/bin:${PATH}
 
 RUN set -e; \
     rm -f /etc/yum.repos.d/pg.repo && \
@@ -23,10 +21,19 @@ RUN set -e; \
 
 COPY --from=tarantool-builder /usr/local/bin/tarantool /usr/local/bin/tarantool
 
-# Install rust + cargo
+# Install Rust and Cargo via rustup. Version is taken from rust-toolchain.toml
+COPY rust-toolchain.toml /tmp/rust-toolchain.toml
 RUN set -e; \
+    cd /tmp && \
     curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs |\
-    sh -s -- -y --profile minimal --default-toolchain ${RUST_VERSION} -c rustfmt -c clippy;
+      sh -s -- -y --profile default --default-toolchain none && \
+    . ~/.cargo/env && \
+    rustup install && \
+    rustup default $(rustup toolchain list -q) && \
+    rm /tmp/rust-toolchain.toml
+# The correct rust version should be installed in the image, don't auto-download
+ENV RUSTUP_AUTO_INSTALL=0
+ENV PATH=/root/.cargo/bin:${PATH}
 
 # Install glauth for LDAP testing
 RUN set -e; \

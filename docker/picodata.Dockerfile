@@ -1,9 +1,10 @@
 FROM almalinux:8 AS builder
 
-ARG RUST_VERSION
+# Install rustup. The correct Rust version will be installed by rustup via
+# the rust-toolchain.toml file.
 RUN set -e; \
     curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | \
-    sh -s -- -y --profile default --default-toolchain ${RUST_VERSION}
+    sh -s -- -y --profile default --default-toolchain none
 ENV PATH=/root/.cargo/bin:${PATH}
 
 RUN dnf -y install dnf-plugins-core epel-release \

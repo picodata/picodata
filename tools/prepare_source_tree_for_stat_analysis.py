@@ -266,7 +266,6 @@ DEAD_LIST = [
     "tarantool/tests/README.md",
     "tarantool/tlua/README.md",
     "tools/build_rolling_binaries.py",
-    "tools/check_rust.sh",
     "tools/check_tnt.sh",
     "tools/clone.sh",
     "tools/coverage.py",

@@ -20,7 +20,6 @@ CARGO_PROFILE := env("CARGO_PROFILE", "")
 CARGO_ENV := env("CARGO_ENV", "")
 LOCKED := "--locked"
 LOG_WARN := "PICODATA_LOG_LEVEL=warn"
-RUST_VERSION := env("RUST_VERSION", "1.85")
 
 #**************#
 # group: BUILD #
@@ -233,7 +232,8 @@ install DEST:
 [doc("install appropriate rust toolchain version")]
 toolchain:
 	curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs |\
-		sh -s -- -y --profile default --default-toolchain {{ RUST_VERSION }}
+		sh -s -- -y --profile default --default-toolchain none
+	. ~/.cargo/env && rustup install
 
 [group("misc")]
 [doc("reset git submodules to initial state and update")]
@@ -257,7 +257,6 @@ build-base:
 	docker build \
 		-f docker-build-base/Dockerfile \
 		--build-arg TARANTOOL_VERSION=latest \
-		--build-arg RUST_VERSION={{ RUST_VERSION }} \
 		-t build_base .
 
 [group("misc")]
