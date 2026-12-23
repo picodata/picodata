@@ -21,6 +21,10 @@ use crate::syntax_err;
 
 use super::{nesting_error, MAX_DEPTH};
 
+// clippy seems to get confused by our use of a custom `ignore` attribute here, since it's
+// spelled the same as built-in #[ignore] attribute used on tests.
+// FIXME: remove once we update to 1.102 (testing with its beta build rn doesn't reproduce the FP anymore)
+#[expect(clippy::duplicated_attributes)]
 #[derive(Logos, Clone, Debug, PartialEq)]
 #[logos(skip r"[ \t\n\r]+")]
 pub(crate) enum Tok<'q> {

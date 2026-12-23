@@ -44,19 +44,8 @@ pub fn get_out_dir() -> PathBuf {
 ///
 /// Its usual path is `<target directory>/<cargo profile>/build`
 pub fn build_root_from_out_dir(out_dir: impl Into<PathBuf>) -> PathBuf {
-    // Cargo 1.100 changed `build/<package>-<hash>/out` to `build/<package>/<hash>/out`.
-    let build_root_depth = if rustversion::cfg!(since(1.100)) {
-        3
-    } else {
-        2
-    };
-
     let out_dir = out_dir.into();
-    out_dir
-        .ancestors()
-        .nth(build_root_depth)
-        .unwrap()
-        .to_path_buf()
+    out_dir.ancestors().nth(3).unwrap().to_path_buf()
 }
 
 /// Path to a directory containing all build artifacts
@@ -110,11 +99,7 @@ mod tests {
             "/tmp/build/target/release/build",
             "/tmp/target/aarch64-unknown-linux-gnu/asan/build",
         ] {
-            let output = if rustversion::cfg!(since(1.100)) {
-                "picodata/0123456789abcdef/out"
-            } else {
-                "picodata-0123456789abcdef/out"
-            };
+            let output = "picodata/0123456789abcdef/out";
 
             let root = Path::new(root);
             assert_eq!(build_root_from_out_dir(root.join(output)), root);

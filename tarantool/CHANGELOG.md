@@ -54,6 +54,7 @@
   attempt on its own, only when it connects. Before, every request future
   of the client, and every future that awaits one, reserved about 800 bytes
   for it, even over an established connection.
+- The minimum supported Rust version of all the crates is raised to 1.100.1.
 
 ### Fixed
 

@@ -1,2 +1,7 @@
 [toolchain]
-channel = "1.98.1"
+
+# NB: when bumping rustc version here, also update the corresponding LLVM
+# version installed in CI (docker-build-base/Dockerfile). If you don't, coverage
+# _might_ break and the sanity check in the said Dockerfile WILL complain.
+# Also, don't forget to update `rust-version = "..."` keys in `Cargo.toml` manifests.
+channel = "1.100.1"

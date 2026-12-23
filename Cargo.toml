@@ -12,7 +12,7 @@ repository.workspace = true
 [workspace.package]
 version = "27.1.0"
 edition = "2021"
-rust-version = "1.98.1"
+rust-version = "1.100.1"
 license-file = "LICENSE"
 repository = "https://git.picodata.io/core/picodata"
 
@@ -72,7 +72,6 @@ rmp = { workspace = true }
 rmp-serde = { workspace = true }
 rmpv = { workspace = true, features = ["with-serde"] }
 rust_decimal = { version = "1.42", default-features = false, features = ["db-postgres"] }
-rustversion = { workspace = true }
 rustyline = "14.0"
 rustyline-derive = "0.10"
 scopeguard = "1.2"
@@ -176,7 +175,6 @@ rmp-serde = "1.1"
 rmpv = "1.0"
 rustc-hash = "2.1"
 rustflags = "0.1"
-rustversion = "1.0"
 serde = "1.0"
 serde_bytes = "0.11"
 # `raw_value` lets us write a decimal into json as a number with every digit

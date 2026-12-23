@@ -422,7 +422,6 @@ dependencies = [
  "jobserver",
  "pkg-config",
  "rustflags",
- "rustversion",
 ]
 
 [[package]]
@@ -2874,7 +2873,6 @@ dependencies = [
  "rmpv",
  "rust_decimal",
  "rustflags",
- "rustversion",
  "rustyline",
  "rustyline-derive",
  "scopeguard",

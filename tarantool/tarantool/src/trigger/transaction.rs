@@ -40,12 +40,13 @@ unsafe extern "C-unwind" fn run_stateless_txn_trigger<F>(
 where
     F: FnOnce(&TxnEvent) + 'static,
 {
-    // SAFETY: `F` is a ZST, so this read accesses no memory.
-    // `add_txn_trigger` forgot the one value of `F` that it got, and
-    // Tarantool calls `run` at most one time, so this takes that value
-    // back exactly one time.
-    // FIXME: use `std::mem::conjure_zst` when we move to Rust 1.100+
-    let f: F = NonNull::<F>::dangling().read();
+    // SAFETY:
+    // - `F` has to be inhabited, because `add_txn_trigger` will only create instances of
+    //   `run_stateless_txn_trigger::<F>` when it was passed a value of type `F`
+    // - Conjuring `F` does not break any safety invariants. `FnOnce` closures can be called at most
+    //   once. `add_txn_trigger` forgot the one value of `F` that it got, and Tarantool calls `run`
+    //   callback (this function) at most once, so we end up conjuring that value back at most once.
+    let f: F = mem::conjure_zst::<F>();
     f(&TxnEvent::new(event));
     // A non-zero result makes Tarantool panic.
     0

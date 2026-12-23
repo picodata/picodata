@@ -26,8 +26,7 @@ fn main() {
     //        └── CMakeLists.txt  // configures above CMakeLists.txt for static build
     // ├── webui
     // └── <target-dir>/<cargo-profile>/build  // <- build_root
-    //     ├── picodata-<hash>/out             // <- std::env::var("OUT_DIR")
-    //     │   (picodata/<hash>/out with Cargo 1.100 and later)
+    //     ├── picodata/<hash>/out             // <- std::env::var("OUT_DIR")
     //     ├── webui
     //     ├── tarantool-http
     //     └── tarantool-sys/{static,dynamic}.{debug,release}

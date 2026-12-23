@@ -162,6 +162,56 @@ def find_demangler(demangler: Path | None = None) -> Path:
     )
 
 
+def clang_llvm_version() -> str | None:
+    """
+    LLVM version of the `clang` found in PATH, or None if it can't be determined.
+
+    `-dumpversion` is used here and not `--version` because `--version` output
+    format differs between different distributions of clang in annoying ways.
+    """
+
+    try:
+        output = subprocess.check_output(["clang", "-dumpversion"], text=True, stderr=subprocess.DEVNULL)
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    match = re.fullmatch(r"([0-9.]+)", output.strip())
+    return match.group(1) if match else None
+
+
+def rustc_llvm_version() -> str | None:
+    """LLVM version used by `rustc`, or None if it can't be determined."""
+
+    try:
+        output = subprocess.check_output(["rustc", "--version", "--verbose"], text=True, stderr=subprocess.DEVNULL)
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    match = re.search(r"^LLVM version: ([0-9.]+)", output, flags=re.MULTILINE)
+    return match.group(1) if match else None
+
+
+def check_llvm_versions() -> None:
+    """
+    Warn when `clang` and `rustc` turn out to be backed by different LLVM versions.
+
+    When LLVM versions are not compatible, you will see some symptom of undefined
+    behavior in the binaries; usually it will be a segfault.
+
+    Mismatching toolchains __might__ work, so this is just a warning intended to
+    be a signal for when you are debugging your coverage runtime segfaulting.
+    """
+
+    clang = clang_llvm_version()
+    rustc = rustc_llvm_version()
+    print(f"clang LLVM: {clang or '?'} | rustc LLVM: {rustc or '?'}")
+    if clang is None or rustc is None:
+        print("warning: unable to determine clang and/or rustc LLVM version", file=sys.stderr)
+    elif clang != rustc:
+        print(
+            "warning: clang and rustc LLVM versions don't match -- here be dragons",
+            file=sys.stderr,
+        )
+
+
 class Cargo:
     def __init__(self, cwd: Path) -> None:
         # Log a few very impactful environment variables.
@@ -711,6 +761,9 @@ class State:
         self.cwd = cwd
         self.cargo = Cargo(self.cwd)
         self.llvm = LLVM(self.cargo)
+
+        # Just a warning, see `check_llvm_versions` for the details
+        check_llvm_versions()
 
         self.top_dir = top_dir or self.cargo.target_dir / "coverage"
         self.report_dir = self.top_dir / "report"
