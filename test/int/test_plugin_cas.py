@@ -92,9 +92,14 @@ def test_plugin_cas_forwarded_to_leader(cluster: Cluster):
     res = _call_cas(follower, USER, space_id, 1, "hello")
     assert res.startswith(b"ok:")
     # The route returns after the entry is applied locally, so the follower
-    # sees the row as well.
-    for instance in instances:
-        assert instance.sql("SELECT id, value FROM cas_table WHERE id = 1") == [[1, "hello"]]
+    # sees the row
+    query = "SELECT id, value FROM cas_table WHERE id = 1"
+    assert follower.sql(query) == [[1, "hello"]]
+
+    # But the leader is not guaranateed to have applied the committed entry yet, need explicit sync
+    _, index, _ = res.split(b":")
+    leader.raft_wait_index(int(index))
+    assert leader.sql(query) == [[1, "hello"]]
 
     res = _call_cas(follower, USER_NOACCESS, space_id, 2, "world")
     assert res.startswith(b"err:")
