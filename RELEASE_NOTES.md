@@ -5,6 +5,106 @@ per-MR fragments in `release_notes/unreleased/` at release
 time. See `doc/dev/generating-changelog.md` for the release
 flow.
 
+## [26.3.1-rc2] - 2026-12-24
+
+### Features
+
+#### sql
+
+- The planner now propagates conditions by default. It derives conditions
+  from the equalities of a query and checks them closer to the data: in
+  `SELECT x.a FROM t x JOIN t y ON x.b = y.b WHERE x.b = 1` it reads `y`
+  with `y.b = 1` too, before the rows of `y` move to other nodes, and a
+  condition derived on a sharding key narrows the buckets the query reads.
+  A condition on one input of a join moves from `WHERE` into the join
+  condition or into a subquery, a `BETWEEN` whose bound reads a column
+  splits into `>=` and `<=`, and contradictory equalities such as
+  `a = 1 AND a = 2` become `false` at planning time. `EXPLAIN` shows each
+  condition where it is checked ([!4059](https://git.picodata.io/core/picodata/-/merge_requests/4059)).
+- The new parameter `sql_predicate_propagation` (default `true`) turns this
+  off via `ALTER SYSTEM`: every condition stays where the query states it.
+  A change of the parameter drops the cached plans of the router
+  ([!4059](https://git.picodata.io/core/picodata/-/merge_requests/4059)).
+
+### Bug fixes
+
+#### cluster
+
+- Fixed a leak of file descriptors while another instance is unreachable, e.g.
+  its host is down. Every attempt to connect to it that timed out left a socket
+  open, and in the end the instance failed with `Too many open files`
+  ([!4164](https://git.picodata.io/core/picodata/-/merge_requests/4164)).
+
+#### plugin
+
+- Fixed an instance abort when a plugin called the CAS API under a user
+  with no access to the internal `_raft_*` system spaces: the plugin CAS
+  route did not elevate to admin, so the raft index read failed with
+  AccessDenied and the error was unwrapped into a panic ([!4108](https://git.picodata.io/core/picodata/-/merge_requests/4108)). The
+  route now elevates to admin, like `pico.cas` and `pico.batch_cas` do.
+- The CAS entry points elevate with a fiber-local user switch instead of
+  a session-wide one: while a CAS or DDL request of a connection is in
+  progress, other requests of the same connection no longer run with the
+  elevated credentials ([!4108](https://git.picodata.io/core/picodata/-/merge_requests/4108)).
+
+#### sql
+
+- The unary `-` and `+` apply to any numeric expression, as in `-(42)`,
+  `- a` or `-(a + b)`. Before, only a number literal could take a sign
+  (`-42`), and anything else was a parsing error. A sign binds tighter
+  than `*` and looser than `::` and `[]`: `-a::int` is `-(a::int)`.
+  The exception is a sign directly before a digit, which is a part of the
+  number: `-42::text` is `(-42)::text`, as before, but `- 42::text` is
+  `-(42::text)`, a type error. PostgreSQL gives the error for both.
+- `a ++ 2` and `a +- 2` are `a + (+2)` and `a + (-2)` now, as in
+  PostgreSQL, instead of a parsing error.
+- `--` after an expression is always a parsing error. Before, `a --1` was
+  read as `a - (-1)`, but in SQL `--` starts a comment, which Picodata does
+  not support. Write `a - -1` instead. `--` and `++` before an operand are
+  still an error too.
+- A stored procedure with `--` in its body, as in `SET b = b --1`, gives a
+  parsing error on `CALL` after the upgrade: the body is parsed again on each
+  call. Find such procedures before the upgrade with
+  `SELECT name, body FROM _pico_routine WHERE body LIKE '%--%'`, and create
+  them again with `- -1`, which works in the old version too. `DROP PROCEDURE`
+  also removes the privileges on the procedure, so grant them again.
+
+#### webui
+
+- Log internal HTTP API errors and response serialization failures at error level,
+  including failures to fetch remote instance details.
+
+### Documentation
+
+#### plugins
+
+- Added a guide to developing plugin WebUI pages, including asset packaging,
+  manifest declarations, custom elements, the WebUI SDK, and design tokens.
+
+### Performance
+
+#### sql
+
+- A subquery in the `ON` of a join whose other input is gathered on the router
+  (a derived table with `ORDER BY .. LIMIT`, `DISTINCT` or an aggregate) is
+  no longer copied to every node when the rows it needs are already there. A
+  subquery over a global table, or one sharded by the column it is compared
+  with, now runs in place, as it does in a `WHERE` over the join.
+- A subquery in an `OR` branch of a join with a global table is no longer
+  copied to every node when it is compared with the sharding key of the other
+  input.
+
+- A `UNION` or `UNION ALL` of a global and a sharded table now sends the same
+  local SQL to every replicaset, with the global part under a boolean
+  parameter that is true on one replicaset only. The router no longer copies
+  the plan of such a query for each execution on one node or one replicaset
+  ([!4083](https://git.picodata.io/core/picodata/-/merge_requests/4083)).
+- `EXPLAIN` shows the program of such a motion as `SerializeAsEmptyTable`
+  instead of `SerializeAsEmptyTable(true)`. `EXPLAIN (RAW)` shows the global
+  part as `SELECT * FROM (...) WHERE true` for the replicaset that reads it
+  and as `... WHERE false` for the others; the plan of the latter still lists
+  the scans of the global part, which do not run there ([!4083](https://git.picodata.io/core/picodata/-/merge_requests/4083)).
+
 ## [26.3.1-rc1] - 2026-12-07
 
 ### Breaking changes

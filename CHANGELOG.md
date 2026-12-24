@@ -8,6 +8,81 @@ with the `YY.MINOR.MICRO` scheme.
 
 <img src="https://img.shields.io/badge/calver-YY.MINOR.MICRO-22bfda.svg">
 
+## [26.3.1-rc2] - 2026-12-24
+
+### Features
+* **(sql)** enable predicate propagation by default in [!4156](https://git.picodata.io/core/picodata/-/merge_requests/4156)
+* **(tarantool-module)** make with_su() a fiber-local user switch in [!4184](https://git.picodata.io/core/picodata/-/merge_requests/4184)
+
+### Bug fixes
+* **(audit)** attribute access denials to the effective user in [!4184](https://git.picodata.io/core/picodata/-/merge_requests/4184)
+* **(cas)** elevate CAS paths with the fiber-local with_su() in [!4184](https://git.picodata.io/core/picodata/-/merge_requests/4184)
+* **(http)** add logs for errors catched with handler wrappers in [!4113](https://git.picodata.io/core/picodata/-/merge_requests/4113)
+* **(plugin)** do not keep a plugin loaded after MIGRATE TO in [!4190](https://git.picodata.io/core/picodata/-/merge_requests/4190)
+* **(plugin)** do not mix up the versions of a loaded plugin in [!4190](https://git.picodata.io/core/picodata/-/merge_requests/4190)
+* **(raft)** rate limit errors when sending to a peer in [!4137](https://git.picodata.io/core/picodata/-/merge_requests/4137)
+* **(sql)** accept fields that a newer version appends to the protocol in [!4128](https://git.picodata.io/core/picodata/-/merge_requests/4128)
+* **(sql)** count all placeholders in the parameter limit of local SQL in [!4142](https://git.picodata.io/core/picodata/-/merge_requests/4142)
+* **(sql)** keep a pushed-down OR out of a condition with other conjuncts in [!4156](https://git.picodata.io/core/picodata/-/merge_requests/4156)
+* **(sql)** keep the unmatched rows of a left join below a dropped filter in [!4156](https://git.picodata.io/core/picodata/-/merge_requests/4156)
+* **(sql)** skip redundant bucket_id predicates in the same filter in [!4156](https://git.picodata.io/core/picodata/-/merge_requests/4156)
+* **(sql)** support unary minus and plus on any expression in [!4161](https://git.picodata.io/core/picodata/-/merge_requests/4161)
+* **(sql)** make the per-user access checks use the fiber-local su in [!4184](https://git.picodata.io/core/picodata/-/merge_requests/4184)
+* **(su)** elevate the remaining paths with the fiber-local with_su() in [!4184](https://git.picodata.io/core/picodata/-/merge_requests/4184)
+* **(tarantool)** close the socket of a connect that timed out in [!4166](https://git.picodata.io/core/picodata/-/merge_requests/4166)
+* **(tarantool)** forget the wait of a future that timed out in [!4166](https://git.picodata.io/core/picodata/-/merge_requests/4166)
+* **(test)** let ReplicationBroken out of wait_online in [!4121](https://git.picodata.io/core/picodata/-/merge_requests/4121)
+* **(test)** make test_sync_replication_cluster_death_and_return_rf2 stable in [!4121](https://git.picodata.io/core/picodata/-/merge_requests/4121)
+* **(test)** wait for the post-join before upgrading from 26.2.1 in [!4121](https://git.picodata.io/core/picodata/-/merge_requests/4121)
+* **(test)** wait for the restarted old master to catch up in [!4121](https://git.picodata.io/core/picodata/-/merge_requests/4121)
+* **(test)** wait for the master to promote itself again in test_on_leader_change in [!4121](https://git.picodata.io/core/picodata/-/merge_requests/4121)
+* **(upgrade)** allow upgrading from 26.3 to 27.1 in [!4118](https://git.picodata.io/core/picodata/-/merge_requests/4118)
+
+### Refactor
+* **(sql)** split BETWEEN conjuncts in a stage of its own in [!4156](https://git.picodata.io/core/picodata/-/merge_requests/4156)
+
+### Documentation
+* **(plugins)** add plugin WebUI development guide in [!4133](https://git.picodata.io/core/picodata/-/merge_requests/4133)
+* **(release_notes)** add ui extensions in [!4102](https://git.picodata.io/core/picodata/-/merge_requests/4102)
+
+### Performance
+* **(sql)** read the global part of a UNION with a flag parameter in [!4142](https://git.picodata.io/core/picodata/-/merge_requests/4142)
+* **(sql)** build the insert tuple pattern without hash maps in [!4142](https://git.picodata.io/core/picodata/-/merge_requests/4142)
+* **(sql)** format the request id only for the packets in [!4142](https://git.picodata.io/core/picodata/-/merge_requests/4142)
+* **(sql)** key the router plan cache by a 128-bit hash in [!4142](https://git.picodata.io/core/picodata/-/merge_requests/4142)
+* **(sql)** build the sharded UPDATE pattern without the column map in [!4142](https://git.picodata.io/core/picodata/-/merge_requests/4142)
+* **(sql)** give a motion temp table the primary key of its source in [!4142](https://git.picodata.io/core/picodata/-/merge_requests/4142)
+* **(sql)** collect AND chains only from AND nodes in [!4156](https://git.picodata.io/core/picodata/-/merge_requests/4156)
+* **(sql)** lighter bookkeeping of restrictions and places in [!4156](https://git.picodata.io/core/picodata/-/merge_requests/4156)
+* **(sql)** fewer walks and copies in enrichment in [!4156](https://git.picodata.io/core/picodata/-/merge_requests/4156)
+* **(sql)** plan the push-down on reused infos and inline lists in [!4156](https://git.picodata.io/core/picodata/-/merge_requests/4156)
+* **(sql)** drop a filter the push-down emptied in [!4156](https://git.picodata.io/core/picodata/-/merge_requests/4156)
+* **(sql)** skip the BETWEEN split walk unless a bound reads a column in [!4156](https://git.picodata.io/core/picodata/-/merge_requests/4156)
+* **(sql)** move a pushed-down conjunct instead of copying it in [!4156](https://git.picodata.io/core/picodata/-/merge_requests/4156)
+* **(sql)** skip the push-down walks that cannot change a move in [!4156](https://git.picodata.io/core/picodata/-/merge_requests/4156)
+* **(sql)** take the reads of an expanded IN from its restriction in [!4156](https://git.picodata.io/core/picodata/-/merge_requests/4156)
+* **(sql)** lift a pin through a join by position, not an index of its output in [!4156](https://git.picodata.io/core/picodata/-/merge_requests/4156)
+* **(sql)** list the members of a class only when a fact mentions it in [!4156](https://git.picodata.io/core/picodata/-/merge_requests/4156)
+* **(sql)** check a conjunct on many tables against its guards only in [!4156](https://git.picodata.io/core/picodata/-/merge_requests/4156)
+* **(sql)** plan ON subqueries of a join with a gathered input in place in [!4156](https://git.picodata.io/core/picodata/-/merge_requests/4156)
+
+### Testing
+* **(sql)** fix flaky test_cached_view_follows_views_it_references in [!4119](https://git.picodata.io/core/picodata/-/merge_requests/4119)
+* **(sql)** document incorrect NULL handling in Tarantool row equality in [!4156](https://git.picodata.io/core/picodata/-/merge_requests/4156)
+* regenerate the expired HTTPS test certificate in [!4125](https://git.picodata.io/core/picodata/-/merge_requests/4125)
+
+### Miscellaneous Tasks
+* **(sql)** bump tarantool-sys to compare datetime fields without unpacking them in [!4142](https://git.picodata.io/core/picodata/-/merge_requests/4142)
+* **(sql)** bump tarantool-sys to fix IN and index seek on a copy in [!4156](https://git.picodata.io/core/picodata/-/merge_requests/4156)
+* **(tarantool)** bump tarantool-sys to keep checkpoint rows in order in [!4142](https://git.picodata.io/core/picodata/-/merge_requests/4142)
+* **(tarantool)** bump tarantool-sys to add box_session_su_fiber() in [!4184](https://git.picodata.io/core/picodata/-/merge_requests/4184)
+* **(tarantool-module)** document changes missed since 11.0 in [!4184](https://git.picodata.io/core/picodata/-/merge_requests/4184)
+* bump serde_json to 1.0.157
+* release tarantool-module 12.0 in [!4184](https://git.picodata.io/core/picodata/-/merge_requests/4184)
+
+### Build
+* clone from scratch in build-base-image-fork in [!4180](https://git.picodata.io/core/picodata/-/merge_requests/4180)
+
 ## [26.3.1-rc1] - 2026-12-07
 
 ### Breaking changes
