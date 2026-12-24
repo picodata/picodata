@@ -333,8 +333,13 @@ impl PoolWorker {
         let mut config = relay_connection_config();
         config.connect_timeout = Some(options.connect_timeout);
         config.instance_uuid = instance_uuid;
-        let client =
-            ReconnClient::with_config_and_tls(address.clone(), port, config, options.tls_connector);
+        // Shared by the requests: a clone of `ReconnClient` copies its strings.
+        let client = Rc::new(ReconnClient::with_config_and_tls(
+            address.clone(),
+            port,
+            config,
+            options.tls_connector,
+        ));
 
         let mut client_ver: usize = 0;
         let mut futures = VecDeque::new();
@@ -357,7 +362,7 @@ impl PoolWorker {
 
             // Generate futures for new requests.
             for request in requests {
-                let client = client.clone();
+                let client = Rc::clone(&client);
                 let connect_retry_interval = options
                     .connect_retry_interval
                     .filter(|_| !options.no_connect_retry.contains(&request.proc));
