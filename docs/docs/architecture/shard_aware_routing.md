@@ -193,7 +193,7 @@ USING memtx DISTRIBUTED BY (my_column1, my_column2) IN TIER "my_tier";
 (`my_column1`, `INTEGER`), затем `$2` (`my_column2`, `TEXT`).
 
 Соответствие PostgreSQL идентификаторов типа с
-[типами данных Picodata](https://docs.picodata.io/picodata/stable/reference/sql_types/#unsigned):
+[типами данных Picodata](../reference/sql_types.md#unsigned):
 
 | OID  | Picodata type             |
 |------|---------------------------|
@@ -379,8 +379,7 @@ Shard-aware routing работает по принципу _best-effort_ и не
   приложения. Запрос, отправленный не на тот узел, всё равно
   выполнится корректно за счёт внутренней маршрутизации Picodata, но
   выигрыша не даст. Если используется Picodata >= 26.2, к запросам
-  можно добавить
-  [опцию](https://docs.picodata.io/picodata/stable/reference/sql/dql/#common_options)
+  можно добавить [опцию](../reference/sql/dql.md#common_options)
   `forward=off`: так Picodata вернет ошибку, если запрос пришел
   не на тот узел.
 - Для чтения системных таблиц драйверу нужны права: по умолчанию они

@@ -300,11 +300,11 @@ nav:
       - architecture/engines.md
       - architecture/instance_lifecycle.md
       - architecture/rpc_api.md
+      - architecture/shard_aware_routing.md
       - architecture/system_tables.md
       - architecture/data_persistence.md
       - architecture/instance_runtime_files.md
       - architecture/distributed_sql.md
-      - architecture/shard_aware_routing.md
       - architecture/topology_management.md
       - architecture/fibers.md
       - architecture/memtx_allocator.md
