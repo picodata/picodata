@@ -50,6 +50,10 @@
 - `network::Client` logs a response to a request whose future has been
   dropped at the verbose level, not as a warning: a caller may drop a request
   it no longer needs, and net.box skips such a response silently too.
+- `network::client::reconnect::Client` allocates the future of a connection
+  attempt on its own, only when it connects. Before, every request future
+  of the client, and every future that awaits one, reserved about 800 bytes
+  for it, even over an established connection.
 
 ### Fixed
 

@@ -56,12 +56,14 @@ impl Client {
 
         self.reconnect_count.fetch_add(1, Ordering::Relaxed);
 
-        let res = super::Client::connect_with_config_and_tls(
+        // Boxed: else every future that awaits this one reserves room for a
+        // connection attempt, which a live connection does not make.
+        let res = Box::pin(super::Client::connect_with_config_and_tls(
             &self.url,
             self.port,
             self.protocol_config.clone(),
             self.tls_connector.clone(),
-        )
+        ))
         .await;
         match res {
             Ok(new_client) => {
