@@ -193,7 +193,7 @@ USING memtx DISTRIBUTED BY (my_column1, my_column2) IN TIER "my_tier";
 (`my_column1`, `INTEGER`), затем `$2` (`my_column2`, `TEXT`).
 
 Соответствие PostgreSQL идентификаторов типа с
-[типами данных Picodata](https://docs.picodata.io/picodata/stable/reference/sql_types/#unsigned):
+[типами данных Picodata](../reference/sql_types.md#unsigned):
 
 | OID  | Picodata type             |
 |------|---------------------------|
