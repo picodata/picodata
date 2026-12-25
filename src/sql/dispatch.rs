@@ -677,7 +677,7 @@ fn delete_refs(node: &node::Node, masters: &[RaftId], rid: i64, sid: &str, deadl
 /// part of a DML starts after the client got the error.
 fn execute_remotely<'a>(
     node: &node::Node,
-    requests: &[(&'a str, &Rc<Vec<u8>>)],
+    requests: &'a [(String, Rc<Vec<u8>>)],
     targets: &[RaftId],
     read_preference: ReadPreference,
     rid: i64,
@@ -689,7 +689,7 @@ fn execute_remotely<'a>(
     check_cancelled()?;
     let timeout = remaining_timeout(deadline)?;
     let leader = read_preference == ReadPreference::Leader;
-    let calls = requests.iter().zip(targets).map(|(&(rs, data), target)| {
+    let calls = requests.iter().zip(targets).map(|((rs, data), target)| {
         let args = SqlExecuteArgs {
             master_of: leader.then(|| rs.to_smolstr()),
             deadline,
@@ -717,7 +717,7 @@ fn execute_remotely<'a>(
                     pcall_error(response.data()),
                 )));
             }
-            Ok((rs, response))
+            Ok((rs.as_str(), response))
         }
     });
     block_on_cancellable(try_join_all(calls))?
@@ -736,7 +736,7 @@ fn execute_remotely<'a>(
 /// a session of its own, so a failed dispatch has no refs to delete. Refs on
 /// the masters would not protect reads from replicas anyway.
 fn remote_dispatch<'a>(
-    requests: &[(&'a str, &Rc<Vec<u8>>)],
+    requests: &'a [(String, Rc<Vec<u8>>)],
     timeout: Duration,
     tier: &str,
     read_preference: ReadPreference,
@@ -779,7 +779,7 @@ fn remote_dispatch<'a>(
         );
     }
 
-    let replicasets: SmallVec<[&str; 8]> = requests.iter().map(|(rs, _)| *rs).collect();
+    let replicasets: SmallVec<[&str; 8]> = requests.iter().map(|(rs, _)| rs.as_str()).collect();
     if let Err(e) = add_refs(node, &replicasets, &targets, rid, sid, deadline) {
         delete_refs(node, &targets, rid, sid, deadline);
         return Err(e);
@@ -1063,10 +1063,10 @@ pub(crate) fn plan_dispatch<'p>(
             // For read_preference = 'replica' | 'any', we follow an optimistic scenario.
             // Plan will be routed to RO replica, so references from vshard will not help.
             let do_two_step = groups.len() != 1 && read_preference == ReadPreference::Leader;
-            let (targets, _guard) = dql_requests(ex_plan, top_id, groups, custom)?;
+            let (requests, _guard) = dql_requests(ex_plan, top_id, groups, custom, tier)?;
             let mut row_count = 0;
             send(
-                &targets,
+                &requests,
                 QueryType::DQL,
                 tier,
                 read_preference,
@@ -1077,9 +1077,9 @@ pub(crate) fn plan_dispatch<'p>(
             Ok(())
         }
         QueryType::DML => {
-            let (targets, _guard) = dml_requests(ex_plan, top_id, groups, custom)?;
+            let (requests, _guard) = dml_requests(ex_plan, top_id, groups, custom, tier)?;
             let row_count = send(
-                &targets,
+                &requests,
                 QueryType::DML,
                 tier,
                 read_preference,
@@ -1093,13 +1093,26 @@ pub(crate) fn plan_dispatch<'p>(
     }
 }
 
-/// The requests of a dispatch to the replicasets.
-enum Targets {
-    /// One request for all the listed replicasets. An empty list stands for
-    /// all the replicasets of the tier.
-    Shared(Rc<Vec<u8>>, Vec<String>),
-    /// A request for each replicaset.
-    PerReplicaset(HashMap<String, Rc<Vec<u8>>>),
+/// The replicasets of a dispatch and the message for each of them. They share
+/// the message if the plan is the same for all of them.
+type Requests = Vec<(String, Rc<Vec<u8>>)>;
+
+/// The requests that send one message to the replicasets of `groups`, or to
+/// all the replicasets of the tier if there are no groups.
+fn shared_requests(message: Rc<Vec<u8>>, groups: RsBuckets, tier: &str) -> SqlResult<Requests> {
+    let replicasets = if groups.is_empty() {
+        replicasets_from_tier(&sql_lua_state(), tier).map_err(|e| {
+            SbroadError::DispatchError(format_smolstr!(
+                "failed to list replicasets in vshard route map: {e}"
+            ))
+        })?
+    } else {
+        replicasets_of(groups)
+    };
+    Ok(replicasets
+        .into_iter()
+        .map(|rs| (rs, Rc::clone(&message)))
+        .collect())
 }
 
 /// The requests and the guard of the plan that a storage asks for after a
@@ -1110,7 +1123,8 @@ fn dql_requests(
     top_id: NodeId,
     groups: RsBuckets,
     custom: bool,
-) -> SqlResult<(Targets, CacheGuard)> {
+    tier: &str,
+) -> SqlResult<(Requests, CacheGuard)> {
     let sender_id = local_sender_id()?;
     // The plans of all the replicasets are copies with the same request id.
     let request_id = RequestIdText::new(ex_plan.get_request_id());
@@ -1124,15 +1138,15 @@ fn dql_requests(
 
         crate::error_injection!(block "BLOCK_SQL_DISPATCH_AFTER_PUT_META");
 
-        return Ok((Targets::Shared(message, replicasets_of(groups)), guard));
+        return Ok((shared_requests(message, groups, tier)?, guard));
     }
 
     let rs_plan = prepare_rs_to_ir_map(&groups, ex_plan.clone(), top_id)?;
-    let mut messages = HashMap::with_capacity(rs_plan.len());
+    let mut requests = Vec::with_capacity(rs_plan.len());
     let mut exec_plan = None;
     for (rs, ex_plan) in rs_plan {
         let data_source = build_dql_protocol_for_top(ex_plan, top_id, sender_id)?;
-        messages.insert(rs, encode_dql(&data_source, request_id)?);
+        requests.push((rs, encode_dql(&data_source, request_id)?));
         exec_plan = Some(data_source);
     }
     let Some(exec_plan) = exec_plan else {
@@ -1141,7 +1155,7 @@ fn dql_requests(
         )));
     };
     let guard = QueryMetaStorage::new().put(exec_plan, request_id)?;
-    Ok((Targets::PerReplicaset(messages), guard))
+    Ok((requests, guard))
 }
 
 fn dml_requests(
@@ -1149,32 +1163,28 @@ fn dml_requests(
     top_id: NodeId,
     groups: RsBuckets,
     custom: bool,
-) -> SqlResult<(Targets, Option<CacheGuard>)> {
+    tier: &str,
+) -> SqlResult<(Requests, Option<CacheGuard>)> {
     // The plans of all the replicasets are copies with the same request id.
     let request_id = RequestIdText::new(ex_plan.get_request_id());
     let request_id = request_id.as_str();
     if !custom {
         let request = build_dml_request(Cow::Borrowed(ex_plan), top_id)?;
         let (message, plan) = request.into_message(request_id)?;
-        return Ok((
-            Targets::Shared(message, replicasets_of(groups)),
-            put_query_meta(plan, request_id)?,
-        ));
+        let guard = put_query_meta(plan, request_id)?;
+        return Ok((shared_requests(message, groups, tier)?, guard));
     }
 
     let rs_plan = prepare_rs_to_ir_map(&groups, ex_plan.clone(), top_id)?;
-    let mut messages = HashMap::with_capacity(rs_plan.len());
+    let mut requests = Vec::with_capacity(rs_plan.len());
     let mut plan = None;
     for (rs, ex_plan) in rs_plan {
         let request = build_dml_request(Cow::Owned(ex_plan), top_id)?;
         let (message, rs_plan) = request.into_message(request_id)?;
-        messages.insert(rs, message);
+        requests.push((rs, message));
         plan = rs_plan;
     }
-    Ok((
-        Targets::PerReplicaset(messages),
-        put_query_meta(plan, request_id)?,
-    ))
+    Ok((requests, put_query_meta(plan, request_id)?))
 }
 
 /// Sends the requests and checks that all the responses are of the
@@ -1183,7 +1193,7 @@ fn dml_requests(
 /// Each response buffer is freed right after its rows are written.
 /// Returns the row count of the DML responses.
 fn send(
-    targets: &Targets,
+    requests: &[(String, Rc<Vec<u8>>)],
     expected: QueryType,
     tier: &str,
     read_preference: ReadPreference,
@@ -1191,30 +1201,7 @@ fn send(
     timeout: Duration,
     mut write_rows: impl FnMut(&str, TupleIter) -> SqlResult<()>,
 ) -> SqlResult<u64> {
-    let all_replicasets;
-    let requests: Vec<(&str, &Rc<Vec<u8>>)> = match targets {
-        Targets::Shared(message, replicasets) => {
-            let replicasets = if replicasets.is_empty() {
-                all_replicasets = replicasets_from_tier(&sql_lua_state(), tier).map_err(|e| {
-                    SbroadError::DispatchError(format_smolstr!(
-                        "failed to list replicasets in vshard route map: {e}"
-                    ))
-                })?;
-                &all_replicasets
-            } else {
-                replicasets
-            };
-            replicasets
-                .iter()
-                .map(|rs| (rs.as_str(), message))
-                .collect()
-        }
-        Targets::PerReplicaset(messages) => messages
-            .iter()
-            .map(|(rs, message)| (rs.as_str(), message))
-            .collect(),
-    };
-    let responses = remote_dispatch(&requests, timeout, tier, read_preference, do_two_step)?;
+    let responses = remote_dispatch(requests, timeout, tier, read_preference, do_two_step)?;
 
     let mut row_count = 0;
     for (rs, response) in &responses {
@@ -1341,11 +1328,11 @@ pub(crate) fn block_dispatch<'p>(
     })?;
 
     let message = encode_message(|buf| write_block_packet(buf, request_id, &data))?;
-    let targets = Targets::Shared(message, replicasets_of(groups));
+    let requests = shared_requests(message, groups, tier)?;
     let mut row_count = 0;
     // Block cannot have any motions.
     send(
-        &targets,
+        &requests,
         QueryType::DQL,
         tier,
         ReadPreference::Leader,
@@ -1937,7 +1924,7 @@ mod tests {
             let dispatch = fiber::start({
                 let (result, plan) = (result.clone(), plan.clone());
                 move || {
-                    let requests = [("rs1", &plan), ("rs2", &plan)];
+                    let requests = ["rs1", "rs2"].map(|rs| (rs.into(), Rc::clone(&plan)));
                     let targets: [RaftId; 2] = [1, 2];
                     let deadline = Instant::now_fiber().saturating_add(Duration::from_secs(60));
                     let r = execute_remotely(
@@ -2115,7 +2102,7 @@ mod tests {
                     let result = if two_step {
                         add_refs(node, &["rs1", "rs2"], &targets, 1, "sid", deadline)
                     } else {
-                        let requests = [("rs1", &plan), ("rs2", &plan)];
+                        let requests = ["rs1", "rs2"].map(|rs| (rs.into(), Rc::clone(&plan)));
                         execute_remotely(
                             node, &requests, &targets, Leader, 1, "sid", true, deadline,
                         )
@@ -2147,7 +2134,7 @@ mod tests {
                     let result = if two_step {
                         add_refs(node, &["rs1", "rs2"], &targets, 1, "sid", deadline)
                     } else {
-                        let requests = [("rs1", &plan), ("rs2", &plan)];
+                        let requests = ["rs1", "rs2"].map(|rs| (rs.into(), Rc::clone(&plan)));
                         execute_remotely(
                             node, &requests, &targets, Leader, 1, "sid", true, deadline,
                         )
