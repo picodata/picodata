@@ -8,6 +8,10 @@ with the `YY.MINOR.MICRO` scheme.
 
 <img src="https://img.shields.io/badge/calver-YY.MINOR.MICRO-22bfda.svg">
 
+## [26.3.1] - 2026-12-25
+
+For changes see the [26.3.1-rc1](#2631-rc1---2026-12-07) and [26.3.1-rc2](#2631-rc2---2026-12-24) sections below.
+
 ## [26.3.1-rc2] - 2026-12-24
 
 ### Features

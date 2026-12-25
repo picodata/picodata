@@ -5,6 +5,10 @@ per-MR fragments in `release_notes/unreleased/` at release
 time. See `doc/dev/generating-changelog.md` for the release
 flow.
 
+## [26.3.1] - 2026-12-25
+
+For changes see the [26.3.1-rc1](#2631-rc1---2026-12-07) and [26.3.1-rc2](#2631-rc2---2026-12-24) sections below.
+
 ## [26.3.1-rc2] - 2026-12-24
 
 ### Features
