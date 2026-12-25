@@ -64,7 +64,7 @@ use tarantool::fiber::Mutex;
 use tarantool::session::with_su;
 use tarantool::space::SpaceId;
 use tarantool::time::Instant;
-use tarantool::tuple::{ToTupleBuffer, Tuple, TupleBuilder};
+use tarantool::tuple::{ToTupleBuffer, Tuple};
 
 pub type SqlResult<T> = Result<T, SbroadError>;
 
@@ -171,19 +171,16 @@ impl QueryMetaStorage {
 }
 
 /// `byte_len` and `write` must write the same bytes.
-fn encode_tuple_with_reservation(
+fn encode_with_reservation(
     byte_len: impl FnOnce(&mut ByteCounter) -> IoResult<()>,
-    write: impl FnOnce(&mut TupleBuilder) -> IoResult<()>,
-) -> SqlResult<Tuple> {
+    write: impl FnOnce(&mut Vec<u8>) -> IoResult<()>,
+) -> SqlResult<Rc<Vec<u8>>> {
     let mut bc = ByteCounter::default();
     byte_len(&mut bc).map_err(|e| SbroadError::DispatchError(e.to_smolstr()))?;
 
-    let mut tb = TupleBuilder::rust_allocated();
-    tb.reserve(bc.bytes());
-    write(&mut tb).map_err(|e| SbroadError::DispatchError(e.to_smolstr()))?;
-
-    tb.into_tuple()
-        .map_err(|e| SbroadError::DispatchError(format_smolstr!("{e}")))
+    let mut buf = Vec::with_capacity(bc.bytes());
+    write(&mut buf).map_err(|e| SbroadError::DispatchError(e.to_smolstr()))?;
+    Ok(Rc::new(buf))
 }
 
 fn local_sender_id() -> SqlResult<u64> {
@@ -192,11 +189,11 @@ fn local_sender_id() -> SqlResult<u64> {
         .map(|node| node.raft_id)
 }
 
-fn encode_dql_tuple(dql: &DqlProtocol, request_id: &str) -> SqlResult<Tuple> {
+fn encode_dql(dql: &DqlProtocol, request_id: &str) -> SqlResult<Rc<Vec<u8>>> {
     let packet = dql.packet();
-    encode_tuple_with_reservation(
+    encode_with_reservation(
         |bc| packet.encode(bc, request_id),
-        |tb| packet.encode(tb, request_id),
+        |buf| packet.encode(buf, request_id),
     )
 }
 
@@ -266,8 +263,10 @@ pub struct SqlExecuteArgs {
     rid: i64,
     sid: &'static str,
     need_ref: bool,
-    /// The protocol message, a tuple itself.
-    data: Tuple,
+    /// The protocol message, a msgpack array. The requests to all the
+    /// replicasets can share it, and it must live until the pool writes it,
+    /// even if the dispatch has failed already.
+    data: Rc<Vec<u8>>,
 }
 
 impl ToTupleBuffer for SqlExecuteArgs {
@@ -277,7 +276,7 @@ impl ToTupleBuffer for SqlExecuteArgs {
         write_sint(w, self.rid)?;
         write_str(w, self.sid)?;
         write_bool(w, self.need_ref)?;
-        w.write_all(self.data.data())?;
+        w.write_all(&self.data)?;
         Ok(())
     }
 }
@@ -689,7 +688,7 @@ fn delete_refs(node: &node::Node, masters: &[RaftId], rid: i64, sid: &str, deadl
 /// part of a DML starts after the client got the error.
 fn execute_remotely<'a>(
     node: &node::Node,
-    requests: &[(&'a str, &Tuple)],
+    requests: &[(&'a str, &Rc<Vec<u8>>)],
     targets: &[RaftId],
     read_preference: ReadPreference,
     rid: i64,
@@ -708,7 +707,7 @@ fn execute_remotely<'a>(
             rid,
             sid,
             need_ref,
-            data: data.clone(),
+            data: Rc::clone(data),
         };
         // `.proc_sql_execute` returns two values, `call_raw` accepts one.
         let call = node.sql_pool.call_with_args(
@@ -748,7 +747,7 @@ fn execute_remotely<'a>(
 /// a session of its own, so a failed dispatch has no refs to delete. Refs on
 /// the masters would not protect reads from replicas anyway.
 fn remote_dispatch<'a>(
-    requests: &[(&'a str, &Tuple)],
+    requests: &[(&'a str, &Rc<Vec<u8>>)],
     timeout: Duration,
     tier: &str,
     read_preference: ReadPreference,
@@ -854,7 +853,7 @@ enum DmlRequest {
 impl DmlRequest {
     /// Encodes the request for other instances. `request_id` is the text of
     /// the request id of the plan.
-    fn into_message(self, request_id: &str) -> SqlResult<(Tuple, Option<DqlProtocol>)> {
+    fn into_message(self, request_id: &str) -> SqlResult<(Rc<Vec<u8>>, Option<DqlProtocol>)> {
         match self {
             Self::DeleteFiltered {
                 core,
@@ -864,11 +863,11 @@ impl DmlRequest {
             } => {
                 let data = FilteredDeleteData::new(core, types, pattern, &plan);
                 let packet = data.packet();
-                let tuple = encode_tuple_with_reservation(
+                let message = encode_with_reservation(
                     |bc| packet.encode(bc, request_id),
-                    |tb| packet.encode(tb, request_id),
+                    |buf| packet.encode(buf, request_id),
                 )?;
-                Ok((tuple, Some(plan)))
+                Ok((message, Some(plan)))
             }
             Self::DeleteFull {
                 core,
@@ -881,11 +880,11 @@ impl DmlRequest {
                     plan_id,
                     options,
                 };
-                let tuple = encode_tuple_with_reservation(
+                let message = encode_with_reservation(
                     |bc| packet.encode(bc, request_id),
-                    |tb| packet.encode(tb, request_id),
+                    |buf| packet.encode(buf, request_id),
                 )?;
-                Ok((tuple, None))
+                Ok((message, None))
             }
             Self::Insert {
                 core,
@@ -894,11 +893,11 @@ impl DmlRequest {
             } => {
                 let data = TupleInsertData::new(core, vtable, pattern);
                 let packet = data.packet();
-                let tuple = encode_tuple_with_reservation(
+                let message = encode_with_reservation(
                     |bc| packet.encode(bc, request_id),
-                    |tb| packet.encode(tb, request_id),
+                    |buf| packet.encode(buf, request_id),
                 )?;
-                Ok((tuple, None))
+                Ok((message, None))
             }
             Self::InsertLocal {
                 core,
@@ -908,11 +907,11 @@ impl DmlRequest {
             } => {
                 let data = LocalInsertData::new(core, types, pattern, &plan);
                 let packet = data.packet();
-                let tuple = encode_tuple_with_reservation(
+                let message = encode_with_reservation(
                     |bc| packet.encode(bc, request_id),
-                    |tb| packet.encode(tb, request_id),
+                    |buf| packet.encode(buf, request_id),
                 )?;
-                Ok((tuple, Some(plan)))
+                Ok((message, Some(plan)))
             }
             Self::UpdateShared {
                 core,
@@ -922,11 +921,11 @@ impl DmlRequest {
             } => {
                 let data = SharedUpdateData::new(core, delete_tuple_len, vtable, pattern);
                 let packet = data.packet();
-                let tuple = encode_tuple_with_reservation(
+                let message = encode_with_reservation(
                     |bc| packet.encode(bc, request_id),
-                    |tb| packet.encode(tb, request_id),
+                    |buf| packet.encode(buf, request_id),
                 )?;
-                Ok((tuple, None))
+                Ok((message, None))
             }
             Self::UpdateLocal {
                 core,
@@ -936,11 +935,11 @@ impl DmlRequest {
             } => {
                 let data = LocalUpdateData::new(core, types, pattern, &plan);
                 let packet = data.packet();
-                let tuple = encode_tuple_with_reservation(
+                let message = encode_with_reservation(
                     |bc| packet.encode(bc, request_id),
-                    |tb| packet.encode(tb, request_id),
+                    |buf| packet.encode(buf, request_id),
                 )?;
-                Ok((tuple, Some(plan)))
+                Ok((message, Some(plan)))
             }
         }
     }
@@ -1132,9 +1131,9 @@ pub(crate) fn plan_dispatch<'p>(
 enum Targets {
     /// One request for all the listed replicasets. An empty list stands for
     /// all the replicasets of the tier.
-    Shared(Tuple, Vec<String>),
+    Shared(Rc<Vec<u8>>, Vec<String>),
     /// A request for each replicaset.
-    PerReplicaset(HashMap<String, Tuple>),
+    PerReplicaset(HashMap<String, Rc<Vec<u8>>>),
 }
 
 /// The requests and the guard of the plan that a storage asks for after a
@@ -1154,20 +1153,20 @@ fn dql_requests(
         // The copy is cheap: the IR and the virtual tables are shared through `Rc`.
         let data_source = build_dql_protocol_for_top(ex_plan.clone(), top_id, sender_id)
             .map_err(|e| SbroadError::DispatchError(e.to_smolstr()))?;
-        let tuple = encode_dql_tuple(&data_source, request_id)?;
+        let message = encode_dql(&data_source, request_id)?;
         let guard = QueryMetaStorage::new().put(data_source, request_id)?;
 
         crate::error_injection!(block "BLOCK_SQL_DISPATCH_AFTER_PUT_META");
 
-        return Ok((Targets::Shared(tuple, replicasets_of(groups)), guard));
+        return Ok((Targets::Shared(message, replicasets_of(groups)), guard));
     }
 
     let rs_plan = prepare_rs_to_ir_map(&groups, ex_plan.clone(), top_id)?;
-    let mut tuples = HashMap::with_capacity(rs_plan.len());
+    let mut messages = HashMap::with_capacity(rs_plan.len());
     let mut exec_plan = None;
     for (rs, ex_plan) in rs_plan {
         let data_source = build_dql_protocol_for_top(ex_plan, top_id, sender_id)?;
-        tuples.insert(rs, encode_dql_tuple(&data_source, request_id)?);
+        messages.insert(rs, encode_dql(&data_source, request_id)?);
         exec_plan = Some(data_source);
     }
     let Some(exec_plan) = exec_plan else {
@@ -1176,7 +1175,7 @@ fn dql_requests(
         )));
     };
     let guard = QueryMetaStorage::new().put(exec_plan, request_id)?;
-    Ok((Targets::PerReplicaset(tuples), guard))
+    Ok((Targets::PerReplicaset(messages), guard))
 }
 
 fn dml_requests(
@@ -1190,24 +1189,24 @@ fn dml_requests(
     let request_id = request_id.as_str();
     if !custom {
         let request = build_dml_request(Cow::Borrowed(ex_plan), top_id)?;
-        let (tuple, plan) = request.into_message(request_id)?;
+        let (message, plan) = request.into_message(request_id)?;
         return Ok((
-            Targets::Shared(tuple, replicasets_of(groups)),
+            Targets::Shared(message, replicasets_of(groups)),
             put_query_meta(plan, request_id)?,
         ));
     }
 
     let rs_plan = prepare_rs_to_ir_map(&groups, ex_plan.clone(), top_id)?;
-    let mut tuples = HashMap::with_capacity(rs_plan.len());
+    let mut messages = HashMap::with_capacity(rs_plan.len());
     let mut plan = None;
     for (rs, ex_plan) in rs_plan {
         let request = build_dml_request(Cow::Owned(ex_plan), top_id)?;
-        let (tuple, rs_plan) = request.into_message(request_id)?;
-        tuples.insert(rs, tuple);
+        let (message, rs_plan) = request.into_message(request_id)?;
+        messages.insert(rs, message);
         plan = rs_plan;
     }
     Ok((
-        Targets::PerReplicaset(tuples),
+        Targets::PerReplicaset(messages),
         put_query_meta(plan, request_id)?,
     ))
 }
@@ -1227,8 +1226,8 @@ fn send(
     mut write_rows: impl FnMut(&str, TupleIter) -> SqlResult<()>,
 ) -> SqlResult<u64> {
     let all_replicasets;
-    let requests: Vec<(&str, &Tuple)> = match targets {
-        Targets::Shared(tuple, replicasets) => {
+    let requests: Vec<(&str, &Rc<Vec<u8>>)> = match targets {
+        Targets::Shared(message, replicasets) => {
             let replicasets = if replicasets.is_empty() {
                 all_replicasets = replicasets_from_tier(&sql_lua_state(), tier).map_err(|e| {
                     SbroadError::DispatchError(format_smolstr!(
@@ -1239,11 +1238,14 @@ fn send(
             } else {
                 replicasets
             };
-            replicasets.iter().map(|rs| (rs.as_str(), tuple)).collect()
+            replicasets
+                .iter()
+                .map(|rs| (rs.as_str(), message))
+                .collect()
         }
-        Targets::PerReplicaset(tuples) => tuples
+        Targets::PerReplicaset(messages) => messages
             .iter()
-            .map(|(rs, tuple)| (rs.as_str(), tuple))
+            .map(|(rs, message)| (rs.as_str(), message))
             .collect(),
     };
     let responses = remote_dispatch(&requests, timeout, tier, read_preference, do_two_step)?;
@@ -1372,13 +1374,10 @@ pub(crate) fn block_dispatch<'p>(
         ))
     })?;
 
-    let mut tb = TupleBuilder::rust_allocated();
-    write_block_packet(&mut tb, request_id, &data)
+    let mut message = Vec::new();
+    write_block_packet(&mut message, request_id, &data)
         .map_err(|e| SbroadError::DispatchError(e.to_smolstr()))?;
-    let tuple = tb
-        .into_tuple()
-        .map_err(|e| SbroadError::DispatchError(e.to_smolstr()))?;
-    let targets = Targets::Shared(tuple, replicasets_of(groups));
+    let targets = Targets::Shared(Rc::new(message), replicasets_of(groups));
     let mut row_count = 0;
     // Block cannot have any motions.
     send(
@@ -1610,7 +1609,9 @@ pub(crate) fn build_cache_miss_dql_packet(request_id: &str, plan_id: u64) -> Sql
         .map_err(|e| SbroadError::DispatchError(e.to_smolstr()))?;
 
     let packet = data_source.packet();
-    encode_tuple_with_reservation(|bc| packet.encode_into(bc), |tb| packet.encode_into(tb))
+    let message =
+        encode_with_reservation(|bc| packet.encode_into(bc), |buf| packet.encode_into(buf))?;
+    Tuple::try_from_slice(&message).map_err(|e| SbroadError::DispatchError(e.to_smolstr()))
 }
 
 fn row_len(ex_plan: &ExecutionPlan, top_id: NodeId) -> SqlResult<u32> {
@@ -1913,13 +1914,13 @@ mod tests {
     use ::tarantool::fiber::r#async::timeout::IntoTimeout as _;
     use sql::ir::options::ReadPreference::Leader;
 
-    /// The pool queues the arguments of `.proc_sql_execute` with the plan
-    /// tuple itself, not a copy, and encodes them in the usual form.
+    /// The pool queues the arguments of `.proc_sql_execute` with the message
+    /// itself, not a copy, and encodes them in the usual form.
     #[::tarantool::test]
     fn sql_execute_args_keep_the_plan() {
         let node = node::Node::for_tests();
         let pool = ConnectionPool::for_tests(node.storage.clone(), Default::default());
-        let plan = Tuple::new(&(1, "plan")).unwrap();
+        let plan = Rc::new(rmp_serde::to_vec(&(1, "plan")).unwrap());
         let args = SqlExecuteArgs {
             master_of: None,
             deadline: Instant::now_fiber().saturating_add(Duration::from_secs(2)),
@@ -1938,7 +1939,7 @@ mod tests {
         let RequestArgs::SqlExecute(args) = &request.args else {
             panic!("the arguments are encoded in advance");
         };
-        assert_eq!(args.data.as_ptr(), plan.as_ptr());
+        assert!(Rc::ptr_eq(&args.data, &plan));
 
         let mut encoded = Vec::new();
         request.args.write_tuple_data(&mut encoded).unwrap();
@@ -1958,7 +1959,7 @@ mod tests {
 
         let node = node::Node::for_tests();
         let mailbox = node.sql_pool.test_override.as_ref().unwrap();
-        let plan = Tuple::new(&(1,)).unwrap();
+        let plan = Rc::new(rmp_serde::to_vec(&(1,)).unwrap());
         let cases = [
             (
                 Err(Error::other("connection closed")),
@@ -2142,7 +2143,7 @@ mod tests {
     fn dispatch_stops_on_fiber_cancel() {
         let node = node::Node::for_tests();
         let mailbox = node.sql_pool.test_override.as_ref().unwrap();
-        let plan = Tuple::new(&(1,)).unwrap();
+        let plan = Rc::new(rmp_serde::to_vec(&(1,)).unwrap());
         for two_step in [false, true] {
             let dispatch = fiber::start({
                 let plan = plan.clone();
@@ -2209,7 +2210,7 @@ mod tests {
             rid: 7,
             sid: "sid",
             need_ref: false,
-            data: Tuple::new(&(1,)).unwrap(),
+            data: Rc::new(rmp_serde::to_vec(&(1,)).unwrap()),
         });
         let ref_add = RequestArgs::RefAdd(RefAddArgs {
             master_of: "rs".into(),
