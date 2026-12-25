@@ -1,26 +1,6 @@
 use rmp::decode::{RmpRead, ValueReadError};
 use rmp::Marker;
-use std::io::{Cursor, Error, Result, Write};
-
-#[derive(Default)]
-pub struct ByteCounter(usize);
-
-impl ByteCounter {
-    pub fn bytes(&self) -> usize {
-        self.0
-    }
-}
-
-impl Write for ByteCounter {
-    fn write(&mut self, buf: &[u8]) -> Result<usize> {
-        self.0 += buf.len();
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> Result<()> {
-        Ok(())
-    }
-}
+use std::io::{Cursor, Error, Result};
 
 pub fn skip_value(rd: &mut Cursor<&[u8]>) -> Result<()> {
     let marker = rmp::decode::read_marker(rd).map_err(|e| {

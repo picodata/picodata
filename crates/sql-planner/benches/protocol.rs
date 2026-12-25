@@ -1,7 +1,7 @@
 //! Encoding and decoding of the router-to-storage protocol messages.
 //!
-//! `encode/*` builds a message the way the router does: a counting pass to
-//! get the exact size, then a pass that writes into a buffer of that size.
+//! `encode/*` builds a message the way the router does, in one pass into a
+//! growing buffer.
 //! `decode/*` reads a message the way the storage does and visits each row.
 //!
 //! Run: cargo bench -p sql-planner --bench protocol
@@ -46,7 +46,6 @@ use sql_protocol::dml::insert::{DecodedInsertMaterializedPacket, DecodedInsertPa
 use sql_protocol::dml::update::{DecodedUpdateLocalPacket, DecodedUpdateSharedKeyPacket};
 use sql_protocol::dml::RawDmlPacket;
 use sql_protocol::dql::DecodedDqlPacket;
-use sql_protocol::msgpack::ByteCounter;
 
 /// The request id text of the packets, as the dispatch formats it.
 const REQUEST_ID: &str = "6f1c2c3e-8d4b-4f1a-9a57-3b2e6c1d0f42";
@@ -208,15 +207,11 @@ fn insert_local_data(count: usize) -> LocalInsertData<'static> {
     LocalInsertData::new(core, types, pattern, Box::leak(Box::new(dql)))
 }
 
-/// The two passes of `encode_tuple_with_reservation` in the dispatch code.
-/// The router writes into a `TupleBuilder` and then makes a tuple; this
-/// copy is not measured here.
+/// The same encoding as `encode_message` in the dispatch code.
 fn encode_insert(data: &TupleInsertData) -> Vec<u8> {
     let request_id = REQUEST_ID;
     let packet = data.packet();
-    let mut counter = ByteCounter::default();
-    packet.encode(&mut counter, request_id).unwrap();
-    let mut buf = Vec::with_capacity(counter.bytes());
+    let mut buf = Vec::with_capacity(512);
     packet.encode(&mut buf, request_id).unwrap();
     buf
 }
@@ -323,13 +318,11 @@ fn delete_filtered_data(count: usize) -> FilteredDeleteData<'static> {
     FilteredDeleteData::new(core, types, pattern, Box::leak(Box::new(dql)))
 }
 
-/// The same two passes as in `encode_insert`.
+/// The same encoding as in `encode_insert`.
 fn encode_insert_local(data: &LocalInsertData) -> Vec<u8> {
     let request_id = REQUEST_ID;
     let packet = data.packet();
-    let mut counter = ByteCounter::default();
-    packet.encode(&mut counter, request_id).unwrap();
-    let mut buf = Vec::with_capacity(counter.bytes());
+    let mut buf = Vec::with_capacity(512);
     packet.encode(&mut buf, request_id).unwrap();
     buf
 }
@@ -389,55 +382,45 @@ fn update_local_data(count: usize) -> LocalUpdateData<'static> {
     LocalUpdateData::new(core, types, pattern, Box::leak(Box::new(dql)))
 }
 
-/// The same two passes as in `encode_insert`.
+/// The same encoding as in `encode_insert`.
 fn encode_update_shared(data: &SharedUpdateData) -> Vec<u8> {
     let request_id = REQUEST_ID;
     let packet = data.packet();
-    let mut counter = ByteCounter::default();
-    packet.encode(&mut counter, request_id).unwrap();
-    let mut buf = Vec::with_capacity(counter.bytes());
+    let mut buf = Vec::with_capacity(512);
     packet.encode(&mut buf, request_id).unwrap();
     buf
 }
 
-/// The same two passes as in `encode_insert`.
+/// The same encoding as in `encode_insert`.
 fn encode_update_local(data: &LocalUpdateData) -> Vec<u8> {
     let request_id = REQUEST_ID;
     let packet = data.packet();
-    let mut counter = ByteCounter::default();
-    packet.encode(&mut counter, request_id).unwrap();
-    let mut buf = Vec::with_capacity(counter.bytes());
+    let mut buf = Vec::with_capacity(512);
     packet.encode(&mut buf, request_id).unwrap();
     buf
 }
 
-/// The same two passes as in `encode_insert`.
+/// The same encoding as in `encode_insert`.
 fn encode_dql(source: &DqlProtocol) -> Vec<u8> {
     let request_id = REQUEST_ID;
     let packet = source.packet();
-    let mut counter = ByteCounter::default();
-    packet.encode(&mut counter, request_id).unwrap();
-    let mut buf = Vec::with_capacity(counter.bytes());
+    let mut buf = Vec::with_capacity(512);
     packet.encode(&mut buf, request_id).unwrap();
     buf
 }
 
-/// The same two passes as in `encode_insert`.
+/// The same encoding as in `encode_insert`.
 fn encode_delete_full((request_id, packet): &(SmolStr, DeleteFullPacket)) -> Vec<u8> {
-    let mut counter = ByteCounter::default();
-    packet.encode(&mut counter, request_id).unwrap();
-    let mut buf = Vec::with_capacity(counter.bytes());
+    let mut buf = Vec::with_capacity(512);
     packet.encode(&mut buf, request_id).unwrap();
     buf
 }
 
-/// The same two passes as in `encode_insert`.
+/// The same encoding as in `encode_insert`.
 fn encode_delete(data: &FilteredDeleteData) -> Vec<u8> {
-    let mut counter = ByteCounter::default();
     let request_id = REQUEST_ID;
     let packet = data.packet();
-    packet.encode(&mut counter, request_id).unwrap();
-    let mut buf = Vec::with_capacity(counter.bytes());
+    let mut buf = Vec::with_capacity(512);
     packet.encode(&mut buf, request_id).unwrap();
     buf
 }

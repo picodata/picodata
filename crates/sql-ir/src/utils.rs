@@ -2,7 +2,6 @@ use smol_str::{format_smolstr, SmolStr};
 use std::cell::{RefCell, RefMut};
 use std::collections::HashMap;
 use std::hash::{BuildHasher, Hash, RandomState};
-use std::io::{Result, Write};
 use std::ops::DerefMut;
 use tarantool::fiber::mutex::MutexGuard as TMutexGuard;
 use tarantool::fiber::Mutex as TMutex;
@@ -73,27 +72,6 @@ impl<T> MutexLike<T> for RefCell<T> {
 
     fn lock(&self) -> Self::Guard<'_> {
         self.borrow_mut()
-    }
-}
-
-#[derive(Debug, Default)]
-pub struct ByteCounter(usize);
-
-impl ByteCounter {
-    #[must_use]
-    pub fn bytes(&self) -> usize {
-        self.0
-    }
-}
-
-impl Write for ByteCounter {
-    fn write(&mut self, buf: &[u8]) -> Result<usize> {
-        self.0 += buf.len();
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> Result<()> {
-        Ok(())
     }
 }
 

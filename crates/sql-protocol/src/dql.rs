@@ -3,9 +3,10 @@ use crate::error::ProtocolError;
 use crate::iterators::{MsgpackMapIterator, TupleIterator};
 use crate::message_type::write_request_header;
 use crate::message_type::MessageType::DQL;
-use crate::msgpack::{shift_pos, skip_values, ByteCounter};
+use crate::msgpack::{shift_pos, skip_values};
 use rmp::decode::{read_array_len, read_int, read_map_len, read_str_len, read_u64};
 use rmp::encode::{write_array_len, write_map_len, write_str, write_u64, write_uint};
+use rmp::Marker;
 use std::io::{Cursor, Write};
 use std::str::from_utf8;
 
@@ -13,31 +14,29 @@ impl<T, I, V, P> DqlPacket<T, I, V, P>
 where
     Self: MsgpackEncode,
 {
-    pub fn encode(&self, w: &mut impl Write, request_id: &str) -> Result<(), std::io::Error> {
+    pub fn encode(self, w: &mut Vec<u8>, request_id: &str) -> Result<(), std::io::Error> {
         write_request_header(w, DQL, request_id)?;
         self.encode_into(w)
     }
 }
 
-/// The iterators are cloned for each encoding, so that the router can make
-/// a pass to count the bytes and a pass to write them.
 impl<'a, T, I, V, R, P> MsgpackEncode for DqlPacket<T, I, V, P>
 where
-    T: ExactSizeIterator<Item = (u32, u64)> + Clone,
-    I: ExactSizeIterator<Item = ([u32; 2], u64)> + Clone,
-    V: ExactSizeIterator<Item = (&'a str, R)> + Clone,
+    T: ExactSizeIterator<Item = (u32, u64)>,
+    I: ExactSizeIterator<Item = ([u32; 2], u64)>,
+    V: ExactSizeIterator<Item = (&'a str, R)>,
     R: ExactSizeIterator,
     R::Item: MsgpackEncode,
     P: MsgpackEncode,
 {
-    fn encode_into(&self, w: &mut impl Write) -> std::io::Result<()> {
+    fn encode_into(self, w: &mut Vec<u8>) -> std::io::Result<()> {
         write_array_len(w, DQL_PACKET_FIELD_COUNT as u32)?;
-        write_schema_info(w, self.table_schema_info.clone())?;
-        write_index_schema_info(w, self.index_schema_info.clone())?;
+        write_schema_info(w, self.table_schema_info)?;
+        write_index_schema_info(w, self.index_schema_info)?;
         // A fixed-width integer: the decoder reads it with `read_u64`.
         write_u64(w, self.plan_id)?;
         write_uint(w, self.sender_id)?;
-        write_vtables(w, self.vtables.clone())?;
+        write_vtables(w, self.vtables)?;
         write_options(w, self.options)?;
         self.params.encode_into(w)
     }
@@ -72,7 +71,7 @@ pub(crate) fn write_index_schema_info(
 }
 
 pub(crate) fn write_vtables<'a>(
-    w: &mut impl Write,
+    w: &mut Vec<u8>,
     vtables: impl ExactSizeIterator<Item = (&'a str, impl ExactSizeIterator<Item = impl MsgpackEncode>)>,
 ) -> Result<(), std::io::Error> {
     write_map_len(w, vtables.len() as u32)?;
@@ -85,15 +84,18 @@ pub(crate) fn write_vtables<'a>(
     Ok(())
 }
 pub(crate) fn write_tuples(
-    w: &mut impl Write,
+    w: &mut Vec<u8>,
     tuples: impl ExactSizeIterator<Item = impl MsgpackEncode>,
 ) -> Result<(), std::io::Error> {
     write_array_len(w, tuples.len() as u32)?;
     for tuple in tuples {
-        let mut tuple_counter = ByteCounter::default();
-        tuple.encode_into(&mut tuple_counter)?;
-        rmp::encode::write_bin_len(w, tuple_counter.bytes() as u32)?;
+        // The length is known only after the row is encoded, so its header has
+        // a fixed width. A reader accepts a `bin` header of any width.
+        w.extend_from_slice(&[Marker::Bin32.to_u8(), 0, 0, 0, 0]);
+        let start = w.len();
         tuple.encode_into(w)?;
+        let len = u32::try_from(w.len() - start).map_err(std::io::Error::other)?;
+        w[start - 4..start].copy_from_slice(&len.to_be_bytes());
     }
 
     Ok(())
@@ -219,21 +221,20 @@ pub(crate) fn get_options(raw_payload: &mut Cursor<&[u8]>) -> Result<DQLOptions,
     })
 }
 
-/// The iterators are cloned for each encoding, as in [`DqlPacket`].
 impl<'a, T, I, M, C> MsgpackEncode for DqlCacheMissPacket<'a, T, I, M>
 where
-    T: ExactSizeIterator<Item = (u32, u64)> + Clone,
-    I: ExactSizeIterator<Item = ([u32; 2], u64)> + Clone,
-    M: ExactSizeIterator<Item = (&'a str, C, &'a [usize])> + Clone,
+    T: ExactSizeIterator<Item = (u32, u64)>,
+    I: ExactSizeIterator<Item = ([u32; 2], u64)>,
+    M: ExactSizeIterator<Item = (&'a str, C, &'a [usize])>,
     C: ExactSizeIterator<Item = (&'a str, ColumnType)>,
 {
-    fn encode_into(&self, w: &mut impl Write) -> std::io::Result<()> {
+    fn encode_into(self, w: &mut Vec<u8>) -> std::io::Result<()> {
         write_array_len(w, DQL_CACHE_MISS_PACKET_FIELD_COUNT as u32)?;
-        write_schema_info(w, self.table_schema_info.clone())?;
-        write_index_schema_info(w, self.index_schema_info.clone())?;
+        write_schema_info(w, self.table_schema_info)?;
+        write_index_schema_info(w, self.index_schema_info)?;
 
         write_map_len(w, self.vtables_metadata.len() as u32)?;
-        for (key, columns, temp_table_key) in self.vtables_metadata.clone() {
+        for (key, columns, temp_table_key) in self.vtables_metadata {
             write_str(w, key)?;
             write_array_len(w, columns.len() as u32)?;
             let mut key_columns = 0;
@@ -390,7 +391,7 @@ mod tests {
         let mut writer = Vec::new();
 
         data.packet().encode(&mut writer, &data.request_id).unwrap();
-        let expected: &[u8] = b"\x93\xd9$14e84334-71df-4e69-8c85-dc2707a390c6\x00\x97\x81\x0c\xcc\x8a\x81\x92\x0c\x0c\xcc\x8a\xcfI\x10 \x84\xb0h\xbbw\x2a\x81\xaa_tmp_1302_\x92\xc4\x05\x94\x01\x02\x03\x00\xc4\x05\x94\x03\x02\x01\x01\x92{\xcd\x01\xc8\x93\xcc\x8a{\xcd\x01\xb0";
+        let expected: &[u8] = b"\x93\xd9$14e84334-71df-4e69-8c85-dc2707a390c6\x00\x97\x81\x0c\xcc\x8a\x81\x92\x0c\x0c\xcc\x8a\xcfI\x10 \x84\xb0h\xbbw\x2a\x81\xaa_tmp_1302_\x92\xc6\x00\x00\x00\x05\x94\x01\x02\x03\x00\xc6\x00\x00\x00\x05\x94\x03\x02\x01\x01\x92{\xcd\x01\xc8\x93\xcc\x8a{\xcd\x01\xb0";
 
         assert_eq!(writer, expected);
     }
@@ -423,16 +424,12 @@ mod tests {
             .set_sql("select * from _tmp_1302_;".to_string())
             .build();
 
-        // The router counts the bytes and then writes them, from one packet.
         let packet = data.cache_miss_packet();
-        let mut counter = ByteCounter::default();
-        packet.encode_into(&mut counter).unwrap();
         let mut writer = Vec::new();
         packet.encode_into(&mut writer).unwrap();
         // Column a is the second in the key, b the first.
         let expected: &[u8] = b"\x94\x81\x0c\xcc\x8a\x81\x92\x0c\x0c\xcc\x8a\x81\xaa_tmp_1302_\x92\x93\xa1a\x05\x01\x93\xa1b\x05\x00\xb9select * from _tmp_1302_;";
         assert_eq!(writer, expected);
-        assert_eq!(counter.bytes(), expected.len());
         assert_eq!(temp_table_key(expected).unwrap(), [1, 0]);
     }
 

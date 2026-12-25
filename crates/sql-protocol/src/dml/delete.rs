@@ -7,7 +7,6 @@ use crate::error::ProtocolError;
 use crate::iterators::MsgpackArrayIterator;
 use rmp::decode::read_int;
 use rmp::encode::{write_array_len, write_uint};
-use std::io::Write;
 
 /// A DELETE without a filter: the storage deletes all rows of the table
 /// with a cached statement.
@@ -20,7 +19,7 @@ pub struct DeleteFullPacket {
 }
 
 impl DeleteFullPacket {
-    pub fn encode(&self, w: &mut impl Write, request_id: &str) -> Result<(), std::io::Error> {
+    pub fn encode(self, w: &mut Vec<u8>, request_id: &str) -> Result<(), std::io::Error> {
         write_dml_header(w, Delete, request_id)?;
         self.encode_into(w)
     }
@@ -38,7 +37,7 @@ impl DeleteFullPacket {
 }
 
 impl MsgpackEncode for DeleteFullPacket {
-    fn encode_into(&self, w: &mut impl Write) -> std::io::Result<()> {
+    fn encode_into(self, w: &mut Vec<u8>) -> std::io::Result<()> {
         write_array_len(w, DELETE_FULL_FIELD_COUNT as u32)?;
         write_uint(w, self.table_id as u64)?;
         write_uint(w, self.table_version)?;
@@ -55,7 +54,6 @@ const DELETE_FULL_FIELD_COUNT: usize = 4;
 /// Like [`crate::dql_encoder::DqlPacket`], it is generic over its fields:
 /// the router gives iterators over its plan, the storage gets cursors over
 /// the received message, see [`DecodedDeleteFilteredPacket`].
-#[derive(Clone)]
 pub struct DeleteFilteredPacket<C, B, D> {
     pub table_id: u32,
     pub table_version: u64,
@@ -69,26 +67,24 @@ impl<C, B, D> DeleteFilteredPacket<C, B, D>
 where
     Self: MsgpackEncode,
 {
-    pub fn encode(&self, w: &mut impl Write, request_id: &str) -> Result<(), std::io::Error> {
+    pub fn encode(self, w: &mut Vec<u8>, request_id: &str) -> Result<(), std::io::Error> {
         write_dml_with_sql_header(w, Delete, request_id)?;
         self.encode_into(w)
     }
 }
 
-/// The column types are cloned for each encoding, as in
-/// [`crate::dql_encoder::DqlPacket`].
 impl<C, B, D> MsgpackEncode for DeleteFilteredPacket<C, B, D>
 where
-    C: ExactSizeIterator<Item = ColumnType> + Clone,
+    C: ExactSizeIterator<Item = ColumnType>,
     B: MsgpackEncode,
     D: MsgpackEncode,
 {
-    fn encode_into(&self, w: &mut impl Write) -> std::io::Result<()> {
+    fn encode_into(self, w: &mut Vec<u8>) -> std::io::Result<()> {
         write_array_len(w, DELETE_FILTERED_FIELD_COUNT as u32)?;
         write_uint(w, self.table_id as u64)?;
         write_uint(w, self.table_version)?;
 
-        write_column_types(w, self.column_types.clone())?;
+        write_column_types(w, self.column_types)?;
 
         self.builder.encode_into(w)?;
         self.dql.encode_into(w)
@@ -184,7 +180,7 @@ mod tests {
         };
 
         let expected: &[u8] =
-            b"\x93\xd9$d3763996-6d21-418d-987f-d7349d034da9\x02\x92\x02\x95\xcc\x80\x01\x91\x05\x92\x0c\x0e\x97\x81\x0c\xcc\x8a\x81\x92\x0c\x0c\xcc\x8a\xcf\xc5\x8e\xfc\xb9\x15\xb0\x8b\x1f*\x81\xaa_tmp_1302_\x92\xc4\x05\x94\x01\x02\x03\x00\xc4\x05\x94\x03\x02\x01\x01\x92{\xcd\x01\xc8\x93\xcc\x8a{\xcd\x01\xb0";
+            b"\x93\xd9$d3763996-6d21-418d-987f-d7349d034da9\x02\x92\x02\x95\xcc\x80\x01\x91\x05\x92\x0c\x0e\x97\x81\x0c\xcc\x8a\x81\x92\x0c\x0c\xcc\x8a\xcf\xc5\x8e\xfc\xb9\x15\xb0\x8b\x1f*\x81\xaa_tmp_1302_\x92\xc6\x00\x00\x00\x05\x94\x01\x02\x03\x00\xc6\x00\x00\x00\x05\x94\x03\x02\x01\x01\x92{\xcd\x01\xc8\x93\xcc\x8a{\xcd\x01\xb0";
         let mut actual = Vec::new();
 
         packet.encode(&mut actual, REQUEST_ID).unwrap();

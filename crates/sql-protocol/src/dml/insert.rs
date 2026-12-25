@@ -7,7 +7,7 @@ use crate::error::ProtocolError;
 use crate::iterators::{MsgpackArrayIterator, TupleIterator};
 use rmp::decode::read_pfix;
 use rmp::encode::{write_array_len, write_pfix, write_uint};
-use std::io::{Cursor, Write};
+use std::io::Cursor;
 
 #[derive(Copy, Clone, PartialEq, Debug)]
 #[repr(u8)]
@@ -42,7 +42,6 @@ fn get_conflict_policy(raw_payload: &mut Cursor<&[u8]>) -> Result<ConflictPolicy
 /// Like [`crate::dql_encoder::DqlPacket`], it is generic over its fields:
 /// the router gives an iterator over its virtual table, the storage gets a
 /// cursor over the received message, see [`DecodedInsertPacket`].
-#[derive(Clone)]
 pub struct InsertPacket<T> {
     pub table_id: u32,
     pub table_version: u64,
@@ -55,25 +54,23 @@ impl<T> InsertPacket<T>
 where
     Self: MsgpackEncode,
 {
-    pub fn encode(&self, w: &mut impl Write, request_id: &str) -> Result<(), std::io::Error> {
+    pub fn encode(self, w: &mut Vec<u8>, request_id: &str) -> Result<(), std::io::Error> {
         write_dml_header(w, Insert, request_id)?;
         self.encode_into(w)
     }
 }
 
-/// The tuples are cloned for each encoding, as in
-/// [`crate::dql_encoder::DqlPacket`].
 impl<T> MsgpackEncode for InsertPacket<T>
 where
-    T: ExactSizeIterator + Clone,
+    T: ExactSizeIterator,
     T::Item: MsgpackEncode,
 {
-    fn encode_into(&self, w: &mut impl Write) -> std::io::Result<()> {
+    fn encode_into(self, w: &mut Vec<u8>) -> std::io::Result<()> {
         write_array_len(w, INSERT_FIELD_COUNT as u32)?;
         write_uint(w, self.table_id as u64)?;
         write_uint(w, self.table_version)?;
         write_pfix(w, self.conflict_policy as u8)?;
-        write_tuples(w, self.tuples.clone())
+        write_tuples(w, self.tuples)
     }
 }
 
@@ -99,7 +96,6 @@ impl<'a> DecodedInsertPacket<'a> {
 ///
 /// It is generic over its fields, as [`InsertPacket`] is, see
 /// [`DecodedInsertMaterializedPacket`].
-#[derive(Clone)]
 pub struct InsertMaterializedPacket<C, B, D> {
     pub table_id: u32,
     pub table_version: u64,
@@ -115,27 +111,25 @@ impl<C, B, D> InsertMaterializedPacket<C, B, D>
 where
     Self: MsgpackEncode,
 {
-    pub fn encode(&self, w: &mut impl Write, request_id: &str) -> Result<(), std::io::Error> {
+    pub fn encode(self, w: &mut Vec<u8>, request_id: &str) -> Result<(), std::io::Error> {
         write_dml_with_sql_header(w, Insert, request_id)?;
         self.encode_into(w)
     }
 }
 
-/// The column types are cloned for each encoding, as in
-/// [`crate::dql_encoder::DqlPacket`].
 impl<C, B, D> MsgpackEncode for InsertMaterializedPacket<C, B, D>
 where
-    C: ExactSizeIterator<Item = ColumnType> + Clone,
+    C: ExactSizeIterator<Item = ColumnType>,
     B: MsgpackEncode,
     D: MsgpackEncode,
 {
-    fn encode_into(&self, w: &mut impl Write) -> std::io::Result<()> {
+    fn encode_into(self, w: &mut Vec<u8>) -> std::io::Result<()> {
         write_array_len(w, INSERT_MATERIALIZED_FIELD_COUNT as u32)?;
         write_uint(w, self.table_id as u64)?;
         write_uint(w, self.table_version)?;
         write_pfix(w, self.conflict_policy as u8)?;
 
-        write_column_types(w, self.column_types.clone())?;
+        write_column_types(w, self.column_types)?;
 
         self.builder.encode_into(w)?;
         self.dql.encode_into(w)
@@ -186,7 +180,7 @@ mod tests {
         };
 
         let expected: &[u8] =
-            b"\x93\xd9$d3763996-6d21-418d-987f-d7349d034da9\x01\x92\x00\x94\xcc\x80\x01\x01\x92\xc4\x03\x92\x01\x02\xc4\x03\x92\x03\x04";
+            b"\x93\xd9$d3763996-6d21-418d-987f-d7349d034da9\x01\x92\x00\x94\xcc\x80\x01\x01\x92\xc6\x00\x00\x00\x03\x92\x01\x02\xc6\x00\x00\x00\x03\x92\x03\x04";
         let mut actual = Vec::new();
 
         packet.encode(&mut actual, REQUEST_ID).unwrap();
@@ -225,7 +219,7 @@ mod tests {
         };
 
         let expected: &[u8] =
-            b"\x93\xd9$d3763996-6d21-418d-987f-d7349d034da9\x02\x92\x00\x96\xcc\x80\x01\x01\x92\x05\x02\x92\x0c\x0e\x97\x81\x0c\xcc\x8a\x81\x92\x0c\x0c\xcc\x8a\xcf\xc5\x8e\xfc\xb9\x15\xb0\x8b\x1f*\x81\xaa_tmp_1302_\x92\xc4\x05\x94\x01\x02\x03\x00\xc4\x05\x94\x03\x02\x01\x01\x92{\xcd\x01\xc8\x93\xcc\x8a{\xcd\x01\xb0";
+            b"\x93\xd9$d3763996-6d21-418d-987f-d7349d034da9\x02\x92\x00\x96\xcc\x80\x01\x01\x92\x05\x02\x92\x0c\x0e\x97\x81\x0c\xcc\x8a\x81\x92\x0c\x0c\xcc\x8a\xcf\xc5\x8e\xfc\xb9\x15\xb0\x8b\x1f*\x81\xaa_tmp_1302_\x92\xc6\x00\x00\x00\x05\x94\x01\x02\x03\x00\xc6\x00\x00\x00\x05\x94\x03\x02\x01\x01\x92{\xcd\x01\xc8\x93\xcc\x8a{\xcd\x01\xb0";
         let mut actual = Vec::new();
 
         packet.encode(&mut actual, REQUEST_ID).unwrap();

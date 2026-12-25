@@ -47,7 +47,6 @@ use sql::ir::operator::UpdateStrategy;
 use sql::ir::options::ReadPreference;
 use sql::ir::transformation::redistribution::MotionPolicy;
 use sql::ir::Plan;
-use sql::utils::ByteCounter;
 use sql_protocol::block::write_block_packet;
 use sql_protocol::decode::{execute_read_response, SqlExecute, TupleIter};
 use sql_protocol::dml::delete::DeleteFullPacket;
@@ -170,17 +169,11 @@ impl QueryMetaStorage {
     }
 }
 
-/// `byte_len` and `write` must write the same bytes.
-fn encode_with_reservation(
-    byte_len: impl FnOnce(&mut ByteCounter) -> IoResult<()>,
-    write: impl FnOnce(&mut Vec<u8>) -> IoResult<()>,
-) -> SqlResult<Rc<Vec<u8>>> {
-    let mut bc = ByteCounter::default();
-    byte_len(&mut bc).map_err(|e| SbroadError::DispatchError(e.to_smolstr()))?;
-
-    let mut buf = Vec::with_capacity(bc.bytes());
-    write(&mut buf).map_err(|e| SbroadError::DispatchError(e.to_smolstr()))?;
-    Ok(Rc::new(buf))
+fn encode_message(encode: impl FnOnce(&mut Vec<u8>) -> IoResult<()>) -> SqlResult<Rc<Vec<u8>>> {
+    // Large enough for a statement without motions, which is the usual one.
+    let mut message = Vec::with_capacity(512);
+    encode(&mut message).map_err(dispatch_error)?;
+    Ok(Rc::new(message))
 }
 
 fn local_sender_id() -> SqlResult<u64> {
@@ -190,11 +183,7 @@ fn local_sender_id() -> SqlResult<u64> {
 }
 
 fn encode_dql(dql: &DqlProtocol, request_id: &str) -> SqlResult<Rc<Vec<u8>>> {
-    let packet = dql.packet();
-    encode_with_reservation(
-        |bc| packet.encode(bc, request_id),
-        |buf| packet.encode(buf, request_id),
-    )
+    encode_message(|buf| dql.packet().encode(buf, request_id))
 }
 
 fn put_query_meta(plan: Option<DqlProtocol>, request_id: &str) -> SqlResult<Option<CacheGuard>> {
@@ -862,11 +851,7 @@ impl DmlRequest {
                 plan,
             } => {
                 let data = FilteredDeleteData::new(core, types, pattern, &plan);
-                let packet = data.packet();
-                let message = encode_with_reservation(
-                    |bc| packet.encode(bc, request_id),
-                    |buf| packet.encode(buf, request_id),
-                )?;
+                let message = encode_message(|buf| data.packet().encode(buf, request_id))?;
                 Ok((message, Some(plan)))
             }
             Self::DeleteFull {
@@ -880,10 +865,7 @@ impl DmlRequest {
                     plan_id,
                     options,
                 };
-                let message = encode_with_reservation(
-                    |bc| packet.encode(bc, request_id),
-                    |buf| packet.encode(buf, request_id),
-                )?;
+                let message = encode_message(|buf| packet.encode(buf, request_id))?;
                 Ok((message, None))
             }
             Self::Insert {
@@ -892,11 +874,7 @@ impl DmlRequest {
                 pattern,
             } => {
                 let data = TupleInsertData::new(core, vtable, pattern);
-                let packet = data.packet();
-                let message = encode_with_reservation(
-                    |bc| packet.encode(bc, request_id),
-                    |buf| packet.encode(buf, request_id),
-                )?;
+                let message = encode_message(|buf| data.packet().encode(buf, request_id))?;
                 Ok((message, None))
             }
             Self::InsertLocal {
@@ -906,11 +884,7 @@ impl DmlRequest {
                 plan,
             } => {
                 let data = LocalInsertData::new(core, types, pattern, &plan);
-                let packet = data.packet();
-                let message = encode_with_reservation(
-                    |bc| packet.encode(bc, request_id),
-                    |buf| packet.encode(buf, request_id),
-                )?;
+                let message = encode_message(|buf| data.packet().encode(buf, request_id))?;
                 Ok((message, Some(plan)))
             }
             Self::UpdateShared {
@@ -920,11 +894,7 @@ impl DmlRequest {
                 pattern,
             } => {
                 let data = SharedUpdateData::new(core, delete_tuple_len, vtable, pattern);
-                let packet = data.packet();
-                let message = encode_with_reservation(
-                    |bc| packet.encode(bc, request_id),
-                    |buf| packet.encode(buf, request_id),
-                )?;
+                let message = encode_message(|buf| data.packet().encode(buf, request_id))?;
                 Ok((message, None))
             }
             Self::UpdateLocal {
@@ -934,11 +904,7 @@ impl DmlRequest {
                 plan,
             } => {
                 let data = LocalUpdateData::new(core, types, pattern, &plan);
-                let packet = data.packet();
-                let message = encode_with_reservation(
-                    |bc| packet.encode(bc, request_id),
-                    |buf| packet.encode(buf, request_id),
-                )?;
+                let message = encode_message(|buf| data.packet().encode(buf, request_id))?;
                 Ok((message, Some(plan)))
             }
         }
@@ -1374,10 +1340,8 @@ pub(crate) fn block_dispatch<'p>(
         ))
     })?;
 
-    let mut message = Vec::new();
-    write_block_packet(&mut message, request_id, &data)
-        .map_err(|e| SbroadError::DispatchError(e.to_smolstr()))?;
-    let targets = Targets::Shared(Rc::new(message), replicasets_of(groups));
+    let message = encode_message(|buf| write_block_packet(buf, request_id, &data))?;
+    let targets = Targets::Shared(message, replicasets_of(groups));
     let mut row_count = 0;
     // Block cannot have any motions.
     send(
@@ -1608,10 +1572,8 @@ pub(crate) fn build_cache_miss_dql_packet(request_id: &str, plan_id: u64) -> Sql
         .as_ref()
         .map_err(|e| SbroadError::DispatchError(e.to_smolstr()))?;
 
-    let packet = data_source.packet();
-    let message =
-        encode_with_reservation(|bc| packet.encode_into(bc), |buf| packet.encode_into(buf))?;
-    Tuple::try_from_slice(&message).map_err(|e| SbroadError::DispatchError(e.to_smolstr()))
+    let message = encode_message(|buf| data_source.packet().encode_into(buf))?;
+    Tuple::try_from_slice(&message).map_err(dispatch_error)
 }
 
 fn row_len(ex_plan: &ExecutionPlan, top_id: NodeId) -> SqlResult<u32> {

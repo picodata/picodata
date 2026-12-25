@@ -113,7 +113,7 @@ impl<'e> VirtualTableTupleEncoder<'e> {
 }
 
 impl MsgpackEncode for VirtualTableTupleEncoder<'_> {
-    fn encode_into(&self, w: &mut impl Write) -> IoResult<()> {
+    fn encode_into(self, w: &mut Vec<u8>) -> IoResult<()> {
         write_array_len(w, (self.tuple.len() + 1) as u32)?;
         for elem in self.tuple {
             elem.encode(w, &msgpack::Context::DEFAULT)

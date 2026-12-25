@@ -19,7 +19,6 @@ use sql_protocol::dql_encoder::{
     ColumnType, DQLOptions, DqlCacheMissPacket, DqlPacket, MsgpackEncode,
 };
 use std::collections::{hash_map, HashMap, HashSet};
-use std::io::Write;
 use std::iter::Enumerate;
 use std::ops::Not;
 use std::rc::Rc;
@@ -46,7 +45,7 @@ where
 }
 
 impl<V: Encode> MsgpackEncode for ArrayMsgpackEncoder<'_, V> {
-    fn encode_into(&self, w: &mut impl Write) -> std::io::Result<()> {
+    fn encode_into(self, w: &mut Vec<u8>) -> std::io::Result<()> {
         self.data
             .encode(w, &Context::DEFAULT)
             .map_err(std::io::Error::other)
@@ -75,7 +74,6 @@ pub type DqlProtocolPacket<'a> = DqlPacket<
 >;
 
 /// The entries of a schema version map of the plan.
-#[derive(Clone)]
 pub struct Versions<'a, K>(hash_map::Iter<'a, K, u64>);
 
 impl<K: Copy> Iterator for Versions<'_, K> {
@@ -94,7 +92,6 @@ impl<K: Copy> Iterator for Versions<'_, K> {
 impl<K: Copy> ExactSizeIterator for Versions<'_, K> {}
 
 /// The virtual tables of a DQL message with their rows.
-#[derive(Clone)]
 pub struct VTables<'a>(hash_map::Iter<'a, SmolStr, Rc<VirtualTable>>);
 
 impl<'a> Iterator for VTables<'a> {
@@ -115,7 +112,6 @@ impl<'a> Iterator for VTables<'a> {
 impl ExactSizeIterator for VTables<'_> {}
 
 /// The rows of a virtual table in a DQL message, numbered by their position.
-#[derive(Clone)]
 pub struct VTableRows<'a>(Enumerate<slice::Iter<'a, VTableTuple>>);
 
 impl<'a> Iterator for VTableRows<'a> {
@@ -180,7 +176,7 @@ impl DqlProtocol {
     }
 
     /// The protocol message for this DQL. It borrows the virtual tables and
-    /// the parameters, so the message can be encoded more than one time.
+    /// the parameters.
     pub fn packet(&self) -> DqlProtocolPacket<'_> {
         DqlPacket {
             table_schema_info: self.table_schema_info(),
@@ -241,8 +237,7 @@ impl<'a> FilteredDeleteData<'a> {
         }
     }
 
-    /// The protocol message for this delete. It borrows the data, so the
-    /// message can be encoded more than one time.
+    /// The protocol message for this delete. It borrows the data.
     pub fn packet(&self) -> DeleteFilteredProtocolPacket<'_> {
         DeleteFilteredPacket {
             table_id: self.core.space_id,
@@ -260,7 +255,6 @@ pub type DeleteFilteredProtocolPacket<'a> = DeleteFilteredPacket<
     DqlProtocolPacket<'a>,
 >;
 
-#[derive(Clone)]
 pub struct ColumnTypes<'a>(slice::Iter<'a, Column>);
 
 impl Iterator for ColumnTypes<'_> {
@@ -303,11 +297,10 @@ impl TupleInsertData {
         }
     }
 
-    /// The protocol message for this insert. It borrows the data, so the
-    /// message can be encoded more than one time.
+    /// The protocol message for this insert. It borrows the data.
     pub fn packet(
         &self,
-    ) -> InsertPacket<impl ExactSizeIterator<Item = impl MsgpackEncode + '_> + Clone + '_> {
+    ) -> InsertPacket<impl ExactSizeIterator<Item = impl MsgpackEncode + '_> + '_> {
         let tuples = self
             .vtable
             .get_tuples()
@@ -323,7 +316,6 @@ impl TupleInsertData {
     }
 }
 
-#[derive(Clone)]
 struct VTableTupleIterator<I, V>
 where
     I: Iterator<Item = V>,
@@ -375,7 +367,6 @@ where
 }
 
 /// Helper for encoding tuples into msgpack for insert operation
-#[derive(Clone)]
 struct InsertTupleEncoder<'t> {
     tuple: &'t VTableTuple,
     pattern: &'t TupleBuilderPattern,
@@ -397,7 +388,7 @@ impl<'t> InsertTupleEncoder<'t> {
 }
 
 impl MsgpackEncode for InsertTupleEncoder<'_> {
-    fn encode_into(&self, w: &mut impl Write) -> std::io::Result<()> {
+    fn encode_into(self, w: &mut Vec<u8>) -> std::io::Result<()> {
         write_array_len(w, self.pattern.len() as u32)?;
         write_insert_args(self.tuple, self.pattern, self.bucket_id.as_ref(), w)
             .map_err(|e| std::io::Error::other(format!("failed to build insert args: {e}")))?;
@@ -430,8 +421,7 @@ impl<'a> LocalInsertData<'a> {
         }
     }
 
-    /// The protocol message for this insert. It borrows the data, so the
-    /// message can be encoded more than one time.
+    /// The protocol message for this insert. It borrows the data.
     pub fn packet(&self) -> InsertMaterializedProtocolPacket<'_> {
         InsertMaterializedPacket {
             table_id: self.core.space_id,
@@ -498,13 +488,12 @@ impl SharedUpdateData {
         }
     }
 
-    /// The protocol message for this update. It borrows the data, so the
-    /// message can be encoded more than one time.
+    /// The protocol message for this update. It borrows the data.
     pub fn packet(
         &self,
     ) -> UpdateSharedKeyPacket<
-        impl ExactSizeIterator<Item = impl MsgpackEncode + '_> + Clone + '_,
-        impl ExactSizeIterator<Item = impl MsgpackEncode + '_> + Clone + '_,
+        impl ExactSizeIterator<Item = impl MsgpackEncode + '_> + '_,
+        impl ExactSizeIterator<Item = impl MsgpackEncode + '_> + '_,
     > {
         let del_tuples = self.del_index.iter().map(|i| {
             let tuple = self.vtable.get_tuples().get(*i).expect("should be present");
@@ -534,7 +523,6 @@ impl SharedUpdateData {
 }
 
 /// Helper for encoding tuples into msgpack for update operation
-#[derive(Clone)]
 struct UpdateTupleEncoder<'a> {
     tuple: &'a VTableTuple,
     pattern: &'a TupleBuilderPattern,
@@ -552,7 +540,7 @@ impl<'a> UpdateTupleEncoder<'a> {
 }
 
 impl MsgpackEncode for UpdateTupleEncoder<'_> {
-    fn encode_into(&self, w: &mut impl Write) -> std::io::Result<()> {
+    fn encode_into(self, w: &mut Vec<u8>) -> std::io::Result<()> {
         write_array_len(w, self.pattern.len() as u32)?;
         crate::executor::engine::helpers::write_shared_update_args(
             self.tuple,
@@ -593,8 +581,7 @@ impl<'a> LocalUpdateData<'a> {
         }
     }
 
-    /// The protocol message for this update. It borrows the data, so the
-    /// message can be encoded more than one time.
+    /// The protocol message for this update. It borrows the data.
     pub fn packet(&self) -> UpdateLocalProtocolPacket<'_> {
         UpdateLocalPacket {
             table_id: self.core.space_id,
@@ -663,8 +650,8 @@ impl TryFrom<&DqlProtocol> for ExecutionCacheMissData {
 }
 
 impl ExecutionCacheMissData {
-    /// The protocol message for this cache-miss response. It borrows the
-    /// data, so the message can be encoded more than one time.
+    /// The protocol message for this cache-miss response. It borrows
+    /// the data.
     #[allow(clippy::type_complexity)]
     pub fn packet(
         &self,
@@ -678,8 +665,7 @@ impl ExecutionCacheMissData {
                     impl ExactSizeIterator<Item = (&str, ColumnType)>,
                     &[usize],
                 ),
-            > + Clone
-            + '_,
+            > + '_,
     > {
         let versions = &self.schema_info;
         DqlCacheMissPacket {

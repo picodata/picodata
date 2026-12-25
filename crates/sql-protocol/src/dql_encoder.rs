@@ -1,6 +1,8 @@
 /// Adapter trait for encoding data into msgpack format
 pub trait MsgpackEncode {
-    fn encode_into(&self, w: &mut impl std::io::Write) -> std::io::Result<()>;
+    /// Appends the encoded data to `w`. Not to any `Write`: the length of a
+    /// row is written in front of the row after the row is encoded.
+    fn encode_into(self, w: &mut Vec<u8>) -> std::io::Result<()>;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,7 +58,6 @@ pub struct DQLOptions {
 /// gets cursors over the received message, see
 /// [`crate::dql::DecodedDqlPacket`]. Only the maps and the rows are read
 /// lazily; `decode` reads the other fields at once.
-#[derive(Clone)]
 pub struct DqlPacket<T, I, V, P> {
     /// Versions of the tables the statement reads, by table id.
     pub table_schema_info: T,
@@ -76,7 +77,6 @@ pub struct DqlPacket<T, I, V, P> {
 /// Like [`DqlPacket`], it is generic over its maps: the router gives
 /// iterators over its plan, the storage gets cursors over the received
 /// message, see [`crate::dql::DecodedDqlCacheMissPacket`].
-#[derive(Clone)]
 pub struct DqlCacheMissPacket<'a, T, I, M> {
     pub table_schema_info: T,
     pub index_schema_info: I,
@@ -91,7 +91,6 @@ pub(crate) mod test {
     use super::*;
     use crate::dql::DecodedDqlPacket;
     use std::collections::HashMap;
-    use std::io::Write;
 
     pub(crate) struct TestUintArrayEncoder<'e> {
         data: &'e [u64],
@@ -104,7 +103,7 @@ pub(crate) mod test {
     }
 
     impl MsgpackEncode for TestUintArrayEncoder<'_> {
-        fn encode_into(&self, w: &mut impl Write) -> std::io::Result<()> {
+        fn encode_into(self, w: &mut Vec<u8>) -> std::io::Result<()> {
             rmp::encode::write_array_len(w, self.data.len() as u32)?;
 
             for param in self.data {
@@ -127,7 +126,7 @@ pub(crate) mod test {
     }
 
     impl MsgpackEncode for TestTupleEncoder<'_> {
-        fn encode_into(&self, w: &mut impl Write) -> std::io::Result<()> {
+        fn encode_into(self, w: &mut Vec<u8>) -> std::io::Result<()> {
             rmp::encode::write_array_len(w, (self.data.len() + 1) as u32)?;
 
             for elem in self.data {
@@ -216,15 +215,14 @@ pub(crate) mod test {
         pub fn packet(
             &self,
         ) -> DqlPacket<
-            impl ExactSizeIterator<Item = (u32, u64)> + Clone + '_,
-            impl ExactSizeIterator<Item = ([u32; 2], u64)> + Clone + '_,
+            impl ExactSizeIterator<Item = (u32, u64)> + '_,
+            impl ExactSizeIterator<Item = ([u32; 2], u64)> + '_,
             impl ExactSizeIterator<
                     Item = (
                         &str,
                         impl ExactSizeIterator<Item = impl MsgpackEncode + '_> + '_,
                     ),
-                > + Clone
-                + '_,
+                > + '_,
             TestUintArrayEncoder<'_>,
         > {
             DqlPacket {
@@ -247,16 +245,15 @@ pub(crate) mod test {
             &self,
         ) -> DqlCacheMissPacket<
             '_,
-            impl ExactSizeIterator<Item = (u32, u64)> + Clone + '_,
-            impl ExactSizeIterator<Item = ([u32; 2], u64)> + Clone + '_,
+            impl ExactSizeIterator<Item = (u32, u64)> + '_,
+            impl ExactSizeIterator<Item = ([u32; 2], u64)> + '_,
             impl ExactSizeIterator<
                     Item = (
                         &str,
                         impl ExactSizeIterator<Item = (&str, ColumnType)>,
                         &[usize],
                     ),
-                > + Clone
-                + '_,
+                > + '_,
         > {
             DqlCacheMissPacket {
                 table_schema_info: self.schema_info.0.iter().map(|(k, v)| (*k, *v)),
