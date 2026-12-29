@@ -195,7 +195,7 @@ COPY docker-build-base/ci-log-section /usr/bin/ci-log-section
 COPY tools/clone.sh /usr/bin/clone.sh
 
 # install uv
-RUN curl -LsSf https://astral.sh/uv/install.sh | sh
+RUN curl -LsSf https://github.com/astral-sh/uv/releases/download/0.14.0/uv-installer.sh | sh
 RUN uv --version
 
 # The only Python in the image is managed by uv (links in /root/.local/bin).
